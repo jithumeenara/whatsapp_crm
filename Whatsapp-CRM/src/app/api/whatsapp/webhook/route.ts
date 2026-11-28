@@ -50,6 +50,15 @@ import { isContactBlocked, checkForFlood } from '@/lib/whatsapp/spam-guard'
 import { autoCreateLead } from '@/lib/leads/auto-create'
 import { webhookRejected } from '@/lib/audit/actors'
 import { refreshBroadcastCounts } from '@/lib/broadcasts/counts'
+import {
+  bsuidFromWebhook,
+  handleSystemChange,
+  isBsuidSystemChange,
+  rememberBsuid,
+  validUserId,
+  warnBsuidOnlyOnce,
+  type Bsuid,
+} from '@/lib/whatsapp/bsuid'
 
 /** Why nothing was sent, in words rather than a reason code. These are
  *  read by whoever is looking at pm2 logs asking why a customer got no
@@ -405,6 +414,20 @@ async function processWebhook(
         }
       }
 
+      // A customer changed number or WhatsApp user id (BSUID, Meta 2026).
+      // Arrives as messages[].type "system", possibly with no contacts[], so
+      // handled before the guard below; skipped in the message loop.
+      if (value.messages?.some(isBsuidSystemChange)) {
+        const sysAccountId = await accountForPhoneNumber(value.metadata?.phone_number_id)
+        if (sysAccountId) {
+          for (const m of value.messages) {
+            if (!isBsuidSystemChange(m)) continue
+            const r = await handleSystemChange(sysAccountId, m)
+            console.log(`[bsuid] ${r.kind}: contact ${r.contactId ?? '-'} phone ${r.phoneChanged} user_id ${r.userIdChanged}${r.reason ? ` (${r.reason})` : ''}`)
+          }
+        }
+      }
+
       // Handle incoming messages
       if (!value.messages || !value.contacts) continue
 
@@ -458,9 +481,22 @@ async function processWebhook(
       const config = configRows[0]
       const decryptedAccessToken = decrypt(config.access_token)
 
+      const bsuidByPhone = bsuidFromWebhook(value)
+
       for (let i = 0; i < value.messages.length; i++) {
         const message = value.messages[i]
         const contact = value.contacts[i] || value.contacts[0]
+
+        if (isBsuidSystemChange(message)) continue
+        const fromUserId = validUserId((message as { from_user_id?: unknown }).from_user_id)
+        // A customer with a username may come with no phone. Not stored yet:
+        // sending to BSUID-only customers is a later step.
+        if (!normalizePhone(message.from ?? '') && fromUserId) {
+          warnBsuidOnlyOnce()
+          continue
+        }
+        const known = bsuidByPhone.get(normalizePhone(message.from ?? ''))
+        const bsuid: Bsuid | undefined = known ?? (fromUserId ? { userId: fromUserId, username: null } : undefined)
 
         await processMessage(
           message,
@@ -474,7 +510,8 @@ async function processWebhook(
           config.user_id,
           decryptedAccessToken,
           config.phone_number_id,
-          config.id
+          config.id,
+          bsuid
         )
       }
     }
@@ -703,7 +740,9 @@ async function processMessage(
   accessToken: string,
   phoneNumberId: string,
   // The specific WhatsAppConfig row this message arrived on (Finding #14).
-  whatsappConfigId: string
+  whatsappConfigId: string,
+  // The customer's WhatsApp user id (BSUID) / username, when Meta sent one.
+  bsuid?: Bsuid
 ) {
   const senderPhone = normalizePhone(message.from)
   const contactName = contact.profile.name
@@ -754,6 +793,10 @@ async function processMessage(
   )
   if (!contactOutcome) return
   const contactRecord = contactOutcome.contact
+  if (bsuid) {
+    // Best effort; never holds up or fails the message.
+    void rememberBsuid(accountId, contactRecord.id, bsuid.userId, bsuid.username).catch(() => {})
+  }
 
   // Find or create conversation
   const conversation = await findOrCreateConversation(
