@@ -352,7 +352,7 @@ export async function claimPrivateReply(accountId: string, id: string, userId: s
   const n = await prisma.$executeRaw`
     UPDATE social_comments SET private_reply_at = now(), private_reply_by = ${userId}::uuid, updated_at = now()
     WHERE id = ${id}::uuid AND account_id = ${accountId}::uuid AND private_reply_at IS NULL AND deleted_at IS NULL
-      AND commented_at > now() - make_interval(days => ${PRIVATE_REPLY_DAYS})`
+      AND commented_at > now() - make_interval(days => ${PRIVATE_REPLY_DAYS}::int)`
   return n === 1
 }
 
