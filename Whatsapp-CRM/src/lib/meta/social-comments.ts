@@ -102,6 +102,10 @@ export interface IncomingComment {
   at?: Date | null
   /** 'mention': someone mentioned the account on their own post. */
   kind?: 'comment' | 'mention'
+  /** Instagram @username (Instagram gives no display name for a commenter). */
+  username?: string | null
+  /** A comment on an ad (Meta sends media.ad_id). */
+  adId?: string | null
 }
 
 /**
@@ -140,7 +144,23 @@ export async function saveIncomingComment(c: IncomingComment): Promise<{ id: str
     return [] as { id: string; created: boolean }[]
   })
   const row = rows[0]
+  if (row?.id) await saveCommentExtras(row.id, c)
   return row?.id ? { id: row.id, created: row.created === true } : null
+}
+
+/** Username and ad flag (migration 184). Best effort: never loses the comment. */
+async function saveCommentExtras(id: string, c: IncomingComment): Promise<void> {
+  const username = c.username && /^[A-Za-z0-9._]{1,40}$/.test(c.username) ? c.username : null
+  const adId = c.adId && META_ID.test(c.adId) ? c.adId : null
+  if (!username && !adId) return
+  await prisma.$executeRaw`
+    UPDATE social_comments SET
+      from_username = COALESCE(${username}, from_username),
+      is_ad = is_ad OR ${adId !== null},
+      ad_id = COALESCE(${adId}, ad_id)
+    WHERE id = ${id}::uuid AND account_id = ${c.accountId}::uuid`.catch((e: unknown) => {
+    console.warn('[social comments] extras not saved (migration 184?):', e instanceof Error ? e.message : e)
+  })
 }
 
 /** Removed or hidden at Meta (by anyone): reflect it, keep the row. */
@@ -158,26 +178,62 @@ export async function markCommentAtMeta(accountId: string, channel: SocialChanne
  * The post's caption and link, fetched once per post (best effort). Only an
  * instagram.com / facebook.com https link is stored.
  */
-export async function fillPostDetails(accountId: string, channel: SocialChannel, postId: string | null | undefined, token: string | null | undefined): Promise<void> {
+const POST_REFRESH_MS = 30 * 60_000
+
+export async function fillPostDetails(accountId: string, channel: SocialChannel, postId: string | null | undefined, token: string | null | undefined, opts: { force?: boolean } = {}): Promise<void> {
   if (!postId || !META_ID.test(postId) || !token) return
-  const known = await prisma.$queryRaw<{ n: number }[]>`
-    SELECT 1 AS n FROM social_comments WHERE account_id = ${accountId}::uuid AND channel = ${channel} AND post_id = ${postId} AND post_permalink IS NOT NULL LIMIT 1`.catch(() => [])
-  if (known.length > 0) {
+  // Fresh enough already: copy to this post's other rows and stop.
+  const fresh = opts.force ? [] : await prisma.$queryRaw<{ n: number }[]>`
+    SELECT 1 AS n FROM social_comments
+    WHERE account_id = ${accountId}::uuid AND channel = ${channel} AND post_id = ${postId}
+      AND post_fetched_at > ${new Date(Date.now() - POST_REFRESH_MS)} LIMIT 1`.catch(async () =>
+    // No post_fetched_at yet (migration 184): the old rule — fetched once.
+    prisma.$queryRaw<{ n: number }[]>`
+      SELECT 1 AS n FROM social_comments WHERE account_id = ${accountId}::uuid AND channel = ${channel} AND post_id = ${postId} AND post_permalink IS NOT NULL LIMIT 1`.catch(() => []))
+  if (fresh.length > 0) {
     await prisma.$executeRaw`
       UPDATE social_comments c SET post_caption = k.post_caption, post_permalink = k.post_permalink
       FROM (SELECT post_caption, post_permalink FROM social_comments WHERE account_id = ${accountId}::uuid AND channel = ${channel} AND post_id = ${postId} AND post_permalink IS NOT NULL LIMIT 1) k
       WHERE c.account_id = ${accountId}::uuid AND c.channel = ${channel} AND c.post_id = ${postId} AND c.post_permalink IS NULL`.catch(() => 0)
     return
   }
-  const fields = channel === 'instagram' ? 'caption,permalink' : 'message,permalink_url'
-  const res = await fetch(`${graphHost(channel, token)}/${postId}?fields=${fields}&access_token=${encodeURIComponent(token)}`, { cache: 'no-store' }).catch(() => null)
-  if (!res?.ok) return
-  const data = (await res.json().catch(() => ({}))) as { caption?: string; message?: string; permalink?: string; permalink_url?: string }
+  const rich = channel === 'instagram'
+    ? 'caption,permalink,media_type,media_url,thumbnail_url,like_count,comments_count'
+    : 'message,permalink_url,full_picture,reactions.summary(true).limit(0),comments.summary(true).limit(0)'
+  const basic = channel === 'instagram' ? 'caption,permalink' : 'message,permalink_url'
+  const get = async (fields: string) => {
+    const res = await fetch(`${graphHost(channel, token)}/${postId}?fields=${encodeURIComponent(fields)}`, {
+      cache: 'no-store', headers: { Authorization: `Bearer ${token}` },
+    }).catch(() => null)
+    return res?.ok ? ((await res.json().catch(() => null)) as Record<string, unknown> | null) : null
+  }
+  const data = (await get(rich)) ?? (await get(basic))
+  if (!data) return
   const caption = clip(data.caption ?? data.message, 300)
   const link = safePermalink(data.permalink ?? data.permalink_url)
   await prisma.$executeRaw`
     UPDATE social_comments SET post_caption = ${caption}, post_permalink = ${link}
     WHERE account_id = ${accountId}::uuid AND channel = ${channel} AND post_id = ${postId}`.catch(() => 0)
+  // Picture and counts (migration 184). A video shows its thumbnail.
+  const picture = safeImageUrl(data.media_type === 'VIDEO' ? (data.thumbnail_url ?? data.media_url) : (data.media_url ?? data.thumbnail_url ?? data.full_picture))
+  const summary = (v: unknown) => { const t = (v as { summary?: { total_count?: unknown } } | undefined)?.summary?.total_count; return typeof t === 'number' ? t : null }
+  const likes = typeof data.like_count === 'number' ? data.like_count : summary(data.reactions)
+  const comments = typeof data.comments_count === 'number' ? data.comments_count : summary(data.comments)
+  await prisma.$executeRaw`
+    UPDATE social_comments SET post_media_url = ${picture}, post_like_count = ${likes}, post_comments_count = ${comments}, post_fetched_at = now()
+    WHERE account_id = ${accountId}::uuid AND channel = ${channel} AND post_id = ${postId}`.catch(() => 0)
+}
+
+/** Only an https image from Meta's own CDNs is ever put in an <img>. */
+export function safeImageUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string' || raw.length > 2000) return null
+  try {
+    const u = new URL(raw)
+    if (u.protocol !== 'https:') return null
+    return /(^|\.)(fbcdn\.net|cdninstagram\.com|facebook\.com|fbsbx\.com)$/.test(u.hostname) ? u.toString() : null
+  } catch {
+    return null
+  }
 }
 
 // ── Answering from the Comments screen ─────────────────────────────────────

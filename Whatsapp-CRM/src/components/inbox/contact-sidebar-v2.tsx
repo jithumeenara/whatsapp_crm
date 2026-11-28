@@ -1,4 +1,5 @@
 ﻿"use client"
+import { SocialProfileCard } from "./social-profile-card"
 import { PeopleOnNumber } from "@/components/contacts/people-on-number"
 
 import { useState, useEffect, useCallback } from "react"
@@ -415,6 +416,11 @@ export function ContactSidebarV2({ contact, channel = "whatsapp", conversationId
         )}
 
         {/* Info rows */}
+        {/* Instagram / Messenger profile, when this contact has one */}
+        {((contact as unknown as { instagram_id?: string | null }).instagram_id || (contact as unknown as { facebook_id?: string | null }).facebook_id) && (
+          <SocialProfileCard contactId={contact.id} />
+        )}
+
         {infoRows.length > 0 && (
           <div className="px-4 py-3 border-b border-slate-100">
             <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-2">Contact Info</p>

@@ -172,10 +172,12 @@ interface IgMessagingEvent {
 // Requires the instagram_business_manage_comments permission (App
 // Review) to ever actually be delivered — see comment_dm_status.
 interface IgCommentValue {
-  id: string
+  /** Instagram Login payloads call it `id`; Facebook/Unified Login `comment_id`. */
+  id?: string
+  comment_id?: string
   text?: string
   from?: { id: string; username?: string }
-  media?: { id: string; media_product_type?: string }
+  media?: { id: string; media_product_type?: string; ad_id?: string; ad_title?: string; original_media_id?: string }
   parent_id?: string
 }
 
@@ -263,17 +265,26 @@ async function processInstagramWebhook(body: IgWebhookBody, scope: SocialWebhook
         // The business's own replies come back as comments too: never treat
         // the account itself as a customer (automations would answer themselves).
         if (comment?.from?.id && (comment.from.id === instagramAccountId || comment.from.id === config.page_id)) continue
-        if (typeof comment?.id !== "string") continue
+        // Facebook/Unified Login payloads carry `comment_id`, not `id`; reading
+        // only `id` dropped every comment on those connections.
+        const commentId = typeof comment?.id === "string" ? comment.id : typeof comment?.comment_id === "string" ? comment.comment_id : null
+        if (!commentId) continue
+        // An ad's comment points at the ad's own media; the post is the original.
+        const postId = comment.media?.original_media_id ?? comment.media?.id ?? null
+        // The payload has no time of its own: the entry's time (when Meta saw
+        // it) is closer than "now" after a resend, and it drives the 7-day rule.
+        const at = typeof entry.time === "number" && entry.time > 0 ? new Date(entry.time > 1e12 ? entry.time : entry.time * 1000) : null
         // Kept for the Comments screen (once per comment; a resend only refreshes the text).
         const saved = await saveIncomingComment({
-          accountId: config.account_id, channel: "instagram", commentId: comment.id, parentId: comment.parent_id ?? null,
-          postId: comment.media?.id ?? null, fromId: comment.from?.id ?? null, fromName: comment.from?.username ?? null, text: comment.text ?? null,
+          accountId: config.account_id, channel: "instagram", commentId, parentId: comment.parent_id ?? null,
+          postId, fromId: comment.from?.id ?? null, fromName: comment.from?.username ?? null, text: comment.text ?? null,
+          at, username: comment.from?.username ?? null, adId: comment.media?.ad_id ?? null,
         })
         if (!saved) continue
         emitToAccount(config.account_id, "social_comment", { id: saved.id })
-        fillPostDetails(config.account_id, "instagram", comment.media?.id, config.access_token).catch(() => {})
+        fillPostDetails(config.account_id, "instagram", postId, config.access_token).catch(() => {})
         // Comment automations run once per comment, never again on Meta's resend.
-        if (change.field === "comments" && saved.created) await processIgComment(config.account_id, config.access_token ?? "", comment, saved.id)
+        if (change.field === "comments" && saved.created) await processIgComment(config.account_id, config.access_token ?? "", { ...comment, id: commentId }, saved.id)
         continue
       }
       if (change.field === "mentions") {
