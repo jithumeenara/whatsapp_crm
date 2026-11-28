@@ -145,6 +145,13 @@ export async function saveIncomingComment(c: IncomingComment): Promise<{ id: str
   })
   const row = rows[0]
   if (row?.id) await saveCommentExtras(row.id, c)
+  // A brand-new comment: the opt-in AI read, then the moderation rules
+  // (comment-pipeline.ts). In the background — the webhook answers Meta now.
+  if (row?.id && row.created === true) {
+    void import('./comment-pipeline').then((m) => m.afterNewComment(c.accountId, row.id)).catch((e: unknown) => {
+      console.warn('[social comments] pipeline not started:', e instanceof Error ? e.message : e)
+    })
+  }
   return row?.id ? { id: row.id, created: row.created === true } : null
 }
 

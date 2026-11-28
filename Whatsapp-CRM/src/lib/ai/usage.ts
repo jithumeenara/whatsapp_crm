@@ -45,6 +45,9 @@ export type UsageFeature =
   /// 'test' so a suite run's cost is visible as its own line rather
   /// than blurred into the Test AI screen's usage.
   | 'eval_grading'
+  /// Comments: the opt-in read of each new Instagram/Facebook comment
+  /// (sentiment, intent, language) — src/lib/meta/comment-ai.ts.
+  | 'comment_read'
   /// Text-to-speech for a voice reply, on the built-in Gemini engine.
   /// Billed in audio output tokens, which dominate a voice note's cost.
   ///

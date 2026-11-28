@@ -129,6 +129,11 @@ export function explainMetaError(err: { message?: string; code?: number; error_s
   if (code === 10 && /not admins, developers or testers|until .*permission is reviewed|App Review/i.test(err?.message ?? '')) {
     return 'Meta allows replies only to people with a role on your Meta app (admins, developers, testers) until App Review approves messaging. Add this person as a Tester, or finish App Review.'
   }
+  // (#200) "pages_read_user_content, pages_manage_engagement … not available":
+  // the platform's Meta app has not been approved for that permission yet.
+  if (code === 200 && /pages_read_user_content|pages_manage_engagement|instagram_manage_comments|instagram_business_manage_comments|App Review/i.test(err?.message ?? '')) {
+    return 'Meta has not approved this app for managing comments yet (App Review: pages_manage_engagement / comment permissions). Ask the server owner to finish App Review, then try again.'
+  }
   if (code === 551) return 'This person is not available on Messenger/Instagram right now.'
   if (code === 613 || code === 4) return 'Meta is limiting how fast messages can be sent. Try again in a minute.'
   // Meta's own wording (with trace ids) stays in the server log; callers log it.

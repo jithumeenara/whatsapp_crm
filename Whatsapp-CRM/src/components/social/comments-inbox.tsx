@@ -18,7 +18,7 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation"
 import { toast } from "sonner"
 import {
   EyeOff, Eye, Trash2, Send, MessageCircle, Check, RotateCcw, ExternalLink, Loader2, MessagesSquare, Sparkles, AtSign,
-  UserPlus, MessageSquareOff, Search, ChevronLeft, Languages, Keyboard, Heart, Megaphone, HelpCircle, Bookmark, X, Plus,
+  UserPlus, MessageSquareOff, Search, ChevronLeft, Languages, Keyboard, Heart, Megaphone, HelpCircle, Bookmark, X, Plus, Settings2, Undo2,
 } from "lucide-react"
 import { apiFetch, errorText } from "@/lib/api-fetch"
 import { everyWhileVisible } from "@/lib/visible-interval"
@@ -27,6 +27,7 @@ import { hasMinRole, isAccountRole } from "@/lib/auth/roles"
 import { Button } from "@/components/ui/button"
 import { ConfirmDialog } from "@/components/ui/confirm-dialog"
 import { EmptyState } from "@/components/ui/empty-state"
+import { CommentsSettings } from "./comments-settings"
 
 interface CommentItem {
   id: string
@@ -122,6 +123,11 @@ export function CommentsInbox() {
   const { accountRole } = useAuth()
   const canModerate = Boolean(accountRole && isAccountRole(accountRole) && hasMinRole(accountRole, "supervisor"))
   const canReply = Boolean(accountRole && isAccountRole(accountRole) && hasMinRole(accountRole, "agent"))
+  const canAdmin = Boolean(accountRole && isAccountRole(accountRole) && hasMinRole(accountRole, "admin"))
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  // The role is known only in the browser: show role-only controls after mount (no hydration mismatch).
+  const [mounted, setMounted] = useState(false)
+  useEffect(() => { setMounted(true) }, [])
   const router = useRouter()
   const pathname = usePathname()
   const params = useSearchParams()
@@ -294,6 +300,11 @@ export function CommentsInbox() {
         <Button variant="ghost" size="sm" onClick={() => setHelpOpen(true)} aria-label="Keyboard shortcuts" className="hidden lg:inline-flex">
           <Keyboard className="h-4 w-4" aria-hidden="true" />
         </Button>
+        {mounted && canAdmin && (
+          <Button variant="outline" size="sm" onClick={() => setSettingsOpen(true)}>
+            <Settings2 className="h-4 w-4" aria-hidden="true" /><span className="hidden sm:inline">Rules &amp; settings</span>
+          </Button>
+        )}
       </div>
 
       {/* KPI strip */}
@@ -438,6 +449,7 @@ export function CommentsInbox() {
       </div>
 
       {helpOpen && <ShortcutsHelp enabled={settings.shortcuts} onClose={() => setHelpOpen(false)} />}
+      {settingsOpen && <CommentsSettings onClose={() => { setSettingsOpen(false); refresh(); apiFetch("/api/social/comments/settings").then((r) => r.json()).then((x: Settings) => setSettings(x)).catch(() => {}) }} />}
     </div>
   )
 }
@@ -683,6 +695,11 @@ function CommentDetail({ c, position, now, slaMin, canReply, canModerate, onBack
                 {c.is_hidden ? <><Eye className="h-3.5 w-3.5" aria-hidden="true" />Show</> : <><EyeOff className="h-3.5 w-3.5" aria-hidden="true" />Hide</>}
               </Button>
             )}
+            {canModerate && c.is_hidden && c.hidden_by_rule && (
+              <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => void act("undo", `/api/social/comments/${c.id}`, json({ undo_rule_hide: true }, "PATCH"), "Rule undone — the comment shows again.")}>
+                <Undo2 className="h-3.5 w-3.5" aria-hidden="true" />Undo rule
+              </Button>
+            )}
             {canModerate && c.kind === "comment" && c.channel === "instagram" && <Button size="sm" variant="ghost" disabled={busy !== null} onClick={() => setConfirmCommentsOff(true)}><MessageSquareOff className="h-3.5 w-3.5" aria-hidden="true" />Comments off</Button>}
             {canModerate && c.kind === "comment" && <Button size="sm" variant="ghost" className="text-rose-700" disabled={busy !== null} onClick={() => setConfirmDelete(true)}><Trash2 className="h-3.5 w-3.5" aria-hidden="true" />Delete</Button>}
           </div>
@@ -756,6 +773,16 @@ function CommentDetail({ c, position, now, slaMin, canReply, canModerate, onBack
               </div>
             )}
             {c.ai_reason && <p className="mt-2 text-[11.5px] leading-relaxed text-slate-500">{c.ai_reason}</p>}
+            {canReply && (
+              <label className="mt-2 block text-[11.5px] text-slate-500">Wrong? Change
+                <select className="mt-1 h-8 w-full rounded-lg border border-slate-200 px-2 text-[12px] text-slate-700" defaultValue=""
+                  onChange={(e) => { const [k, v] = e.target.value.split(":"); if (k && v) void act("ai-fix", `/api/social/comments/${c.id}`, json({ [k]: v }, "PATCH"), "Thanks — reading corrected.") }}>
+                  <option value="">Choose the right reading…</option>
+                  <optgroup label="Feeling">{["positive", "neutral", "negative"].map((x) => <option key={x} value={`sentiment:${x}`}>{x}</option>)}</optgroup>
+                  <optgroup label="About">{["question", "price", "registration", "complaint", "praise", "spam", "abuse", "other"].map((x) => <option key={x} value={`intent:${x}`}>{x}</option>)}</optgroup>
+                </select>
+              </label>
+            )}
           </div>
         )}
         {c.assigned_name && <p className="text-[12px] text-slate-600">Assigned to <span className="font-semibold">{c.assigned_name}</span></p>}
