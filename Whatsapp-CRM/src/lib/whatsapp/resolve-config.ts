@@ -57,7 +57,25 @@ export async function resolveWhatsAppConfig(args: {
   const defaultConfig = await prisma.whatsAppConfig.findFirst({
     where: { account_id: accountId, is_default: true },
   })
-  if (defaultConfig) return defaultConfig
+  if (!defaultConfig || defaultConfig.status === 'connected') {
+    if (defaultConfig) return defaultConfig
+  } else {
+    // Failover (multi-number plan, phase 3): the default number is
+    // disconnected (removed in Meta, banned, offboarded) — a send that is
+    // not tied to a conversation (automation, test, a broadcast without its
+    // own choice) goes out from another connected number of this workspace
+    // instead of failing. A reply in an existing thread never moves: that
+    // thread belongs to its number.
+    const connected = await prisma.whatsAppConfig.findFirst({
+      where: { account_id: accountId, status: 'connected', id: { not: defaultConfig.id } },
+      orderBy: [{ connected_at: 'desc' }],
+    })
+    if (connected) {
+      console.warn(`[whatsapp] default number ${defaultConfig.id} is ${defaultConfig.status}; sending from ${connected.id} instead`)
+      return connected
+    }
+    return defaultConfig
+  }
 
   // Legacy safety net — an account whose sole number somehow never got
   // is_default set (shouldn't happen after migration 055's backfill,
