@@ -34,6 +34,25 @@ describe('normalising old-SDK shapes', () => {
   })
 })
 
+describe('the old-SDK shape on the new SDK', () => {
+  it('getGenerativeModel().generateContent() sends the same request and answers like the old SDK', async () => {
+    const { GoogleGenerativeAI } = await import('./genai')
+    const model = new GoogleGenerativeAI('k').getGenerativeModel(
+      { model: 'm', systemInstruction: 'sys', generationConfig: { responseMimeType: 'application/json', responseSchema: { type: 'object' }, temperature: 0, thinkingConfig: { thinkingLevel: 'low' } } },
+      { timeout: 4000 },
+    )
+    const res = await model.generateContent('hello')
+    expect(h.ctor).toEqual({ apiKey: 'k', httpOptions: { timeout: 4000 } })
+    expect(h.req).toEqual({
+      model: 'm',
+      contents: 'hello',
+      config: { systemInstruction: 'sys', responseMimeType: 'application/json', responseSchema: { type: 'OBJECT' }, thinkingConfig: { thinkingLevel: 'LOW' }, temperature: 0 },
+    })
+    expect(res.response.text()).toBe('{"ok":true}')
+    expect(res.response.usageMetadata).toMatchObject({ promptTokenCount: 10 })
+  })
+})
+
 describe('geminiGenerate', () => {
   it('sends model, prompt and config, always with a timeout; returns text and usage', async () => {
     const r = await geminiGenerate({

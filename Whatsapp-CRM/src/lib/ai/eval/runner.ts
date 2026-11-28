@@ -23,7 +23,7 @@
  */
 
 import { prisma } from '@/lib/db'
-import { GoogleGenerativeAI } from '@google/generative-ai'
+import { GoogleGenerativeAI } from '@/lib/ai/genai'
 import { runCustomerTurn, type CustomerAiConfig } from '../customer-pipeline'
 import { getProviderKeys } from '../providers/registry'
 import { decrypt } from '@/lib/whatsapp/encryption'

@@ -12,7 +12,7 @@
  * that is not a clean ordering, the search's own order is kept.
  */
 
-import { GoogleGenerativeAI, SchemaType } from '@google/generative-ai'
+import { GoogleGenerativeAI, SchemaType } from '@/lib/ai/genai'
 import { thinkingConfigFor } from './reasoning'
 import { recordAiUsage, tokensFromGemini } from './usage'
 

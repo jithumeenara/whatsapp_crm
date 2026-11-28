@@ -42,7 +42,7 @@
  * particular rather than to somebody wrong.
  */
 
-import { GoogleGenerativeAI, SchemaType, type ResponseSchema } from '@google/generative-ai'
+import { GoogleGenerativeAI, SchemaType, type ResponseSchema } from '@/lib/ai/genai'
 import { geminiCredentials } from '@/lib/ai/providers/registry'
 import { recordAiUsage, tokensFromGemini } from '@/lib/ai/usage'
 import { thinkingConfigFor } from '@/lib/ai/reasoning'

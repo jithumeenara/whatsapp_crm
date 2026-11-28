@@ -20,7 +20,7 @@
  * Kept free of next/server: loaded by server.ts.
  */
 
-import { GoogleGenerativeAI, SchemaType, type ResponseSchema } from '@google/generative-ai'
+import { GoogleGenerativeAI, SchemaType, type ResponseSchema } from '@/lib/ai/genai'
 import { withJobAudit } from '@/lib/audit/actors'
 import { prisma } from '@/lib/db'
 import { geminiCredentials } from '@/lib/ai/providers/registry'

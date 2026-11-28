@@ -110,3 +110,51 @@ export async function geminiGenerate(args: GenerateArgs): Promise<GenerateResult
   })
   return { text: res.text ?? '', usageMetadata: res.usageMetadata as GeminiUsageMetadata | undefined }
 }
+
+// ── The old SDK's shape, on the new SDK ─────────────────────────────
+//
+// Call sites written for @google/generative-ai —
+//   new GoogleGenerativeAI(key).getGenerativeModel({ model, generationConfig,
+//   systemInstruction }, { timeout }).generateContent(prompt)
+//   → result.response.text(), result.response.usageMetadata
+// — move by changing only their import to this file. Plain generation with
+// a JSON schema, temperature, token limit and thinking level; not function
+// calling or chat (those call sites move to the new SDK directly).
+
+interface LegacyModelParams {
+  model: string
+  systemInstruction?: string
+  generationConfig?: {
+    responseMimeType?: string
+    responseSchema?: unknown
+    temperature?: number
+    maxOutputTokens?: number
+    thinkingConfig?: { thinkingLevel?: string; thinkingBudget?: number }
+  }
+}
+
+export class GoogleGenerativeAI {
+  constructor(private readonly apiKey: string) {}
+
+  getGenerativeModel(params: LegacyModelParams, requestOptions?: { timeout?: number }) {
+    const { apiKey } = this
+    const g = params.generationConfig ?? {}
+    return {
+      async generateContent(contents: unknown) {
+        const r = await geminiGenerate({
+          apiKey,
+          model: params.model,
+          contents,
+          systemInstruction: params.systemInstruction,
+          responseSchema: g.responseSchema,
+          responseMimeType: g.responseMimeType,
+          thinking: g.thinkingConfig ? { thinkingConfig: g.thinkingConfig } : null,
+          temperature: g.temperature,
+          maxOutputTokens: g.maxOutputTokens,
+          timeoutMs: requestOptions?.timeout,
+        })
+        return { response: { text: () => r.text, usageMetadata: r.usageMetadata } }
+      },
+    }
+  }
+}

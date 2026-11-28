@@ -25,7 +25,7 @@
  * charge twice for the same judgement.
  */
 
-import { GoogleGenerativeAI, SchemaType } from '@google/generative-ai'
+import { GoogleGenerativeAI, SchemaType } from '@/lib/ai/genai'
 import { prisma } from '@/lib/db'
 import { geminiCredentials } from '@/lib/ai/providers/registry'
 import { recordAiUsage, tokensFromGemini } from '@/lib/ai/usage'

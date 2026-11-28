@@ -13,7 +13,7 @@
  * so a clear English question costs nothing extra. Cached per text; never
  * throws (a failed rewrite simply keeps the first search).
  */
-import { GoogleGenerativeAI, SchemaType } from '@google/generative-ai'
+import { GoogleGenerativeAI, SchemaType } from '@/lib/ai/genai'
 import { TRANSLATE_MODEL } from './translate'
 
 export interface RewrittenQuery {

@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const h = vi.hoisted(() => ({ calls: 0, reply: '' as string, fail: false }))
-vi.mock('@google/generative-ai', () => ({
+vi.mock('@/lib/ai/genai', () => ({
   SchemaType: { OBJECT: 'object', STRING: 'string', ARRAY: 'array' },
   GoogleGenerativeAI: class {
     getGenerativeModel() {
