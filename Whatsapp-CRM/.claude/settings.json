@@ -17,7 +17,8 @@
     "ask": [
       "Edit(**/*.test.*)",
       "Edit(**/__tests__/**)",
-      "Edit(**/e2e/**)"
+      "Edit(**/e2e/**)",
+      "Edit(supabase/migrations/**)"
     ]
   }
 }
