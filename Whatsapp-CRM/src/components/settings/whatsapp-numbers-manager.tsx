@@ -51,6 +51,7 @@ interface NumberRow {
   problem: string | null;
   token_ok: boolean;
   health: Health | null;
+  delivery: { sent_24h: number; failed_24h: number; delivered_rate_24h: number | null; delivered_rate_7d: number | null; read_rate_24h: number | null; drop: boolean } | null;
   checks: { webhook_subscribed: boolean | null; token_expires_at: string | null; token_valid: boolean | null; cost_30d: number | null; currency: string | null } | null;
   coexistence: Coexistence | null;
 }
@@ -251,6 +252,14 @@ export function WhatsAppNumbersManager(props: { defaultConnectMethod?: 'quick' |
                   )}
                   {n.checks?.token_valid !== false && n.checks?.token_expires_at && new Date(n.checks.token_expires_at).getTime() - Date.now() < 7 * 86400000 && (
                     <p className="text-[11.5px] text-amber-800">Meta access ends {new Date(n.checks.token_expires_at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })} — connect again before then.</p>
+                  )}
+                  {n.delivery && n.delivery.delivered_rate_24h !== null && (
+                    <p className={cn('text-[11.5px] tabular-nums', n.delivery.drop ? 'font-semibold text-rose-700' : 'text-slate-500')}>
+                      Last 24 h: {n.delivery.sent_24h} sent · {Math.round(n.delivery.delivered_rate_24h * 100)}% delivered
+                      {n.delivery.read_rate_24h !== null ? ` · ${Math.round(n.delivery.read_rate_24h * 100)}% read` : ''}
+                      {n.delivery.failed_24h > 0 ? ` · ${n.delivery.failed_24h} failed` : ''}
+                      {n.delivery.drop && n.delivery.delivered_rate_7d !== null ? ` — usually ${Math.round(n.delivery.delivered_rate_7d * 100)}%` : ''}
+                    </p>
                   )}
                   {n.checks?.cost_30d != null && (
                     <p className="text-[11.5px] text-slate-500 tabular-nums">Meta charges, last 30 days: {n.checks.currency ? `${n.checks.currency} ` : ''}{n.checks.cost_30d.toLocaleString('en-IN', { maximumFractionDigits: 2 })}</p>

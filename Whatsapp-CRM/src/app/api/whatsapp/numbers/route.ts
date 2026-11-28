@@ -4,6 +4,7 @@ import { prisma } from '@/lib/db'
 import { decrypt } from '@/lib/whatsapp/encryption'
 import { numberHealth } from '@/lib/whatsapp/number-health'
 import { numberChecks } from '@/lib/whatsapp/number-checks'
+import { deliveryStats } from '@/lib/whatsapp/delivery-health'
 import { loadMetaPlatformConfig } from '@/lib/whatsapp/meta-platform-config'
 import { coexistenceSyncState } from '@/lib/whatsapp/coexistence'
 import { checkRateLimit } from '@/lib/rate-limit'
@@ -46,6 +47,7 @@ export async function GET(request: Request) {
       take: 50,
     })
     const app = await loadMetaPlatformConfig().catch(() => null)
+    const delivery = await deliveryStats(ctx.accountId)
     const numbers = await Promise.all(rows.map(async (r) => {
       let token: string | null = null
       try { token = decrypt(r.access_token) } catch { token = null }
@@ -66,6 +68,7 @@ export async function GET(request: Request) {
         token_ok: Boolean(token),
         health,
         checks,
+        delivery: delivery.find((d) => d.whatsapp_config_id === r.id) ?? null,
         coexistence,
       }
     }))

@@ -360,6 +360,16 @@ app.prepare().then(() => {
     });
   }, 30 * 60_000);
 
+  // WhatsApp delivery per number: a sudden fall in delivered messages
+  // (webhook broken, blocks, quality) tells the owner and Telegram admins
+  // once a day (src/lib/whatsapp/delivery-health.ts). Loaded on demand so
+  // nothing in its import graph can stop start-up.
+  every(() => {
+    import("./src/lib/whatsapp/delivery-health")
+      .then((m) => m.sweepDeliveryDrops())
+      .catch((err) => console.error("[delivery-health] sweep failed:", err));
+  }, 2 * 60 * 60_000);
+
   // Messenger / Instagram connections: a token that stopped is marked and
   // the owners told once; Instagram Login tokens are renewed before their
   // 60 days end (src/lib/meta/social-health-sweep.ts).
