@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server"
+import { Prisma } from "@prisma/client"
 import { requireRole, toErrorResponse } from "@/lib/auth/account"
 import { prisma } from "@/lib/db"
 import { encrypt } from "@/lib/whatsapp/encryption"
@@ -96,6 +97,16 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ error: "That phone number is not part of the WhatsApp account you granted. Try connecting again." }, { status: 403 })
       }
     }
+
+    // A number another workspace already has is refused here, before it is
+    // subscribed or re-registered at Meta under this workspace's token.
+    // (It used to go through Meta and then fail on the unique index with
+    // "Internal server error".)
+    const elsewhere = await prisma.whatsAppConfig.findFirst({
+      where: { phone_number_id: phoneNumberId, NOT: { account_id: ctx.accountId } },
+      select: { id: true },
+    })
+    if (elsewhere) return numberTakenResponse()
 
     // ── WhatsApp ────────────────────────────────────────────────────
     try {
@@ -221,8 +232,17 @@ export async function POST(req: NextRequest) {
       historyRequested: sync?.requested ?? false,
     })
   } catch (err) {
+    // Two connects racing for the same number: the unique index decides.
+    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002") return numberTakenResponse()
     return toErrorResponse(err)
   }
+}
+
+function numberTakenResponse() {
+  return NextResponse.json(
+    { error: "This number is already connected to another workspace in this CRM. Remove it there first, then connect again." },
+    { status: 409 },
+  )
 }
 
 
@@ -242,7 +262,14 @@ async function ensureWabaDataset(accountId: string, userId: string, businessToke
       console.warn("[embedded-signup] Conversions API dataset skipped (non-fatal):", err instanceof Error ? err.message : err)
     }
     if (!datasetId) return result
-    const existing = await prisma.metaAdsConfig.findUnique({ where: { account_id: accountId }, select: { ad_account_id: true } })
+    const existing = await prisma.metaAdsConfig.findUnique({ where: { account_id: accountId }, select: { ad_account_id: true, waba_id: true, dataset_id: true } })
+    // One dataset per workspace. A number from a second WhatsApp account
+    // must not take it over — that silently stopped conversion reporting
+    // for the first account's numbers.
+    if (existing?.dataset_id && existing.waba_id && existing.waba_id !== wabaId) {
+      result.datasetReady = true
+      return result
+    }
     if (existing) {
       // An ads connection owns the token when it chose an ad account.
       await prisma.metaAdsConfig.update({

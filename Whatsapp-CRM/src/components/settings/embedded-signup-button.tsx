@@ -146,6 +146,13 @@ export function EmbeddedSignupButton({ onConnected, className, label = 'Connect 
         toast.error(known ?? (data.error_message ? `Meta: ${String(data.error_message).slice(0, 200)}` : 'Meta reported an error in the signup. Try again.'), { duration: 10000 });
         return;
       }
+      if (ev === 'FINISH_ONLY_WABA') {
+        // The person finished Meta's popup without adding a phone number.
+        // It used to close with no message at all.
+        signupData.current = {};
+        toast.message('The WhatsApp account was created, but no phone number was added. Connect again and add a number in the last step.', { duration: 10000 });
+        return;
+      }
       // A WhatsApp Business app number ("coexistence"): Meta sends the
       // WABA only; the server finds the app number and skips registration.
       // v4 sends { waba_id }; v5 sends { messaging_account_ids: [...], phone_number_id }.
