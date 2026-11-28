@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server'
 import { requirePageAccess, toErrorResponse } from '@/lib/auth/account'
 import { prisma } from '@/lib/db'
+import { businessTimezone } from '@/lib/ai/human-date'
+import { zoneForSql } from '@/lib/reports/summary'
 
 /**
  * GET /api/social/comments/stats — the Comments KPI strip, this workspace only:
@@ -18,8 +20,11 @@ export async function GET() {
       SELECT count(*)::int AS awaiting, min(commented_at) AS oldest
       FROM social_comments
       WHERE account_id = ${ctx.accountId}::uuid AND deleted_at IS NULL AND status = 'open' AND is_hidden = false`.catch(() => [])
+    // Days are the business's calendar days (bug rule 10), not the server's.
+    const tz = await businessTimezone(ctx.accountId)
+    const zone = await zoneForSql(prisma, tz)
     const daily = await prisma.$queryRaw<Array<{ day: string; comments: number }>>`
-      SELECT to_char(date_trunc('day', commented_at), 'YYYY-MM-DD') AS day, count(*)::int AS comments
+      SELECT to_char(date_trunc('day', commented_at AT TIME ZONE ${zone}), 'YYYY-MM-DD') AS day, count(*)::int AS comments
       FROM social_comments
       WHERE account_id = ${ctx.accountId}::uuid AND commented_at >= ${since}
       GROUP BY 1 ORDER BY 1`.catch(() => [])
@@ -53,7 +58,7 @@ export async function GET() {
     // 7 points, oldest first, zero-filled.
     const days: Array<{ day: string; comments: number }> = []
     for (let i = 6; i >= 0; i--) {
-      const d = new Date(Date.now() - i * 24 * 3600_000).toISOString().slice(0, 10)
+      const d = new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(Date.now() - i * 24 * 3600_000))
       days.push({ day: d, comments: daily.find((x) => x.day === d)?.comments ?? 0 })
     }
     return NextResponse.json({
