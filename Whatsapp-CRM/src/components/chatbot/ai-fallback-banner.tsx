@@ -20,6 +20,15 @@ import { useCallback, useEffect, useState } from "react"
 import { Sparkles, Loader2, ChevronDown, AlertTriangle } from "lucide-react"
 import { Switch } from "@/components/ui/switch"
 import { toast } from "sonner"
+import { apiFetch, errorText } from "@/lib/api-fetch"
+
+/** The channels shown here. Others saved in the list (Telegram, website…)
+ *  are kept as they are when one of these is switched. */
+const CHANNEL_CHOICES = [
+  { id: "whatsapp", label: "WhatsApp" },
+  { id: "instagram", label: "Instagram" },
+  { id: "facebook", label: "Messenger" },
+] as const
 
 type Config = {
   enabled: boolean
@@ -53,6 +62,45 @@ export function AiFallbackBanner() {
   const [config, setConfig] = useState<Config | null>(null)
   const [saving, setSaving] = useState(false)
   const [expanded, setExpanded] = useState(false)
+  const [channels, setChannels] = useState<string[] | null>(null)
+  const [savingChannel, setSavingChannel] = useState(false)
+
+  useEffect(() => {
+    let cancelled = false
+    void apiFetch("/api/ai-config/channels")
+      .then((r) => r.json())
+      .then((d: { channels?: unknown }) => {
+        if (!cancelled && Array.isArray(d.channels)) setChannels(d.channels.filter((c): c is string => typeof c === "string"))
+      })
+      .catch((err) => console.error("[ai-fallback] channels load failed:", err))
+    return () => { cancelled = true }
+  }, [])
+
+  const toggleChannel = useCallback(
+    async (id: string, on: boolean) => {
+      if (!channels || savingChannel) return
+      const before = channels
+      const next = on ? [...channels.filter((c) => c !== id), id] : channels.filter((c) => c !== id)
+      setChannels(next)
+      setSavingChannel(true)
+      try {
+        const res = await apiFetch("/api/ai-config/channels", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ channels: next }),
+        })
+        const d = (await res.json()) as { channels?: string[] }
+        if (Array.isArray(d.channels)) setChannels(d.channels)
+      } catch (err) {
+        console.error("[ai-fallback] channels save failed:", err)
+        setChannels(before)
+        toast.error(errorText(err, "Could not save the channels."))
+      } finally {
+        setSavingChannel(false)
+      }
+    },
+    [channels, savingChannel],
+  )
 
   useEffect(() => {
     let cancelled = false
@@ -193,6 +241,24 @@ export function AiFallbackBanner() {
                   </span>
                 )}
               </span>
+            </div>
+          )}
+
+          {channels && (
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-2.5 text-[11.5px] text-slate-700">
+              <span className="font-medium">Answer on</span>
+              {CHANNEL_CHOICES.map((c) => (
+                <label key={c.id} className="flex items-center gap-2">
+                  <Switch
+                    aria-label={`Answer on ${c.label}`}
+                    checked={channels.includes(c.id)}
+                    disabled={savingChannel}
+                    onCheckedChange={(v) => void toggleChannel(c.id, v)}
+                  />
+                  <span>{c.label}</span>
+                </label>
+              ))}
+              {savingChannel && <Loader2 className="h-3.5 w-3.5 animate-spin text-slate-400" aria-hidden="true" />}
             </div>
           )}
 

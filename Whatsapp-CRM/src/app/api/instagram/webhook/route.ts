@@ -9,6 +9,7 @@ import { emitToAccount } from "@/lib/socket"
 import { isUniqueViolation } from "@/lib/contacts/dedupe"
 import { dispatchInboundToFlows } from "@/lib/flows/engine"
 import { runAutomationsForTrigger } from "@/lib/automations/engine"
+import { autoReplyToMessage } from "@/lib/ai/auto-reply"
 import { openStoredSecret } from "@/lib/whatsapp/encryption"
 import { maskForLog } from "@/lib/whatsapp/phone-utils"
 import { webhookRejected } from "@/lib/audit/actors"
@@ -670,8 +671,11 @@ async function processIgMessage({
   }
   if (wasCreated) igAutomationTriggers.unshift('new_contact_created')
   if (isFirstInboundMessage) igAutomationTriggers.unshift('first_inbound_message')
+  // Awaited and counted (as the WhatsApp webhook does) so the assistant
+  // below answers only when no automation took the message.
+  let automationsMatched = 0
   for (const triggerType of igAutomationTriggers) {
-    runAutomationsForTrigger({
+    const result = await runAutomationsForTrigger({
       accountId,
       triggerType,
       contactId: contact.id,
@@ -679,7 +683,28 @@ async function processIgMessage({
         message_text: contentText ?? '',
         conversation_id: conversation.id,
       },
-    }).catch((err) => console.error('[automations] IG dispatch failed:', err))
+    }).catch((err) => {
+      console.error('[automations] IG dispatch failed:', err)
+      return { matched: 0 }
+    })
+    automationsMatched += result?.matched ?? 0
+  }
+
+  // --- Nothing claimed it: the AI assistant answers (same as WhatsApp) ---
+  // Instagram never reached the assistant, so "answer messages no chatbot
+  // matched" did nothing here. auto-reply.ts checks the account switched it
+  // on and chose Instagram (Chatbots page → AI assistant → channels), and
+  // replies in this Instagram conversation through engineSendText.
+  const replyText = (contentText ?? '').trim()
+  if (!flowResult.consumed && automationsMatched === 0 && replyText && !replyId) {
+    void autoReplyToMessage({
+      accountId,
+      userId: ownerUserId,
+      conversationId: conversation.id,
+      contactId: contact.id,
+      message: replyText,
+      channel: 'instagram',
+    }).catch((err) => console.error('[Instagram] AI auto-reply failed:', err instanceof Error ? err.message : err))
   }
 }
 

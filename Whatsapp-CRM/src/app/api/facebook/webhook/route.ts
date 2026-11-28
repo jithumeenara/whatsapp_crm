@@ -9,6 +9,7 @@ import { dispatchInboundToFlows } from "@/lib/flows/engine"
 import { normalizePhone } from "@/lib/whatsapp/phone-utils"
 import { fetchLead, getLeadField, fetchAdTargeting } from "@/lib/meta-ads/api"
 import { runAutomationsForTrigger } from "@/lib/automations/engine"
+import { autoReplyToMessage } from "@/lib/ai/auto-reply"
 import { isUniqueViolation } from "@/lib/contacts/dedupe"
 import { openStoredSecret } from "@/lib/whatsapp/encryption"
 import { webhookRejected, webhookWrote } from "@/lib/audit/actors"
@@ -767,13 +768,35 @@ async function processFbMessage({
   if (!flowResult.consumed) triggers.push("new_message_received", "keyword_match")
   if (wasCreated) triggers.unshift("new_contact_created")
   if (isFirstInboundMessage) triggers.unshift("first_inbound_message")
+  // Awaited and counted so the assistant below answers only when no
+  // automation took the message.
+  let automationsMatched = 0
   for (const triggerType of triggers) {
-    runAutomationsForTrigger({
+    const result = await runAutomationsForTrigger({
       accountId,
       triggerType,
       contactId: contact.id,
       context: { message_text: contentText ?? "", conversation_id: conversation.id },
-    }).catch((err) => console.error("[automations] Messenger dispatch failed:", err))
+    }).catch((err) => {
+      console.error("[automations] Messenger dispatch failed:", err)
+      return { matched: 0 }
+    })
+    automationsMatched += result?.matched ?? 0
+  }
+
+  // Nothing claimed it: the AI assistant answers, as on WhatsApp. auto-reply.ts
+  // checks the account switched Messenger ('facebook') on, and replies in this
+  // Messenger conversation.
+  const replyText = (contentText ?? "").trim()
+  if (!flowResult.consumed && automationsMatched === 0 && replyText && !replyId) {
+    void autoReplyToMessage({
+      accountId,
+      userId: ownerUserId,
+      conversationId: conversation.id,
+      contactId: contact.id,
+      message: replyText,
+      channel: "facebook",
+    }).catch((err) => console.error("[Facebook] AI auto-reply failed:", err instanceof Error ? err.message : err))
   }
 }
 

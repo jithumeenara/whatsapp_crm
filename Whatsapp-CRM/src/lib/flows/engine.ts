@@ -66,6 +66,7 @@ import { GROUNDING_RULES, enforceGroundedList } from "@/lib/ai/list-grounding";
 import { historyTurns, type HistoryTurn } from "@/lib/ai/history";
 import { recordAiUsage } from "@/lib/ai/usage";
 import { aiBudgetState, BUDGET_HANDOVER_NOTE } from "@/lib/ai/budget";
+import { MOVED_CONVERSATION_REASON, runScopeFor } from "./run-scope";
 import { loadCompanyProfile, formatCompanyBlock } from "@/lib/ai/company-profile";
 import { buildCustomerContext } from "@/lib/ai/customer-context";
 import { pickAgent, type AgentPickStrategy } from "@/lib/flows/agent-routing";
@@ -1289,6 +1290,21 @@ const DEFAULT_VALIDATION_ERRORS: Record<string, string> = {
   time:    "Please enter a time in HH:MM format.",
   phone:   "Please enter a valid phone number.",
 };
+
+/**
+ * Ends a run because the person is now writing in a different conversation
+ * (another channel). Conditional on it still being active, so two messages
+ * at once end it once; recorded with its own reason.
+ */
+async function endRunInOtherConversation(runId: string): Promise<void> {
+  const ended = await prisma.flowRun.updateMany({
+    where: { id: runId, status: "active" },
+    data: { status: "timed_out", ended_at: new Date(), end_reason: MOVED_CONVERSATION_REASON },
+  });
+  if (ended.count === 1) {
+    await logEvent(runId, "timeout", null, { reason: MOVED_CONVERSATION_REASON });
+  }
+}
 
 async function endRun(
   runId: string,
@@ -3211,10 +3227,19 @@ export async function dispatchInboundToFlows(
   input: DispatchInboundInput & { isFirstInboundMessage: boolean },
 ): Promise<DispatchInboundResult> {
   try {
-    const activeRun = await loadActiveRunForContact(
+    let activeRun = await loadActiveRunForContact(
       input.accountId,
       input.contactId,
     );
+
+    // A run belongs to the conversation it started in (run-scope.ts). The
+    // same person writing on another channel must not continue it — its
+    // replies would go to that other channel. That run ends (they moved)
+    // and this message is handled in its own conversation.
+    if (runScopeFor(activeRun, input.conversationId) === "end_other" && activeRun) {
+      await endRunInOtherConversation(activeRun.id);
+      activeRun = null;
+    }
 
     // Idempotency — only matters if there's already a run for this
     // contact. For new runs, the partial unique index catches duplicate
@@ -3725,7 +3750,13 @@ export async function startChatbotForContact(input: {
   // One run per contact. The database enforces this too (the partial
   // unique index), but failing here means a sentence the caller can act
   // on instead of a P2002 to interpret.
-  const active = await loadActiveRunForContact(input.accountId, input.contactId);
+  let active = await loadActiveRunForContact(input.accountId, input.contactId);
+  // A run left in the person's other conversation (another channel) does
+  // not block this one; it ends, so replies never cross channels.
+  if (runScopeFor(active, input.conversationId) === "end_other" && active) {
+    await endRunInOtherConversation(active.id);
+    active = null;
+  }
   if (active) return { started: false, reason: "already_in_a_chatbot" };
 
   const nodes = await loadAllNodes(input.flowId);
