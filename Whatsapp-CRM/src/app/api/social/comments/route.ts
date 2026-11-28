@@ -1,20 +1,35 @@
 import { NextResponse } from 'next/server'
+import { Prisma } from '@prisma/client'
 import { requirePageAccess, toErrorResponse } from '@/lib/auth/account'
 import { prisma } from '@/lib/db'
-import { ensureSocialCommentsTable, privateReplyOpen, safePermalink } from '@/lib/meta/social-comments'
+import { ensureSocialCommentsTable, privateReplyOpen, safeImageUrl, safePermalink } from '@/lib/meta/social-comments'
+import { CLAIM_TTL_MS } from '@/lib/meta/comment-triage'
 
 /**
- * GET /api/social/comments?status=open|done|all&channel=instagram|facebook&before=<iso>
+ * GET /api/social/comments — the Comments screen's list for the caller's
+ * own workspace (docs/plans/comments-inbox-plan.md).
  *
- * The Comments screen's list, newest first, 50 at a time, for the caller's
- * own workspace only. Returns just what the screen shows — no tokens, no
- * Meta ids beyond what is needed.
+ *   status  = open (to answer) | done | hidden | all
+ *   channel = instagram | facebook
+ *   filter  = questions | ads | mine | unassigned
+ *   q       = text, name, @username or post caption (2–100 characters)
+ *   sort    = newest | oldest (oldest waiting first)
+ *   offset  = paging, 50 at a time
+ *
+ * Also returns the counts for the tabs and channel chips. Only what the
+ * screen shows — no tokens, no Meta ids beyond what is needed. A server
+ * without migration 184 gets the same list without the triage fields.
  */
 
 type Row = {
-  id: string; channel: 'instagram' | 'facebook'; parent_id: string | null; post_caption: string | null; post_permalink: string | null
+  id: string; channel: 'instagram' | 'facebook'; parent_id: string | null; post_id: string | null; post_caption: string | null; post_permalink: string | null
   from_name: string | null; contact_id: string | null; text: string | null; commented_at: Date; is_hidden: boolean
   deleted_at: Date | null; status: string; private_reply_at: Date | null; replies: unknown; kind: string
+  // migration 184 (absent on the fallback query)
+  from_username?: string | null; is_ad?: boolean; post_media_url?: string | null; post_like_count?: number | null; post_comments_count?: number | null
+  sentiment?: string | null; intent?: string | null; lang?: string | null; ai_confidence?: number | null; ai_reason?: string | null
+  assigned_to?: string | null; assigned_name?: string | null; claimed_by?: string | null; claimed_name?: string | null; claimed_at?: Date | null
+  first_response_at?: Date | null; labels?: string[] | null; hidden_by_rule?: string | null
 }
 
 const PAGE = 50
@@ -24,47 +39,120 @@ export async function GET(req: Request) {
     const ctx = await requirePageAccess('/comments', 'viewer')
     const q = new URL(req.url).searchParams
     const statusRaw = q.get('status') ?? 'open'
-    const status = statusRaw === 'done' || statusRaw === 'all' ? statusRaw : 'open'
+    const status = ['done', 'hidden', 'all'].includes(statusRaw) ? statusRaw : 'open'
     const channelRaw = q.get('channel')
     const channel = channelRaw === 'instagram' || channelRaw === 'facebook' ? channelRaw : null
-    const beforeRaw = q.get('before')
-    const before = beforeRaw && !Number.isNaN(Date.parse(beforeRaw)) ? new Date(beforeRaw) : new Date('9999-01-01T00:00:00Z')
+    const filterRaw = q.get('filter')
+    const filter = ['questions', 'ads', 'mine', 'unassigned'].includes(filterRaw ?? '') ? filterRaw : null
+    const search = (q.get('q') ?? '').trim().slice(0, 100)
+    const like = search.length >= 2 ? `%${search.replace(/[\\%_]/g, (m) => `\\${m}`)}%` : null
+    const oldest = q.get('sort') === 'oldest'
+    const offset = Math.min(Math.max(0, Math.floor(Number(q.get('offset')) || 0)), 5000)
 
     await ensureSocialCommentsTable()
-    const rows = await prisma.$queryRaw<Row[]>`
-      SELECT id::text AS id, channel, parent_id, post_caption, post_permalink, from_name, contact_id::text AS contact_id,
-             text, commented_at, is_hidden, deleted_at, status, private_reply_at, replies, COALESCE(kind, 'comment') AS kind
-      FROM social_comments
-      WHERE account_id = ${ctx.accountId}::uuid
-        AND deleted_at IS NULL
-        AND commented_at < ${before}
-        AND (${status} = 'all' OR status = ${status})
-        AND (${channel}::text IS NULL OR channel = ${channel})
-      ORDER BY commented_at DESC
-      LIMIT ${PAGE + 1}`
+
+    const statusSql = status === 'all' ? Prisma.sql`TRUE`
+      : status === 'hidden' ? Prisma.sql`c.is_hidden = true`
+      : Prisma.sql`c.status = ${status} AND c.is_hidden = false`
+    const base = Prisma.sql`c.account_id = ${ctx.accountId}::uuid AND c.deleted_at IS NULL
+      AND (${channel}::text IS NULL OR c.channel = ${channel})
+      AND (${like}::text IS NULL OR c.text ILIKE ${like} OR c.from_name ILIKE ${like} OR c.post_caption ILIKE ${like})`
+    const order = oldest ? Prisma.sql`c.commented_at ASC` : Prisma.sql`c.commented_at DESC`
+
+    let rows: Row[]
+    let rich = true
+    try {
+      const filterSql = filter === 'questions' ? Prisma.sql`(c.intent = 'question' OR c.text LIKE '%?%')`
+        : filter === 'ads' ? Prisma.sql`c.is_ad = true`
+        : filter === 'mine' ? Prisma.sql`c.assigned_to = ${ctx.userId}::uuid`
+        : filter === 'unassigned' ? Prisma.sql`c.assigned_to IS NULL`
+        : Prisma.sql`TRUE`
+      rows = await prisma.$queryRaw<Row[]>`
+        SELECT c.id::text AS id, c.channel, c.parent_id, c.post_id, c.post_caption, c.post_permalink, c.from_name, c.contact_id::text AS contact_id,
+               c.text, c.commented_at, c.is_hidden, c.deleted_at, c.status, c.private_reply_at, c.replies, COALESCE(c.kind, 'comment') AS kind,
+               c.from_username, c.is_ad, c.post_media_url, c.post_like_count, c.post_comments_count,
+               c.sentiment, c.intent, c.lang, c.ai_confidence, c.ai_reason,
+               c.assigned_to::text AS assigned_to, pa.full_name AS assigned_name,
+               c.claimed_by::text AS claimed_by, pc.full_name AS claimed_name, c.claimed_at,
+               c.first_response_at, c.labels, r.name AS hidden_by_rule
+        FROM social_comments c
+        LEFT JOIN profiles pa ON pa.user_id = c.assigned_to AND pa.account_id = c.account_id
+        LEFT JOIN profiles pc ON pc.user_id = c.claimed_by AND pc.account_id = c.account_id
+        LEFT JOIN comment_rules r ON r.id = c.hidden_by_rule_id AND r.account_id = c.account_id
+        WHERE ${base} AND ${statusSql} AND ${filterSql}
+        ORDER BY ${order}
+        LIMIT ${PAGE + 1} OFFSET ${offset}`
+    } catch (err) {
+      console.warn('[comments] triage fields unavailable (migration 184?):', err instanceof Error ? err.message : err)
+      rich = false
+      rows = await prisma.$queryRaw<Row[]>`
+        SELECT c.id::text AS id, c.channel, c.parent_id, c.post_id, c.post_caption, c.post_permalink, c.from_name, c.contact_id::text AS contact_id,
+               c.text, c.commented_at, c.is_hidden, c.deleted_at, c.status, c.private_reply_at, c.replies, COALESCE(c.kind, 'comment') AS kind
+        FROM social_comments c
+        WHERE ${base} AND ${statusSql}
+        ORDER BY ${order}
+        LIMIT ${PAGE + 1} OFFSET ${offset}`
+    }
+
+    // Counts for the tabs and the channel chips (same search, any filter).
+    const countRows = await prisma.$queryRaw<Array<Record<string, number>>>`
+      SELECT
+        count(*) FILTER (WHERE c.status = 'open' AND c.is_hidden = false)::int AS open,
+        count(*) FILTER (WHERE c.status = 'done' AND c.is_hidden = false)::int AS done,
+        count(*) FILTER (WHERE c.is_hidden = true)::int AS hidden,
+        count(*)::int AS all,
+        count(*) FILTER (WHERE c.channel = 'instagram' AND c.status = 'open' AND c.is_hidden = false)::int AS instagram,
+        count(*) FILTER (WHERE c.channel = 'facebook' AND c.status = 'open' AND c.is_hidden = false)::int AS facebook
+      FROM social_comments c
+      WHERE c.account_id = ${ctx.accountId}::uuid AND c.deleted_at IS NULL
+        AND (${like}::text IS NULL OR c.text ILIKE ${like} OR c.from_name ILIKE ${like} OR c.post_caption ILIKE ${like})`.catch(() => [])
+
     const now = new Date()
+    const liveLock = new Date(now.getTime() - CLAIM_TTL_MS)
     const page = rows.slice(0, PAGE)
     return NextResponse.json({
+      rich,
+      counts: countRows[0] ?? null,
       comments: page.map((r) => ({
         id: r.id,
         channel: r.channel,
         kind: r.kind === 'mention' ? 'mention' : 'comment',
         is_reply: Boolean(r.parent_id),
+        post_id: r.post_id,
         post_caption: r.post_caption,
         post_link: safePermalink(r.post_permalink),
+        post_media_url: safeImageUrl(r.post_media_url ?? null),
+        post_likes: r.post_like_count ?? null,
+        post_comments: r.post_comments_count ?? null,
         from_name: r.from_name,
+        from_username: r.from_username ?? null,
         contact_id: r.contact_id,
         text: r.text,
         commented_at: r.commented_at,
         is_hidden: r.is_hidden,
+        hidden_by_rule: r.hidden_by_rule ?? null,
         status: r.status,
+        is_ad: r.is_ad === true,
+        sentiment: r.sentiment ?? null,
+        intent: r.intent ?? null,
+        lang: r.lang ?? null,
+        ai_confidence: typeof r.ai_confidence === 'number' ? r.ai_confidence : null,
+        ai_reason: r.ai_reason ?? null,
+        assigned_to: r.assigned_to ?? null,
+        assigned_name: r.assigned_name ?? null,
+        // Only a live lock by someone else is shown.
+        replying_name: r.claimed_by && r.claimed_by !== ctx.userId && r.claimed_at && r.claimed_at > liveLock ? (r.claimed_name ?? 'A teammate') : null,
+        first_response_at: r.first_response_at ?? null,
+        labels: Array.isArray(r.labels) ? r.labels.slice(0, 10) : [],
         private_replied: Boolean(r.private_reply_at),
         can_private_reply: r.kind !== 'mention' && privateReplyOpen(r, now),
         replies: (Array.isArray(r.replies) ? r.replies : []).slice(-20).map((x) => {
           const o = (x && typeof x === 'object' ? x : {}) as Record<string, unknown>
-          return { text: typeof o.text === 'string' ? o.text : '', at: typeof o.at === 'string' ? o.at : null }
+          return { text: typeof o.text === 'string' ? o.text : '', at: typeof o.at === 'string' ? o.at : null, by: typeof o.by === 'string' ? o.by : null }
         }),
       })),
+      next_offset: rows.length > PAGE ? offset + PAGE : null,
+      // Kept for the old screen: the oldest shown comment's time.
       next_before: rows.length > PAGE ? page[page.length - 1]?.commented_at ?? null : null,
     })
   } catch (err) {

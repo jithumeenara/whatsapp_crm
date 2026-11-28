@@ -8,6 +8,7 @@ import {
 } from '@/lib/meta/social-comments'
 import { checkRateLimit, rateLimitResponse, RATE_LIMITS } from '@/lib/rate-limit'
 import { emitToAccount } from '@/lib/socket'
+import { displayName, lockedByOther, stampFirstResponse } from '@/lib/meta/comment-triage'
 
 /**
  * POST /api/social/comments/[id]/private-reply  { text }  — agent+
@@ -35,6 +36,9 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     const auth = await channelAuth(ctx.accountId, c.channel)
     if (!auth) return NextResponse.json({ error: `${c.channel === 'instagram' ? 'Instagram' : 'Messenger'} is not connected.` }, { status: 400 })
 
+    // Someone else is replying to this comment right now (their lock is live).
+    const holder = await lockedByOther(ctx.accountId, c.id, ctx.userId)
+    if (holder) return NextResponse.json({ error: `${(await displayName(ctx.accountId, holder)) ?? 'A teammate'} is replying to this comment.` }, { status: 409 })
     if (!(await claimPrivateReply(ctx.accountId, c.id, ctx.userId))) {
       return NextResponse.json({ error: 'A private reply was already sent for this comment.' }, { status: 409 })
     }
@@ -56,6 +60,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       }
     }
     await prisma.$executeRaw`UPDATE social_comments SET status = 'done', updated_at = now() WHERE id = ${c.id}::uuid AND account_id = ${ctx.accountId}::uuid`
+    await stampFirstResponse(ctx.accountId, c.id, ctx.userId)
     await audit(auditCtx(req, ctx), { action: 'message.sent', target: { type: 'social_comment', id: c.id, label: null }, meta: { channel: c.channel, kind: 'private_reply' } })
     emitToAccount(ctx.accountId, 'social_comment', { id: c.id })
     return NextResponse.json({ ok: true, conversation_id: conversationId })
