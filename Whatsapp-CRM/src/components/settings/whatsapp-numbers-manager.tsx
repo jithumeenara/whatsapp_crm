@@ -14,9 +14,10 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
-import { Plus, Star, Smartphone, RefreshCw, Loader2, Pencil, Check, X, Cloud, AlertTriangle } from 'lucide-react';
+import { Plus, Star, Smartphone, RefreshCw, Loader2, Pencil, Check, X, Cloud, AlertTriangle, Users } from 'lucide-react';
 import { WhatsAppConfig } from './whatsapp-config';
 import { EmbeddedSignupButton } from './embedded-signup-button';
+import { WhatsAppNumberSettingsDialog } from './whatsapp-number-settings-dialog';
 import { Button } from '@/components/ui/button';
 import { apiFetch, errorText } from '@/lib/api-fetch';
 import { everyWhileVisible } from '@/lib/visible-interval';
@@ -50,6 +51,7 @@ interface NumberRow {
   problem: string | null;
   token_ok: boolean;
   health: Health | null;
+  checks: { webhook_subscribed: boolean | null; token_expires_at: string | null; token_valid: boolean | null; cost_30d: number | null; currency: string | null } | null;
   coexistence: Coexistence | null;
 }
 
@@ -86,6 +88,7 @@ export function WhatsAppNumbersManager(props: { defaultConnectMethod?: 'quick' |
   const [busy, setBusy] = useState<string | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
+  const [settingsFor, setSettingsFor] = useState<{ id: string; title: string } | null>(null);
   const loadSeq = useRef(0);
 
   const load = useCallback(async (fresh = false) => {
@@ -240,6 +243,19 @@ export function WhatsAppNumbersManager(props: { defaultConnectMethod?: 'quick' |
                   {!n.token_ok && <p className="flex items-start gap-1 text-[11.5px] text-rose-700"><AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" aria-hidden="true" />The saved access for this number cannot be read. Connect it again.</p>}
                   {h?.error && n.token_ok && <p className="text-[11.5px] text-amber-800">{h.error === 'token' ? 'Meta did not accept the saved access — connect this number again.' : 'Could not read live health from Meta right now.'}</p>}
 
+                  {n.checks?.webhook_subscribed === false && (
+                    <p className="flex items-start gap-1 text-[11.5px] leading-relaxed text-rose-700"><AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" aria-hidden="true" />Meta is not sending this number&apos;s messages to this CRM. Open Manage and use &ldquo;Send messages here&rdquo;, or connect it again.</p>
+                  )}
+                  {n.checks?.token_valid === false && (
+                    <p className="flex items-start gap-1 text-[11.5px] text-rose-700"><AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" aria-hidden="true" />The saved Meta access no longer works. Connect this number again.</p>
+                  )}
+                  {n.checks?.token_valid !== false && n.checks?.token_expires_at && new Date(n.checks.token_expires_at).getTime() - Date.now() < 7 * 86400000 && (
+                    <p className="text-[11.5px] text-amber-800">Meta access ends {new Date(n.checks.token_expires_at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })} — connect again before then.</p>
+                  )}
+                  {n.checks?.cost_30d != null && (
+                    <p className="text-[11.5px] text-slate-500 tabular-nums">Meta charges, last 30 days: {n.checks.currency ? `${n.checks.currency} ` : ''}{n.checks.cost_30d.toLocaleString('en-IN', { maximumFractionDigits: 2 })}</p>
+                  )}
+
                   {n.coexistence && (
                     <div className="space-y-1">
                       {['pending', 'importing'].includes(n.coexistence.history_status) && (
@@ -255,6 +271,9 @@ export function WhatsAppNumbersManager(props: { defaultConnectMethod?: 'quick' |
                   <div className="mt-auto flex flex-wrap gap-1.5 pt-1">
                     <Button size="sm" variant={selected ? 'secondary' : 'outline'} onClick={() => setSelectedId(n.id)} aria-pressed={selected}>
                       {selected ? 'Showing setup' : 'Manage'}
+                    </Button>
+                    <Button size="sm" variant="ghost" onClick={() => setSettingsFor({ id: n.id, title })}>
+                      <Users className="h-3.5 w-3.5" aria-hidden="true" />Team &amp; AI
                     </Button>
                     {!n.is_default && (
                       <Button size="sm" variant="ghost" onClick={() => void setDefault(n.id)} disabled={busy === n.id}>
@@ -281,6 +300,8 @@ export function WhatsAppNumbersManager(props: { defaultConnectMethod?: 'quick' |
           </ul>
         </section>
       )}
+
+      {settingsFor && <WhatsAppNumberSettingsDialog id={settingsFor.id} title={settingsFor.title} onClose={() => setSettingsFor(null)} />}
 
       <WhatsAppConfig
         key={selectedId ?? 'new'}

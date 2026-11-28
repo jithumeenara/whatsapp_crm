@@ -127,3 +127,38 @@ export async function sendTelegramStaffAlert(accountId: string, alert: StaffAler
     return 0
   }
 }
+
+/**
+ * A plain notice to the same admins on Telegram (no customer details in
+ * it — e.g. "WhatsApp number quality is now low"). Same recipients and
+ * rules as the handover alert; respects "Alert staff on Telegram".
+ * Never throws. Returns how many it reached.
+ */
+export async function sendTelegramAdminNotice(accountId: string, text: string, now: Date = new Date()): Promise<number> {
+  try {
+    const { telegramAlertsOn } = await import('./telegram-alert-setting')
+    if (!(await telegramAlertsOn(accountId))) return 0
+    const settings = await prisma.adminChatSettings.findUnique({ where: { account_id: accountId }, select: { enabled: true } })
+    if (!settings?.enabled) return 0
+    const { allowed } = await alertMembers(accountId, now)
+    if (allowed.length === 0) return 0
+    const { botForAccount } = await import('@/lib/telegram/store')
+    const bot = await botForAccount(accountId)
+    if (!bot) return 0
+    const { tgCall } = await import('@/lib/telegram/api')
+    const { toTelegramHtml } = await import('@/lib/telegram/format')
+    let sent = 0
+    for (const m of allowed) {
+      try {
+        await tgCall(bot.token, 'sendMessage', { chat_id: m.telegram_id, text: toTelegramHtml(text.slice(0, 1500)), parse_mode: 'HTML', protect_content: true })
+        sent++
+      } catch (err) {
+        console.error('[staff-telegram] notice failed:', err instanceof Error ? err.message : err)
+      }
+    }
+    return sent
+  } catch (err) {
+    console.error('[staff-telegram] notice failed:', err instanceof Error ? err.message : err)
+    return 0
+  }
+}

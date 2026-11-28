@@ -32,6 +32,7 @@ import {
 } from '@/lib/whatsapp/account-webhook'
 import { emitToAccount } from '@/lib/socket'
 import { handleCoexistenceChange, isCoexistenceField } from '@/lib/whatsapp/coexistence'
+import { assignByNumber } from '@/lib/whatsapp/number-settings'
 import { shouldReleaseOnReturn } from '@/lib/agents/presence'
 import { transcribeInboundAudio } from '@/lib/whatsapp/audio-transcription'
 import { readInboundImage, type InboundImageReading } from '@/lib/whatsapp/image-understanding'
@@ -2025,7 +2026,7 @@ async function findOrCreateConversation(
 
   // Create new conversation.
   try {
-    return await prisma.conversation.create({
+    const created = await prisma.conversation.create({
       data: {
         account_id: accountId,
         user_id: configOwnerUserId,
@@ -2034,6 +2035,10 @@ async function findOrCreateConversation(
         whatsapp_config_id: whatsappConfigId,
       },
     })
+    // A number with its own team: the new chat goes to the next person in
+    // turn (number-settings.ts; only when nobody is assigned).
+    void assignByNumber(accountId, whatsappConfigId, created.id)
+    return created
   } catch (err) {
     // Lost a race: a concurrent inbound delivery created this conversation
     // between our findFirst and our insert (now backstopped by a real DB

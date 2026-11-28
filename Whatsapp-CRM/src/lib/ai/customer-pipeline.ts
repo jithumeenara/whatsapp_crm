@@ -14,6 +14,7 @@
  * its own private copy of the prompt.
  */
 
+import { personaForConversation } from '@/lib/whatsapp/number-settings'
 import { teamHoursNow, teamHoursPromptBlock } from './team-hours'
 import { loadCompanyProfile, formatCompanyBlock } from './company-profile'
 import { localDate, localWeekday } from '@/lib/agents/zoned-time'
@@ -245,6 +246,8 @@ export async function buildCustomerSystemPrompt(args: {
   image?: ImageTurn
   /** False when there is no contact to scope lookups to. */
   toolsAvailable: boolean
+  /** The persona set for the WhatsApp number this chat is on (number-settings.ts). */
+  numberPersona?: string | null
   /** Already in flight, or already resolved, from `loadPromptSources`.
    *  Omit and this loads them itself, which is what every caller that
    *  isn't racing a customer's patience should do. */
@@ -274,7 +277,11 @@ export async function buildCustomerSystemPrompt(args: {
   // found for this question and this turn's instructions follow (`parts`).
   // The content is unchanged; only the order is.
   const stable: string[] = [companyBlock, aiConfig.system_prompt ?? ''].filter((p) => Boolean(p && p.trim()))
-  const parts: string[] = [nowBlock, customerContext, knowledgeBlock].filter((p) => Boolean(p && p.trim()))
+  // The persona for this WhatsApp number (several numbers, each its own desk)
+  // is per chat, so it goes with this message's parts, after the stable prefix.
+  const personaBlock = args.numberPersona?.trim() ? `ON THIS WHATSAPP NUMBER:
+${args.numberPersona.trim().slice(0, 1000)}` : ''
+  const parts: string[] = [personaBlock, nowBlock, customerContext, knowledgeBlock].filter((p) => Boolean(p && p.trim()))
 
   // ── "What is coming up" is not "what do you offer" ────────────────
   //
@@ -907,6 +914,7 @@ export async function runCustomerTurn(args: {
     formSubmission: args.formSubmission,
     image: args.image,
     stepInstruction: args.stepInstruction ?? null,
+    numberPersona: args.conversationId ? await personaForConversation(args.accountId, args.conversationId) : null,
   })
 
   // A provider refusal is a handoff, not an exception for the caller to

@@ -3,6 +3,8 @@ import { requireRole, toErrorResponse } from '@/lib/auth/account'
 import { prisma } from '@/lib/db'
 import { decrypt } from '@/lib/whatsapp/encryption'
 import { numberHealth } from '@/lib/whatsapp/number-health'
+import { numberChecks } from '@/lib/whatsapp/number-checks'
+import { loadMetaPlatformConfig } from '@/lib/whatsapp/meta-platform-config'
 import { coexistenceSyncState } from '@/lib/whatsapp/coexistence'
 import { checkRateLimit } from '@/lib/rate-limit'
 
@@ -43,11 +45,15 @@ export async function GET(request: Request) {
       orderBy: [{ is_default: 'desc' }, { created_at: 'asc' }],
       take: 50,
     })
+    const app = await loadMetaPlatformConfig().catch(() => null)
     const numbers = await Promise.all(rows.map(async (r) => {
       let token: string | null = null
       try { token = decrypt(r.access_token) } catch { token = null }
       const health = token ? await numberHealth(r.phone_number_id, token, { fresh }) : null
       const coexistence = r.connect_method === 'coexistence' ? await coexistenceSyncState(r.id, ctx.accountId) : null
+      const checks = token && health && !health.error
+        ? await numberChecks({ phoneNumberId: r.phone_number_id, wabaId: r.waba_id, displayPhone: health.display_phone_number, token, app: app ? { appId: app.appId, appSecret: app.appSecret } : null, fresh })
+        : null
       return {
         id: r.id,
         phone_number_id: r.phone_number_id,
@@ -59,6 +65,7 @@ export async function GET(request: Request) {
         problem: r.last_registration_error,
         token_ok: Boolean(token),
         health,
+        checks,
         coexistence,
       }
     }))

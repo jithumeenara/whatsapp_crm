@@ -110,11 +110,11 @@ export async function handleAccountAlertChange(change: AccountAlertChange, wabaI
   const copy = FIELD_COPY[change.field]
   if (!copy) return // defensive; isAccountAlertField already filtered
 
-  let configRows: { id: string; user_id: string; last_alert_notified_at: Date | null }[]
+  let configRows: { id: string; user_id: string; account_id: string; last_alert_notified_at: Date | null }[]
   try {
     configRows = await prisma.whatsAppConfig.findMany({
       where: { waba_id: wabaId },
-      select: { id: true, user_id: true, last_alert_notified_at: true },
+      select: { id: true, user_id: true, account_id: true, last_alert_notified_at: true },
     })
   } catch (err) {
     console.error('[account-webhook] failed to look up WhatsAppConfig for waba_id', wabaId, err)
@@ -133,6 +133,7 @@ export async function handleAccountAlertChange(change: AccountAlertChange, wabaI
 
   const body = copy.body(asRecord(change.value))
 
+  const toldOnTelegram = new Set<string>()
   for (const config of configRows) {
     if (
       config.last_alert_notified_at &&
@@ -151,6 +152,13 @@ export async function handleAccountAlertChange(change: AccountAlertChange, wabaI
       })
     } catch (err) {
       console.error('[account-webhook] push notification failed:', err)
+    }
+    // The same alert to the admins linked on Telegram (once per business).
+    if (!toldOnTelegram.has(config.account_id)) {
+      toldOnTelegram.add(config.account_id)
+      void import('@/lib/ai/staff-telegram').then((m) => m.sendTelegramAdminNotice(config.account_id, `⚠️ ${copy.title}
+
+${body}`)).catch(() => {})
     }
 
     await prisma.whatsAppConfig
@@ -173,6 +181,7 @@ async function handlePartnerChange(raw: unknown, entryWabaId: string): Promise<v
   // reconnects by itself within minutes (ACCOUNT_RECONNECTED): the owner
   // is told sends pause for now; nothing is marked disconnected.
   if (event === 'ACCOUNT_OFFBOARDED') return noteOffboarded(entryWabaId)
+  if (event && ACCOUNT_TROUBLE[event]) return noteAccountTrouble(entryWabaId, event, v)
   if (event !== 'PARTNER_REMOVED') return
   const wabaId = str(asRecord(v.waba_info).waba_id) ?? entryWabaId
   if (!/^\d{5,30}$/.test(wabaId)) return
@@ -218,5 +227,32 @@ async function noteOffboarded(wabaId: string): Promise<void> {
     }
   } catch (err) {
     console.error('[account-webhook] offboarded note failed:', err instanceof Error ? err.message : err)
+  }
+}
+
+/** account_update events that mean Meta limited the account, in plain words. */
+const ACCOUNT_TROUBLE: Record<string, string> = {
+  ACCOUNT_VIOLATION: 'Meta found a policy violation on your WhatsApp account. Check Meta Business Suite → Account quality; sending may be limited.',
+  ACCOUNT_RESTRICTION: 'Meta restricted your WhatsApp account (for example, no new conversations for a while). Check Meta Business Suite → Account quality.',
+  DISABLED_UPDATE: 'Meta disabled or re-enabled your WhatsApp account. Check Meta Business Suite → Account quality.',
+}
+
+async function noteAccountTrouble(entryWabaId: string, event: string, v: Record<string, unknown>): Promise<void> {
+  const wabaId = str(asRecord(v.waba_info).waba_id) ?? entryWabaId
+  if (!/^\d{5,30}$/.test(wabaId)) return
+  try {
+    const rows = await prisma.whatsAppConfig.findMany({ where: { waba_id: wabaId }, select: { user_id: true, account_id: true } })
+    if (rows.length === 0) return
+    const text = ACCOUNT_TROUBLE[event]
+    const { sendPushToUser } = await import('@/lib/push')
+    for (const userId of new Set(rows.map((r) => r.user_id))) {
+      void sendPushToUser(userId, { title: 'WhatsApp account limited by Meta', body: text, tag: `wa-${event.toLowerCase()}`, data: { type: 'whatsapp_account_alert', field: 'account_update' } })
+    }
+    const { sendTelegramAdminNotice } = await import('@/lib/ai/staff-telegram')
+    for (const accountId of new Set(rows.map((r) => r.account_id))) void sendTelegramAdminNotice(accountId, `⚠️ WhatsApp account limited by Meta
+
+${text}`)
+  } catch (err) {
+    console.error('[account-webhook] account trouble note failed:', err instanceof Error ? err.message : err)
   }
 }
