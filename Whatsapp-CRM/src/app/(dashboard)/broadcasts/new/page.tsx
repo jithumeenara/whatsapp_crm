@@ -38,7 +38,7 @@ export default function NewBroadcastV2() {
   // Which connected number to send from (Finding #14) — only meaningful
   // once an account has more than one; stays unset (account default)
   // otherwise, so a single-number account sees no new UI at all.
-  const [numbers, setNumbers] = useState<{ id: string; label: string }[]>([])
+  const [numbers, setNumbers] = useState<{ id: string; label: string; wabaId: string | null }[]>([])
   const [whatsappConfigId, setWhatsappConfigId] = useState<string>("")
   // ?mode=event — an event-based message: step 2 is its trigger, not an audience.
   const [eventMode, setEventMode] = useState(false)
@@ -50,8 +50,12 @@ export default function NewBroadcastV2() {
     fetch("/api/whatsapp/config")
       .then((r) => r.json())
       .then((d) => {
-        const list = (d.configs ?? []) as Array<{ id: string; config?: { label?: string | null; phone_number_id: string; is_default: boolean } }>
-        setNumbers(list.filter((n) => n.config).map((n) => ({ id: n.id, label: n.config!.label || n.config!.phone_number_id })))
+        const list = (d.configs ?? []) as Array<{ id: string; config?: { label?: string | null; phone_number_id: string; is_default: boolean; display_phone_number?: string | null; waba_id?: string | null } }>
+        setNumbers(list.filter((n) => n.config).map((n) => ({
+          id: n.id,
+          label: n.config!.label || n.config!.display_phone_number || n.config!.phone_number_id,
+          wabaId: n.config!.waba_id ?? null,
+        })))
         const def = list.find((n) => n.config?.is_default)
         if (def) setWhatsappConfigId(def.id)
       })
@@ -122,6 +126,19 @@ export default function NewBroadcastV2() {
   function handleSelectTemplate(t: MessageTemplate) {
     if (template?.id !== t.id) setHeaderMediaUrl("") // new template -> old media override no longer applies
     setTemplate(t)
+    // A template is approved on one WhatsApp account: if the chosen number
+    // is on another, switch to a number that has it.
+    const fits = numbersFor(t)
+    if (fits.length > 0 && !fits.some((n) => n.id === whatsappConfigId)) setWhatsappConfigId(fits[0].id)
+  }
+
+  /** The numbers whose WhatsApp account has this template (all of them
+   *  when the template or a number predates multi-number). */
+  function numbersFor(t: MessageTemplate | null) {
+    const waba = (t as { waba_id?: string | null } | null)?.waba_id ?? null
+    if (!waba) return numbers
+    const fits = numbers.filter((n) => !n.wabaId || n.wabaId === waba)
+    return fits.length > 0 ? fits : numbers
   }
 
   async function handleSend() {
@@ -206,7 +223,7 @@ export default function NewBroadcastV2() {
           )}
           {step === 1 && !eventMode && audience.type !== "broadcast_outcome" && <Step2SelectAudience audience={audience} onUpdate={setAudience} onNext={() => setStep(2)} onBack={() => setStep(0)} />}
           {step === 2 && template && <Step3Personalize template={template} headerMediaUrl={headerMediaUrl} onHeaderMediaChange={setHeaderMediaUrl} variables={variables} onUpdate={setVariables} onNext={() => setStep(3)} onBack={() => setStep(1)} />}
-          {step === 3 && template && numbers.length > 1 && (
+          {step === 3 && template && numbersFor(template).length > 1 && (
             <div className="mb-4 rounded-xl border border-slate-200 bg-white p-3">
               <label className="mb-1.5 flex items-center gap-1.5 text-[12px] font-medium text-slate-600">
                 <Phone className="h-3.5 w-3.5" />
@@ -217,7 +234,7 @@ export default function NewBroadcastV2() {
                 onChange={(e) => setWhatsappConfigId(e.target.value)}
                 className="h-9 w-full rounded-lg border border-slate-200 bg-white px-3 text-[13px] text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-100"
               >
-                {numbers.map((n) => <option key={n.id} value={n.id}>{n.label}</option>)}
+                {numbersFor(template).map((n) => <option key={n.id} value={n.id}>{n.label}</option>)}
               </select>
             </div>
           )}

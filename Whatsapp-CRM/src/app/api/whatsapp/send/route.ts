@@ -9,6 +9,7 @@ import { canSendMessages, isAccountRole } from '@/lib/auth/roles'
 import { sendTextMessage, sendTemplateMessage, sendMediaMessage, sendCatalogMessage, sendSingleProductMessage, sendMultiProductMessage, type MultiProductSection } from '@/lib/whatsapp/meta-api'
 import { decrypt, encrypt, isLegacyFormat } from '@/lib/whatsapp/encryption'
 import { resolveWhatsAppConfig, NoWhatsAppConfigError } from '@/lib/whatsapp/resolve-config'
+import { findTemplateForWaba } from '@/lib/whatsapp/template-waba'
 import { MediaPathError, resolveMediaRef as resolveAccountMediaRef } from '@/lib/whatsapp/media-ref'
 import {
   maskForLog,
@@ -718,12 +719,13 @@ async function sendPost(request: Request, onSender: (who: SentBy) => void): Prom
     // build header + button components from the template definition.
     let templateRow: MessageTemplate | null = null
     if (message_type === 'template' && template_name) {
-      const data = await prisma.messageTemplate.findFirst({
-        where: {
-          account_id: accountId,
-          name: template_name,
-          language: template_language || 'en_US',
-        },
+      // The sending number's own WABA — a same-named template on another
+      // number's WABA is not one Meta has here.
+      const data = await findTemplateForWaba({
+        accountId,
+        name: template_name,
+        language: template_language || 'en_US',
+        wabaId: (config as { waba_id?: string | null }).waba_id ?? null,
       })
       if (data && !isMessageTemplate(data)) {
         return NextResponse.json(

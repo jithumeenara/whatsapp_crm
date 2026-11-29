@@ -18,6 +18,39 @@ import { engagementDays, engagementWhere, isEngagementKind } from "@/lib/broadca
 import { checkHeaderMediaUrl } from "@/lib/broadcasts/header-media";
 import { checkRateLimit, rateLimitResponse, RATE_LIMITS } from "@/lib/rate-limit";
 import { audit, auditCtx } from "@/lib/audit";
+import { resolveWhatsAppConfig } from "@/lib/whatsapp/resolve-config";
+import { templateOnlyOnOtherWabas } from "@/lib/whatsapp/template-waba";
+
+/**
+ * The number a broadcast goes out from must be one of this workspace's,
+ * and its WhatsApp account must have the template — a template only
+ * approved on another account's number fails for every recipient at Meta.
+ * Returns an error response, or null when fine.
+ */
+async function checkSendingNumber(
+  ctx: AccountContext,
+  body: { whatsapp_config_id?: unknown; template_name: string; template_language?: unknown },
+): Promise<NextResponse | null> {
+  const accountId = ctx.accountId;
+  const rawId = body.whatsapp_config_id;
+  if (rawId != null && rawId !== "" && (typeof rawId !== "string" || rawId.length > 64)) {
+    return NextResponse.json({ error: "Choose one of your connected numbers." }, { status: 400 });
+  }
+  const configId = typeof rawId === "string" && rawId.trim() ? rawId.trim() : null;
+  if (configId) {
+    const own = await ctx.db.whatsAppConfig.findFirst({ where: { id: configId, account_id: accountId }, select: { id: true } });
+    if (!own) return NextResponse.json({ error: "Choose one of your connected numbers." }, { status: 400 });
+  }
+  const config = await resolveWhatsAppConfig({ accountId, whatsappConfigId: configId }).catch(() => null);
+  const language = typeof body.template_language === "string" && body.template_language ? body.template_language : "en_US";
+  if (config?.waba_id && (await templateOnlyOnOtherWabas({ accountId, name: body.template_name, language, wabaId: config.waba_id }))) {
+    return NextResponse.json(
+      { error: "This template is not approved on the number you chose. Pick a number from the same WhatsApp account, or submit the template for this number." },
+      { status: 400 },
+    );
+  }
+  return null;
+}
 
 /**
  * GET /api/broadcasts
@@ -113,6 +146,8 @@ export async function POST(request: NextRequest) {
     if (typeof body.template_name !== "string" || !body.template_name) {
       return NextResponse.json({ error: "Choose a template." }, { status: 400 });
     }
+    const numberCheck = await checkSendingNumber(ctx, body);
+    if (numberCheck) return numberCheck;
     const sendWindow = body.send_window == null || body.send_window === "" ? null : body.send_window;
     if (sendWindow !== null && !isSendWindow(sendWindow)) {
       return NextResponse.json({ error: "Send window must look like 09:00-21:00." }, { status: 400 });
