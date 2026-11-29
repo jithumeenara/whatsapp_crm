@@ -28,7 +28,6 @@ import { isContactBlocked, checkForFlood } from '@/lib/whatsapp/spam-guard'
 import { shouldReleaseOnReturn } from '@/lib/agents/presence'
 import { autoReplyToMessage, handOver } from '@/lib/ai/auto-reply'
 import { websiteAiLimitReached } from './ai-allowance'
-import { sendHandoffAlert } from '@/lib/ai/handoff-alert'
 import { tellHandover } from '@/lib/ai/team-hours'
 import { autoCreateLead } from '@/lib/leads/auto-create'
 import { leadForHandoff } from '@/lib/leads/handoff-lead'
@@ -361,15 +360,8 @@ export async function requestHuman(session: AuthenticatedSession): Promise<{ con
       note: 'The visitor asked to talk to a person, from the website chat window.',
       auditAs: null,
       reason: 'asked_for_person',
-    })
-    void sendHandoffAlert({
-      accountId: session.account_id,
-      conversationId: thread.conversationId,
-      reason: 'customer_requested',
-      customerMessage: 'Asked to talk to a person (website chat)',
-      contact: await prisma.contact
-        .findUnique({ where: { id: thread.contactId }, select: { name: true, phone: true } })
-        .catch(() => null),
+      // handOver alerts the team (WhatsApp numbers / Telegram).
+      alertReason: 'customer_requested',
     })
     // Asking for a person is an enquiry said out loud: a lead in New
     // Pool, announced to the team (or a push to whoever owns it).

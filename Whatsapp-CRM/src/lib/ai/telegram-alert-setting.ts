@@ -37,3 +37,45 @@ export async function setTelegramAlerts(accountId: string, on: boolean): Promise
   )
   cache.delete(accountId)
 }
+
+// ── Who gets the handover alert on Telegram ─────────────────────────
+//
+// Picked in Settings → AI from the team members who linked Telegram
+// through Admin Chat (admin_chat_members ids — a link proven by the
+// verification code, never a typed chat id). Empty means the default:
+// every admin linked with Alerts ticked in Admin Chat.
+//
+// Stored in ai_configs.handoff_alert_telegram_members (migration 201),
+// read with plain SQL so a database without the column keeps working.
+
+const MEMBERS_TTL_MS = 30_000
+const membersCache = new Map<string, { at: number; value: string[] }>()
+
+/** Admin Chat member ids chosen for handover alerts; [] = the default. */
+export async function telegramAlertMembers(accountId: string): Promise<string[]> {
+  const hit = membersCache.get(accountId)
+  if (hit && Date.now() - hit.at < MEMBERS_TTL_MS) return hit.value
+  let value: string[] = []
+  try {
+    const rows = await prisma.$queryRaw<Array<{ members: unknown }>>(
+      Prisma.sql`SELECT handoff_alert_telegram_members AS members FROM ai_configs WHERE account_id = ${accountId}::uuid`,
+    )
+    const raw = rows[0]?.members
+    value = Array.isArray(raw) ? raw.filter((v): v is string => typeof v === 'string') : []
+  } catch {
+    // No column yet: the default recipients.
+  }
+  membersCache.set(accountId, { at: Date.now(), value })
+  return value
+}
+
+/** Returns how many config rows were updated (0 = no AI settings saved yet). */
+export async function setTelegramAlertMembers(accountId: string, ids: string[]): Promise<number> {
+  // The column comes from migration 201 — no DDL at runtime (it needs table
+  // ownership and locks ai_configs on every save).
+  const updated = await prisma.$executeRaw(
+    Prisma.sql`UPDATE ai_configs SET handoff_alert_telegram_members = ${JSON.stringify(ids)}::jsonb WHERE account_id = ${accountId}::uuid`,
+  )
+  membersCache.delete(accountId)
+  return updated
+}

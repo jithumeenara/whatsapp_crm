@@ -75,6 +75,12 @@ export async function askForCallbackTime(args: {
       return { asked: false, reason: 'no number to write to' }
     }
 
+    // The customer is about to be told the team will call them back: the
+    // team hears of it too (once per conversation per exchange).
+    void import('@/lib/ai/handover-alert-send')
+      .then((m) => m.alertHandover({ accountId: args.accountId, conversationId: args.conversationId, reason: 'callback_promised' }))
+      .catch((err) => console.error('[callback] alert failed:', err instanceof Error ? err.message : err))
+
     // Whose hours to offer. The account's own rota, taken from whoever
     // has one set — a callback has to land when *somebody* is there,
     // not when one particular agent is.

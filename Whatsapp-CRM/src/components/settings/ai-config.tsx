@@ -402,6 +402,8 @@ export function AiConfig() {
           [activeProvider]: { ...prev[activeProvider], apiKey: '', hasKey: true },
         }));
         setValidationStatus('idle');
+        // The alert status line re-checks what was just saved.
+        window.dispatchEvent(new Event('ai-config-saved'));
         setSaveOk(true);
         setTimeout(() => setSaveOk(false), 3000);
         return true;

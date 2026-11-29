@@ -1,0 +1,41 @@
+/**
+ * Does this reply promise the customer that a person will contact them?
+ *
+ * Owner rule: whenever the assistant tells a customer a colleague will be
+ * in touch, the team is alerted — also when the model says it in an
+ * ordinary reply without handing over (accuracy rules tell it to say "a
+ * colleague will share the exact price", for example). auto-reply.ts and
+ * the chatbot ai_reply node check every sent reply with this. Pure.
+ *
+ * English and Malayalam; deliberately broad, since a needless alert is
+ * cheap (sent once per conversation per exchange) and a missed one is the
+ * bug.
+ */
+
+// A named person/team: "will share / reply" is a promise too ("a colleague
+// will share the exact price"). "help"/"assist" are not — "our team will
+// help you choose" is the assistant talking, not a person coming.
+const PERSON = String.raw`(?:colleague|team(?:\s+member)?|staff(?:\s+member)?|someone|somebody|executive|counsel+or|agent|representative|person)`
+const WILL = String.raw`(?:will|'ll|shall|is going to|are going to)`
+const ACT = String.raw`(?:contact|call|ring|reach\s*out|reach|get\s+back|get\s+in\s+touch|be\s+in\s+touch|follow\s*up|reply|respond|share|message|whatsapp)`
+// "We" is how the assistant speaks for the business ("we'll share the
+// brochure below"), so only an actual contact verb counts for it (review
+// of the first version: ordinary replies paged the team).
+const CONTACT_ACT = String.raw`(?:contact|call|ring|reach\s*out|get\s+back|get\s+in\s+touch|be\s+in\s+touch|follow\s*up)`
+
+const PATTERNS: RegExp[] = [
+  // "a colleague will contact you", "our team will call you back"
+  new RegExp(String.raw`\b${PERSON}\b[^.!?\n]{0,40}?\b${WILL}\s+(?:\w+\s+){0,2}?${ACT}\b`, 'i'),
+  // "we will call you back", "we'll get back to you"
+  new RegExp(String.raw`\bwe\b\s*${WILL}\s+(?:\w+\s+){0,2}?${CONTACT_ACT}\b`, 'i'),
+  // "let me connect you with a team member", "I'll pass this to our team"
+  /\b(?:connect|transfer|pass|hand)(?:ing)?\s+(?:you|this|it|your\s+\w+)\s+(?:on\s+)?(?:with|to)\s+(?:a|our|the|one of our)?\s*(?:colleague|team|staff|someone|person|executive|agent)/i,
+  // Malayalam: "ബന്ധപ്പെടും" (will contact), "തിരിച്ചു വിളിക്കും" / "വിളിക്കും" (will call)
+  /ബന്ധപ്പെടും|വിളിക്കും|മറുപടി നൽകും/,
+]
+
+export function promisesPerson(text: string): boolean {
+  const t = text?.trim()
+  if (!t) return false
+  return PATTERNS.some((p) => p.test(t))
+}

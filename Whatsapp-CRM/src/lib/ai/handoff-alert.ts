@@ -14,6 +14,7 @@
  * the message says.
  */
 
+import { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/db'
 import { sendStaffAlert, cleanNumbers, templateSafe, alertExtras } from '@/lib/whatsapp/staff-alert'
 import { mappingFor } from '@/lib/whatsapp/alert-fields'
@@ -32,9 +33,108 @@ export interface HandoffAlertInput {
 export interface HandoffAlertResult {
   sent: number
   failed: Array<{ to: string; error: string }>
-  skipped: 'disabled' | 'no_numbers' | 'reason_filtered' | null
+  skipped: 'disabled' | 'no_numbers' | 'reason_filtered' | 'already_alerted' | null
   /** Admins told on Telegram (free, no 24-hour window). */
   telegram?: number
+}
+
+/** Why the assistant stopped, in plain words, for the alert text. */
+const REASON_TEXT: Record<string, string> = {
+  low_confidence: 'AI was not sure of the answer',
+  unsupported_details: 'AI could not confirm the details from your information',
+  model_requested: 'AI asked for a person',
+  assistant_requested: 'AI asked for a person',
+  safety: 'a topic set to go to a person',
+  turn_limit: 'AI replied many times without solving it',
+  generation_failed: 'AI could not write a reply',
+  ai_budget_used_up: "this month's AI budget is used up",
+  customer_requested: 'the customer asked for a person',
+  registration: 'a registration could not be finished',
+  escalation_topic: 'a topic set to go to a person',
+  asked_for_person: 'the customer asked for a person',
+  flow_step: 'a chatbot step handed it to a person',
+  fallback_exhausted: 'the chatbot could not understand the customer',
+  promised_contact: 'AI told the customer a colleague will contact them',
+  callback_promised: 'customer is being offered a call back',
+  other: 'handed to a person',
+}
+
+/** "low_confidence" → "AI was not sure of the answer (low confidence)". Pure. */
+export function reasonText(reason: string): string {
+  const key = reason.replace(/_/g, ' ')
+  return REASON_TEXT[reason] ? `${REASON_TEXT[reason]} (${key})` : key
+}
+
+/** One line saying what happened to an alert, for the log and the
+ *  settings screen. Pure. */
+export function describeOutcome(r: HandoffAlertResult): string {
+  const tg = r.telegram ?? 0
+  if (r.skipped === 'already_alerted') return 'Not sent again: the team was already alerted about this conversation.'
+  if (r.skipped === 'reason_filtered') return 'Not sent: this reason is not on the alert list.'
+  const parts: string[] = []
+  if (r.sent > 0) parts.push(`sent to ${r.sent} on WhatsApp`)
+  if (tg > 0) parts.push(`sent to ${tg} on Telegram`)
+  const wa =
+    r.skipped === 'disabled'
+      ? 'WhatsApp alerts are off'
+      : r.skipped === 'no_numbers'
+        ? 'no WhatsApp alert numbers set'
+        : r.failed.length > 0
+          ? `WhatsApp failed: ${r.failed[0].error}`
+          : null
+  if (parts.length === 0) {
+    return `Not sent: ${[wa, 'nobody reachable on Telegram'].filter(Boolean).join('; ')}.`.slice(0, 400)
+  }
+  return `${parts.join(', ')}${wa && r.failed.length > 0 ? `; ${wa}` : ''}.`.replace(/^./, (c) => c.toUpperCase()).slice(0, 400)
+}
+
+/** An exchange ends when a person on the team replies; failing that, a
+ *  day (WhatsApp's own window). The same window the turn limit uses. */
+const EXCHANGE_MS = 24 * 60 * 60 * 1000
+
+/** Alerts being sent right now, so two handovers a moment apart (the reply
+ *  and its follow-up) do not both get through before either is recorded. */
+const inFlight = new Set<string>()
+
+/** True when the team was already told about this conversation in this
+ *  exchange. Tolerant: no table yet (migration 201) means "not told". */
+async function alreadyAlerted(conversationId: string, now: Date): Promise<boolean> {
+  let since = new Date(now.getTime() - EXCHANGE_MS)
+  try {
+    const lastHuman = await prisma.message.findFirst({
+      where: { conversation_id: conversationId, sender_type: 'agent' },
+      orderBy: { created_at: 'desc' },
+      select: { created_at: true },
+    })
+    if (lastHuman && lastHuman.created_at > since) since = lastHuman.created_at
+  } catch {
+    /* no history: a day it is */
+  }
+  try {
+    const rows = await prisma.$queryRaw<Array<{ id: string }>>(
+      Prisma.sql`SELECT id FROM handoff_alerts WHERE conversation_id = ${conversationId}::uuid AND delivered > 0 AND created_at > ${since} LIMIT 1`,
+    )
+    return rows.length > 0
+  } catch {
+    return false
+  }
+}
+
+/** Keeps what happened, for the settings screen ("Last alert: …").
+ *  Never throws. */
+async function recordOutcome(input: HandoffAlertInput, r: HandoffAlertResult): Promise<void> {
+  const outcome = describeOutcome(r)
+  const delivered = r.sent + (r.telegram ?? 0)
+  const log = delivered > 0 ? console.log : console.warn
+  log(`[handoff-alert] ${input.conversationId} (${input.reason}): ${outcome}`)
+  try {
+    await prisma.$executeRaw(
+      Prisma.sql`INSERT INTO handoff_alerts (account_id, conversation_id, reason, delivered, outcome)
+                 VALUES (${input.accountId}::uuid, ${input.conversationId}::uuid, ${input.reason.slice(0, 60)}, ${delivered}, ${outcome})`,
+    )
+  } catch {
+    /* table not created yet (migration 201): the log line above is the record */
+  }
 }
 
 function asStringArray(value: unknown): string[] {
@@ -50,6 +150,25 @@ function asStringArray(value: unknown): string[] {
  * path with it.
  */
 export async function sendHandoffAlert(input: HandoffAlertInput): Promise<HandoffAlertResult> {
+  const empty: HandoffAlertResult = { sent: 0, failed: [], skipped: null }
+  // Once per conversation per exchange: a customer who keeps writing to a
+  // stuck assistant must not page the team on every message.
+  if (inFlight.has(input.conversationId)) return { ...empty, skipped: 'already_alerted' }
+  inFlight.add(input.conversationId)
+  try {
+    if (await alreadyAlerted(input.conversationId, new Date())) {
+      console.log(`[handoff-alert] ${input.conversationId} (${input.reason}): already alerted in this exchange.`)
+      return { ...empty, skipped: 'already_alerted' }
+    }
+    const result = await deliver(input)
+    await recordOutcome(input, result)
+    return result
+  } finally {
+    inFlight.delete(input.conversationId)
+  }
+}
+
+async function deliver(input: HandoffAlertInput): Promise<HandoffAlertResult> {
   const empty: HandoffAlertResult = { sent: 0, failed: [], skipped: null }
   try {
     const aiConfig = await prisma.aiConfig.findUnique({
@@ -73,7 +192,7 @@ export async function sendHandoffAlert(input: HandoffAlertInput): Promise<Handof
     const who = input.contact?.name?.trim() || input.contact?.phone || 'a customer'
     const phone = input.contact?.phone ?? 'unknown'
     const quote = templateSafe(input.customerMessage)
-    const reason = input.reason.replace(/_/g, ' ')
+    const reason = reasonText(input.reason)
     const plain = [
       '🔔 A customer needs a person.',
       '',

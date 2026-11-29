@@ -954,6 +954,16 @@ async function executeHandoff(
     reason: "this run has no conversation attached",
   };
 
+  // Every handover tells the team on WhatsApp alert numbers / Telegram
+  // (once per conversation per exchange): the customer is told a person
+  // will help, so a person must hear of it. Never awaited, never throws.
+  if (run.conversation_id) {
+    const conversationId = run.conversation_id;
+    void import("@/lib/ai/handover-alert-send")
+      .then((m) => m.alertHandover({ accountId: run.account_id, conversationId, reason: m.flowAlertReason(endReason), question }))
+      .catch((err) => console.error("[handoff] alert failed:", err instanceof Error ? err.message : err));
+  }
+
   if (run.conversation_id) {
     // Who is actually going to answer this.
     //
@@ -2455,6 +2465,19 @@ async function advanceFromNodeKey(
             ...(truncated ? { truncated: true } : {}),
           });
         }
+        // The reply told the customer a colleague will be in touch: the
+        // team hears of it (once per exchange). A handover below alerts
+        // on its own, so only when the model did not ask for a person.
+        if (!modelAskedForHuman && run.conversation_id) {
+          const conversationId = run.conversation_id;
+          void import("@/lib/ai/promise-person")
+            .then(async ({ promisesPerson }) => {
+              if (!promisesPerson(reply)) return;
+              const { alertHandover } = await import("@/lib/ai/handover-alert-send");
+              await alertHandover({ accountId: run.account_id, conversationId, reason: "promised_contact", question: lastUserMessage });
+            })
+            .catch((err) => console.error("[ai_reply] alert failed:", err instanceof Error ? err.message : err));
+        }
         if (cfg.save_response_to) {
           const newVars = { ...run.vars, [cfg.save_response_to]: reply };
           await prisma.flowRun.update({
@@ -3701,6 +3724,10 @@ async function handleReplyForActiveRun(
         data: { status: "pending" },
       });
       void agentHandover(run.account_id, runAgent(run), run.conversation_id, { reason: "fallback_exhausted" });
+      const conversationId = run.conversation_id;
+      void import("@/lib/ai/handover-alert-send")
+        .then((m) => m.alertHandover({ accountId: run.account_id, conversationId, reason: "fallback_exhausted" }))
+        .catch((err) => console.error("[handoff] alert failed:", err instanceof Error ? err.message : err));
     }
     await logEvent(run.id, "handoff", run.current_node_key, {
       reason: "fallback_exhausted",

@@ -40,7 +40,8 @@ import { recordAiUsage } from './usage'
 import { speak } from './speech'
 import { hasUnspeakableDetail } from './tts'
 import { getProviderKeys } from './providers/registry'
-import { sendHandoffAlert } from './handoff-alert'
+import { alertHandover } from './handover-alert-send'
+import { promisesPerson } from './promise-person'
 import { CLARIFY_SOURCE, makeClarifyingQuestion, shouldAskToClarify } from './clarify'
 import { decrypt } from '@/lib/whatsapp/encryption'
 import { engineSendText, engineSendVoiceNote } from '@/lib/flows/meta-send'
@@ -357,6 +358,7 @@ async function runAutoReply(args: AutoReplyArgs): Promise<AutoReplyOutcome> {
         note: `${BUDGET_HANDOVER_NOTE}\n\nThey asked: "${text.slice(0, 200)}"`,
         assignTo: aiConfig.low_confidence_assign_to,
         reason: 'other',
+        alertReason: 'ai_budget_used_up',
         question: text,
       })
     }
@@ -563,6 +565,8 @@ async function runAutoReply(args: AutoReplyArgs): Promise<AutoReplyOutcome> {
         `\n\nThe assistant could not generate a reply: ${err instanceof Error ? err.message : String(err)}`,
       assignTo: aiConfig.low_confidence_assign_to,
       reason: 'low_confidence',
+      // The assistant is stuck: a person must hear of it, not only the note.
+      alertReason: 'generation_failed',
       question: text,
     })
     return 'handed_off'
@@ -761,27 +765,9 @@ async function runAutoReply(args: AutoReplyArgs): Promise<AutoReplyOutcome> {
       }),
       assignTo: aiConfig.low_confidence_assign_to,
       reason: HANDOFF_REASONS[reason] ?? 'other',
+      // handOver also tells a person on the channel they watch (alert).
+      alertReason: reason,
       question: text,
-    })
-
-    // And tell a person on the channel they actually watch.
-    //
-    // Deliberately after the handover and deliberately not awaited into
-    // the outcome: the conversation is already flagged and the note is
-    // already written, which is the part that must not fail. An alert
-    // that cannot be delivered is logged with the number it failed for
-    // rather than swallowed, but it never costs the handover itself.
-    void sendHandoffAlert({
-      accountId: args.accountId,
-      conversationId: args.conversationId,
-      reason,
-      customerMessage: text,
-      contact: await prisma.contact
-        .findUnique({
-          where: { id: args.contactId },
-          select: { name: true, phone: true },
-        })
-        .catch(() => null),
     })
 
     return 'handed_off'
@@ -830,7 +816,13 @@ async function runAutoReply(args: AutoReplyArgs): Promise<AutoReplyOutcome> {
   // and the question follows it (see the hand-off branch above).
   const askAfterReply =
     turn.decision.notifyHuman && args.channel === 'whatsapp' && conversation?.status !== 'pending' && (await handoverSettingsFor(args.accountId)).ask_first
+  // The reply tells the customer a colleague will be in touch, without a
+  // handover: the team still hears of it (once per exchange).
+  const promisedPerson = !turn.decision.notifyHuman && promisesPerson(reply)
   const afterReply = async () => {
+    if (promisedPerson) {
+      void alertHandover({ accountId: args.accountId, conversationId: args.conversationId, reason: 'promised_contact', question: text })
+    }
     if (!askAfterReply) return
     await askForConsent({
       accountId: args.accountId,
@@ -873,16 +865,8 @@ async function runAutoReply(args: AutoReplyArgs): Promise<AutoReplyOutcome> {
       }),
       assignTo: aiConfig.low_confidence_assign_to,
       reason: 'assistant_requested',
+      alertReason: 'model_requested',
       question: text,
-    })
-    void sendHandoffAlert({
-      accountId: args.accountId,
-      conversationId: args.conversationId,
-      reason: 'model_requested',
-      customerMessage: text,
-      contact: await prisma.contact
-        .findUnique({ where: { id: args.contactId }, select: { name: true, phone: true } })
-        .catch(() => null),
     })
   }
 
@@ -1056,7 +1040,19 @@ export async function handOver(args: {
   reason?: string
   /** The customer's message the assistant could not answer, if that is why. */
   question?: string | null
+  /** The reason shown in the staff alert (handoff-alert.ts), when it says
+   *  more than `reason`. Every handover alerts — the customer has been
+   *  told a person will help, so a person must hear of it. */
+  alertReason?: string
 }): Promise<void> {
+  // Started first and never awaited: whatever happens to the steps below,
+  // the team is told (once per conversation per exchange).
+  void alertHandover({
+    accountId: args.accountId,
+    conversationId: args.conversationId,
+    reason: args.alertReason ?? args.reason ?? 'other',
+    question: args.question ?? null,
+  })
   try {
     const conversation = await prisma.conversation.update({
       where: { id: args.conversationId },

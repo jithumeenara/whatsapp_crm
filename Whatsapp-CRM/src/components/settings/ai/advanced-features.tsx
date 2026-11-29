@@ -20,6 +20,7 @@ import { HandoverConsentSetting } from './handover-consent-setting';
 import { ImageReadingSetting } from './image-reading-setting';
 import { RerankSetting } from './rerank-setting';
 import { TelegramAlertSetting } from './telegram-alert-setting';
+import { HandoffAlertStatus } from './handoff-alert-status';
 import { AlertTemplateFields } from '@/components/settings/alert-template-fields';
 
 /**
@@ -504,6 +505,9 @@ export function AdvancedFeatures(props: AdvancedFeaturesProps) {
                   </div>
                 )}
               </div>
+
+              {/* Why alerts can't be sent, and the last alert's outcome. */}
+              <HandoffAlertStatus />
 
               {/* The same alert on Telegram: free, no 24-hour window. */}
               <TelegramAlertSetting />

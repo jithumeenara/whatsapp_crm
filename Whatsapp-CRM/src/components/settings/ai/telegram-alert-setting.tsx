@@ -10,7 +10,7 @@
  * is missing when it would reach nobody.
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { toast } from 'sonner';
 import { Send } from 'lucide-react';
@@ -25,11 +25,14 @@ type State = {
   reachable_now: number;
 };
 
+type Recipient = { id: string; name: string; in_hours_now: boolean; chosen: boolean };
+type Recipients = { members: Recipient[]; uses_default: boolean };
+
 function reachText(s: State): { text: string; ok: boolean } {
   if (!s.bot_connected) return { text: 'No Telegram bot connected yet — connect one in Settings → Channels.', ok: false };
   if (!s.admin_chat_on) return { text: 'Admin Chat is off — switch it on in Settings → Admin Chat.', ok: false };
   if (s.recipients === 0) return { text: 'Nobody will get it yet — in Admin Chat, add an owner or admin on Telegram with Alerts ticked.', ok: false };
-  const people = s.recipients === 1 ? '1 admin' : `${s.recipients} admins`;
+  const people = s.recipients === 1 ? '1 person' : `${s.recipients} people`;
   const now = s.reachable_now === s.recipients ? '' : ` (${s.reachable_now} inside their hours right now)`;
   return { text: `Goes to ${people} on Telegram${now}.`, ok: true };
 }
@@ -38,15 +41,52 @@ export function TelegramAlertSetting() {
   const [state, setState] = useState<State | null>(null);
   const [saving, setSaving] = useState(false);
 
+  const [recipients, setRecipients] = useState<Recipients | null>(null);
+  const [savingRecipients, setSavingRecipients] = useState(false);
+  const loadSeq = useRef(0);
+
   const load = useCallback(async () => {
+    const seq = ++loadSeq.current;
     try {
-      setState((await (await apiFetch('/api/ai-config/telegram-alerts', { cache: 'no-store' })).json()) as State);
+      const [main, people] = await Promise.all([
+        apiFetch('/api/ai-config/telegram-alerts', { cache: 'no-store' }).then((r) => r.json() as Promise<State>),
+        apiFetch('/api/ai-config/telegram-alerts/recipients', { cache: 'no-store' })
+          .then((r) => r.json() as Promise<Recipients>)
+          .catch((err) => {
+            console.error('[telegram-alert-setting] recipients load failed:', err);
+            return null;
+          }),
+      ]);
+      if (seq !== loadSeq.current) return;
+      setState(main);
+      setRecipients(people);
     } catch (err) {
       console.error('[telegram-alert-setting] load failed:', err);
     }
   }, []);
 
   useEffect(() => { void load(); }, [load]);
+
+  async function toggleRecipient(id: string, on: boolean) {
+    if (savingRecipients || !recipients) return;
+    const chosen = recipients.members.filter((m) => (m.id === id ? on : m.chosen)).map((m) => m.id);
+    setSavingRecipients(true);
+    try {
+      const res = await apiFetch('/api/ai-config/telegram-alerts/recipients', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ members: chosen }),
+      });
+      setRecipients((await res.json()) as Recipients);
+      toast.success(chosen.length === 0 ? 'Telegram alerts go to the Admin Chat default' : 'Telegram recipients saved');
+      void load();
+    } catch (err) {
+      console.error('[telegram-alert-setting] recipients save failed:', err);
+      toast.error(errorText(err, 'Could not save.'));
+    } finally {
+      setSavingRecipients(false);
+    }
+  }
 
   async function change(enabled: boolean) {
     if (saving || !state) return;
@@ -96,6 +136,35 @@ export function TelegramAlertSetting() {
                   </Link>
                 )}
               </p>
+            )}
+            {state.enabled && recipients && recipients.members.length > 0 && (
+              <fieldset className="mt-2.5" disabled={savingRecipients}>
+                <legend className="text-[12px] font-medium text-slate-700">Who gets it on Telegram</legend>
+                <p className="mt-0.5 text-[11.5px] leading-relaxed text-slate-500">
+                  {recipients.uses_default
+                    ? 'Nobody picked: it goes to admins with Alerts ticked in Admin Chat.'
+                    : 'Only the people ticked here.'}{' '}
+                  To add someone, link their Telegram in Admin Chat first.
+                </p>
+                <ul className="mt-1.5 space-y-1">
+                  {recipients.members.map((m) => (
+                    <li key={m.id}>
+                      <label className="flex min-h-[36px] cursor-pointer items-center gap-2.5 rounded-lg px-1 text-[12.5px] text-slate-700">
+                        <input
+                          type="checkbox"
+                          className="h-4 w-4 shrink-0 accent-primary"
+                          checked={m.chosen}
+                          onChange={(e) => void toggleRecipient(m.id, e.target.checked)}
+                        />
+                        <span className="min-w-0 truncate" title={m.name}>{m.name}</span>
+                        {!m.in_hours_now && (
+                          <span className="shrink-0 text-[11px] text-slate-400">outside their hours now</span>
+                        )}
+                      </label>
+                    </li>
+                  ))}
+                </ul>
+              </fieldset>
             )}
           </div>
         </div>

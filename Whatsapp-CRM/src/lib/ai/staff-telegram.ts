@@ -61,28 +61,70 @@ export async function telegramAlertReach(accountId: string, now: Date = new Date
   const settings = await prisma.adminChatSettings.findUnique({ where: { account_id: accountId }, select: { enabled: true } })
   const { botForAccount } = await import('@/lib/telegram/store')
   const bot = await botForAccount(accountId).catch(() => null)
-  const { all, allowed } = await alertMembers(accountId, now)
+  const { telegramAlertMembers } = await import('./telegram-alert-setting')
+  const { all, allowed } = await alertMembers(accountId, now, await telegramAlertMembers(accountId))
   return { admin_chat_on: Boolean(settings?.enabled), bot_connected: Boolean(bot), recipients: all.length, reachable_now: allowed.length }
 }
 
-/** Linked, verified, active Telegram members with alerts on who are still
- *  owner/admin here (all), and those inside their window now (allowed). */
-async function alertMembers(accountId: string, now: Date) {
+/** A team member who linked Telegram through Admin Chat and can be picked
+ *  for handover alerts. Name only — never the Telegram id. */
+export interface TelegramAlertCandidate {
+  id: string
+  name: string
+  /** Inside their Admin Chat days and hours right now. */
+  in_hours_now: boolean
+}
+
+/** Everyone who can be picked: linked and verified on Telegram, active,
+ *  and still owner/admin here. */
+export async function telegramAlertCandidates(accountId: string, now: Date = new Date()): Promise<TelegramAlertCandidate[]> {
+  const members = await prisma.adminChatMember.findMany({
+    where: { account_id: accountId, channel: 'telegram', status: 'active', telegram_id: { not: null }, verified_at: { not: null } },
+    select: { id: true, user_id: true, valid_from: true, valid_until: true, allowed_days: true, start_minute: true, end_minute: true },
+    orderBy: { created_at: 'asc' },
+  })
+  if (members.length === 0) return []
+  const profiles = await prisma.profile.findMany({
+    where: { user_id: { in: [...new Set(members.map((m) => m.user_id))] } },
+    select: { user_id: true, account_id: true, account_role: true, full_name: true },
+  })
+  const admins = new Map(
+    profiles
+      .filter((p) => p.account_id === accountId && isAccountRole(p.account_role) && hasMinRole(p.account_role, 'admin'))
+      .map((p) => [p.user_id, p.full_name?.trim() || 'Team member']),
+  )
+  const local = localNow(await businessTimezone(accountId), now)
+  return members
+    .filter((m) => admins.has(m.user_id))
+    .map((m) => ({ id: m.id, name: admins.get(m.user_id)!, in_hours_now: windowCheck(m, local).ok }))
+}
+
+/** Linked, verified, active Telegram members who are still owner/admin
+ *  here (all), and those inside their window now (allowed).
+ *
+ *  `chosen` — the members picked in Settings → AI for handover alerts
+ *  (ids of linked Admin Chat members; never a raw chat id). When given and
+ *  not empty, exactly those get it; otherwise everyone with Alerts ticked
+ *  in Admin Chat, as before. */
+async function alertMembersFor(accountId: string, now: Date, chosen: string[]) {
   const members = await prisma.adminChatMember.findMany({
     where: {
       account_id: accountId,
       channel: 'telegram',
       status: 'active',
-      alerts_enabled: true,
+      ...(chosen.length > 0 ? { id: { in: chosen } } : { alerts_enabled: true }),
       telegram_id: { not: null },
       verified_at: { not: null },
     },
     select: {
-      telegram_id: true, user_id: true, scope: true,
+      id: true, telegram_id: true, user_id: true, scope: true,
       valid_from: true, valid_until: true, allowed_days: true, start_minute: true, end_minute: true,
     },
   })
-  if (members.length === 0) return { all: [], allowed: [] }
+  // Everyone picked has since left, been unlinked or demoted: fall back to
+  // the default (Alerts ticked in Admin Chat) rather than alert nobody —
+  // the settings screen says "goes to admins with Alerts ticked" then too.
+  if (members.length === 0) return null
   // Still an owner/admin of THIS account — the rule Admin Chat checks on
   // every question (engine.ts stillAdmin). A removed member is moved to a
   // holding account; a demoted one keeps the account but not the role.
@@ -96,20 +138,45 @@ async function alertMembers(accountId: string, now: Date) {
       .map((p) => p.user_id),
   )
   const all = members.filter((m) => admins.has(m.user_id))
+  if (all.length === 0) return null
   const local = localNow(await businessTimezone(accountId), now)
   return { all, allowed: all.filter((m) => windowCheck(m, local).ok) }
 }
 
+async function alertMembers(accountId: string, now: Date, chosen: string[] = []) {
+  const picked = await alertMembersFor(accountId, now, chosen)
+  if (picked) return picked
+  if (chosen.length > 0) {
+    const fallback = await alertMembersFor(accountId, now, [])
+    if (fallback) return fallback
+  }
+  return { all: [], allowed: [] }
+}
+
 export async function sendTelegramStaffAlert(accountId: string, alert: StaffAlert, now: Date = new Date()): Promise<number> {
   try {
+    // Every "nothing sent" says why in the log — an alert that silently
+    // never arrives is the failure this exists to prevent.
     const settings = await prisma.adminChatSettings.findUnique({ where: { account_id: accountId }, select: { enabled: true } })
-    if (!settings?.enabled) return 0
-    const { allowed } = await alertMembers(accountId, now)
-    if (allowed.length === 0) return 0
+    if (!settings?.enabled) {
+      console.warn(`[staff-telegram] not sent for ${accountId}: Admin Chat is off (Settings → Admin Chat).`)
+      return 0
+    }
+    const chosen = await import('./telegram-alert-setting').then((m) => m.telegramAlertMembers(accountId)).catch(() => [] as string[])
+    const { all, allowed } = await alertMembers(accountId, now, chosen)
+    if (allowed.length === 0) {
+      console.warn(
+        `[staff-telegram] not sent for ${accountId}: ${all.length === 0 ? 'no admin linked on Telegram with alerts on' : 'every recipient is outside their Admin Chat hours'}.`,
+      )
+      return 0
+    }
 
     const { botForAccount } = await import('@/lib/telegram/store')
     const bot = await botForAccount(accountId)
-    if (!bot) return 0
+    if (!bot) {
+      console.warn(`[staff-telegram] not sent for ${accountId}: no Telegram bot connected (Settings → Channels).`)
+      return 0
+    }
     const { tgCall } = await import('@/lib/telegram/api')
     const { toTelegramHtml } = await import('@/lib/telegram/format')
     let sent = 0
