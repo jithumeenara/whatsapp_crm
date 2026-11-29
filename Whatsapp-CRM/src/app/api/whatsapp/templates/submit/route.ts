@@ -183,16 +183,26 @@ export async function POST(request: Request) {
 
     let metaTemplateId: string
     let metaStatus: string
-    // Which WABA this template gets created under (Finding #14) — the
-    // account's default number for this pass; a future WABA picker in
-    // the Templates UI can widen this to an explicit choice.
+    // Which WABA this template gets created under (Finding #14): the
+    // number the person chose (one of this workspace's, checked here),
+    // otherwise the default number's.
     let targetWabaId: string | null = null
+    const rawNumber = (payload as { whatsapp_config_id?: unknown }).whatsapp_config_id
+    let chosenConfigId: string | null = null
+    if (rawNumber != null && rawNumber !== '') {
+      if (typeof rawNumber !== 'string' || rawNumber.length > 64) {
+        return NextResponse.json({ error: 'Choose one of your connected numbers.' }, { status: 400 })
+      }
+      const own = await prisma.whatsAppConfig.findFirst({ where: { id: rawNumber, account_id: accountId }, select: { id: true } })
+      if (!own) return NextResponse.json({ error: 'Choose one of your connected numbers.' }, { status: 400 })
+      chosenConfigId = own.id
+    }
 
     if (dryRun) {
       metaTemplateId = `dry-run-${crypto.randomUUID()}`
       metaStatus = 'PENDING'
     } else {
-      const config = await resolveWhatsAppConfig({ accountId }).catch(() => null)
+      const config = await resolveWhatsAppConfig({ accountId, whatsappConfigId: chosenConfigId }).catch(() => null)
       if (!config) {
         return NextResponse.json(
           {

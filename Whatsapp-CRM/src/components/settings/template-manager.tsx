@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { apiFetch } from '@/lib/api-fetch';
 import { toast } from 'sonner';
 import {
   Plus,
@@ -180,6 +181,34 @@ export function TemplateManager() {
     });
   }, [bodyVarCount]);
 
+  // One choice per WhatsApp account (WABA), represented by one of its
+  // numbers (the default number's account first).
+  const [wabaChoices, setWabaChoices] = useState<Array<{ configId: string; label: string }>>([]);
+  const [wabaConfigId, setWabaConfigId] = useState('');
+  useEffect(() => {
+    let live = true;
+    apiFetch('/api/whatsapp/config')
+      .then((r) => r.json())
+      .then((d: { configs?: Array<{ id: string; config?: { label?: string | null; phone_number_id: string; waba_id?: string | null; is_default?: boolean } }> }) => {
+        if (!live) return;
+        const rows = (d.configs ?? []).filter((c) => c.config?.waba_id);
+        rows.sort((a, b) => Number(!!b.config?.is_default) - Number(!!a.config?.is_default));
+        const seen = new Map<string, { configId: string; names: string[] }>();
+        for (const r of rows) {
+          const waba = r.config!.waba_id!;
+          const name = r.config!.label || r.config!.phone_number_id;
+          const entry = seen.get(waba);
+          if (entry) entry.names.push(name);
+          else seen.set(waba, { configId: r.id, names: [name] });
+        }
+        const choices = [...seen.values()].map((e) => ({ configId: e.configId, label: e.names.join(', ') }));
+        setWabaChoices(choices);
+        if (choices[0]) setWabaConfigId(choices[0].configId);
+      })
+      .catch((err) => console.error('[templates] numbers load failed:', err));
+    return () => { live = false };
+  }, []);
+
   useEffect(() => {
     if (authLoading) return;
     if (!userId) {
@@ -316,7 +345,11 @@ export function TemplateManager() {
       const res = await fetch(url, {
         method: isEdit ? 'PATCH' : 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(buildSubmitPayload()),
+        body: JSON.stringify(
+          !isEdit && wabaChoices.length > 1 && wabaConfigId
+            ? { ...buildSubmitPayload(), whatsapp_config_id: wabaConfigId }
+            : buildSubmitPayload(),
+        ),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -749,6 +782,28 @@ export function TemplateManager() {
           )}
 
           <div className="space-y-4 py-2">
+            {/* Only when the numbers sit on more than one WhatsApp account:
+                a template is approved on one account, so the person says
+                which. One account (most workspaces) shows nothing new. */}
+            {editingId === null && wabaChoices.length > 1 && (
+              <div className="space-y-2">
+                <Label htmlFor="tpl-waba" className="text-slate-800/80">Create under</Label>
+                <select
+                  id="tpl-waba"
+                  value={wabaConfigId}
+                  onChange={(e) => setWabaConfigId(e.target.value)}
+                  className="h-9 w-full rounded-md border border-slate-200 bg-slate-100 px-3 text-sm text-slate-800"
+                >
+                  {wabaChoices.map((c) => (
+                    <option key={c.configId} value={c.configId}>{c.label}</option>
+                  ))}
+                </select>
+                <p className="text-[11px] text-slate-500">
+                  The template can be sent only from numbers on this WhatsApp account.
+                </p>
+              </div>
+            )}
+
             <div className="space-y-2">
               <Label className="text-slate-800/80">Template Name</Label>
               <Input
