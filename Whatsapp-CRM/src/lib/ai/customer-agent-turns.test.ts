@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { Content } from '@google/generative-ai'
+import type { Content } from '@/lib/ai/genai'
 import { describeTurns } from './customer-agent'
 
 /**

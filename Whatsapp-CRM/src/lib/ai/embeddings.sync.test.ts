@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const h = vi.hoisted(() => ({ inFlight: 0, maxInFlight: 0, failText: null as string | null, inserts: 0 }))
 
-vi.mock('@google/generative-ai', () => ({
+vi.mock('@/lib/ai/genai', () => ({
   TaskType: { RETRIEVAL_DOCUMENT: 'RETRIEVAL_DOCUMENT', RETRIEVAL_QUERY: 'RETRIEVAL_QUERY' },
   GoogleGenerativeAI: class {
     getGenerativeModel() {

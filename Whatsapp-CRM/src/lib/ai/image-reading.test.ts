@@ -37,7 +37,7 @@ vi.mock("@/lib/flows/meta-send", () => ({
     return { whatsapp_message_id: "wamid.buttons" };
   },
 }));
-vi.mock("@google/generative-ai", () => ({
+vi.mock("@/lib/ai/genai", () => ({
   SchemaType: { OBJECT: "object", STRING: "string", BOOLEAN: "boolean" },
   GoogleGenerativeAI: class {
     getGenerativeModel() {

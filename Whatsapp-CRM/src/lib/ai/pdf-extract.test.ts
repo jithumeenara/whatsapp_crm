@@ -37,7 +37,7 @@ vi.mock("unpdf", () => ({
   extractText: () => Promise.resolve({ text: h.state.layer }),
 }));
 
-vi.mock("@google/generative-ai", () => ({
+vi.mock("@/lib/ai/genai", () => ({
   GoogleGenerativeAI: class {
     getGenerativeModel() {
       return {

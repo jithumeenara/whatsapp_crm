@@ -1,4 +1,4 @@
-import { GoogleGenerativeAI, FinishReason, HarmCategory, HarmBlockThreshold } from '@google/generative-ai'
+import { GoogleGenerativeAI, FinishReason, HarmCategory, HarmBlockThreshold } from '@/lib/ai/genai'
 import type { AiGenerateArgs, AiGenerateResult, AiProviderAdapter, ClassifiedAiError } from './types'
 import { AI_REQUEST_TIMEOUT_MS } from './types'
 import { thinkingConfigFor, isThinkingRejection } from '../reasoning'

@@ -21,7 +21,7 @@ import {
   SchemaType,
   type FunctionDeclaration,
   type FunctionDeclarationSchemaProperty,
-} from '@google/generative-ai'
+} from '@/lib/ai/genai'
 import { prisma } from '@/lib/db'
 import { loadKnowledge } from '../knowledge-store'
 import { selectRelevantContext } from '../knowledge'

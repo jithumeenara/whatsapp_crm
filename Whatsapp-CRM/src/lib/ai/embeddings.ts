@@ -17,7 +17,7 @@
  * those accounts, unchanged from before this feature existed.
  */
 
-import { GoogleGenerativeAI, TaskType } from '@google/generative-ai'
+import { GoogleGenerativeAI, TaskType } from '@/lib/ai/genai'
 import { createHash, randomUUID } from 'node:crypto'
 import { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/db'

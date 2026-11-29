@@ -37,7 +37,7 @@
 import {
   SchemaType,
   type FunctionDeclaration,
-} from '@google/generative-ai'
+} from '@/lib/ai/genai'
 import { prisma } from '@/lib/db'
 import { usablePhone } from '@/lib/contacts/validate'
 import { businessTimezone, humanDate } from './human-date'

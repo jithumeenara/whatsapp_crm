@@ -38,7 +38,7 @@
  * not exceed 1,000 pages.
  */
 
-import { GoogleGenerativeAI } from '@google/generative-ai'
+import { GoogleGenerativeAI } from '@/lib/ai/genai'
 import { recordAiUsage } from './usage'
 import { tokensFromGemini } from './pricing'
 

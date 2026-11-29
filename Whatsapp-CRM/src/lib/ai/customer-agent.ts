@@ -21,7 +21,7 @@
  *      missing a thought_signature".
  */
 
-import { GoogleGenerativeAI, type Content } from '@google/generative-ai'
+import { GoogleGenerativeAI, type Content } from '@/lib/ai/genai'
 import {
   generateAiReplyWithFallback,
   getProviderKeys,

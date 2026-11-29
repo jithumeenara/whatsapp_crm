@@ -26,7 +26,7 @@
  *      a lab result is listed, not diagnosed. That is the team's job.
  */
 
-import { GoogleGenerativeAI, SchemaType } from '@google/generative-ai'
+import { GoogleGenerativeAI, SchemaType } from '@/lib/ai/genai'
 import { thinkingConfigFor } from './reasoning'
 import { tokensFromGemini, type TokenCounts } from './pricing'
 

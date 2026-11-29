@@ -6,7 +6,7 @@
  * Sept 2026): Gemini and OpenAI (gpt-transcribe). Anthropic has no public
  * audio API and DeepSeek is vision-only.
  */
-import { GoogleGenerativeAI, type EnhancedGenerateContentResponse } from '@google/generative-ai'
+import { GoogleGenerativeAI, type EnhancedGenerateContentResponse } from '@/lib/ai/genai'
 import type { ProviderKeys, ProviderKeyEntry } from './providers/registry'
 import { tokensFromGemini } from './pricing'
 

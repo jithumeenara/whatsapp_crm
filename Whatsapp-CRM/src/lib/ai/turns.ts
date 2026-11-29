@@ -4,7 +4,7 @@
  * cannot fail for the same reason as the path it stands in for.
  */
 
-import type { Content } from '@google/generative-ai'
+import type { Content } from '@/lib/ai/genai'
 
 /** Stands in for a message that came with no text, so the request still ends on the customer. */
 export const NO_TEXT_MESSAGE = '(The customer sent a message with no text, for example a photo, sticker or voice note.)'

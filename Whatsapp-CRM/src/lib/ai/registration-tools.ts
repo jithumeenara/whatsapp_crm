@@ -17,7 +17,7 @@
  * answers none, and there is no record they were ever interested.
  */
 
-import { SchemaType, type FunctionDeclaration } from '@google/generative-ai'
+import { SchemaType, type FunctionDeclaration } from '@/lib/ai/genai'
 import type { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/db'
 import { businessTimezone, humanDate } from './human-date'

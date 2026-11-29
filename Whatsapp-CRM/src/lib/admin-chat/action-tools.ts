@@ -5,7 +5,7 @@
  * code never passes through the model).
  */
 
-import { SchemaType, type FunctionDeclaration } from '@google/generative-ai'
+import { SchemaType, type FunctionDeclaration } from '@/lib/ai/genai'
 import type { ActionKind } from './action-rules'
 import { proposeAction, type ActionContext } from './actions'
 

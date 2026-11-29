@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { TaskType } from '@google/generative-ai'
+import { TaskType } from '@/lib/ai/genai'
 import { embeddingRequest, isEmbeddingModel } from './embeddings'
 
 describe('what each embedding model is sent', () => {

@@ -8,7 +8,7 @@
  * here — never by anything the model said.
  */
 
-import { GoogleGenerativeAI, FinishReason, FunctionCallingMode, type Content, type FunctionDeclaration } from '@google/generative-ai'
+import { GoogleGenerativeAI, FinishReason, FunctionCallingMode, type Content, type FunctionDeclaration } from '@/lib/ai/genai'
 import { prisma } from '@/lib/db'
 import { decrypt } from '@/lib/whatsapp/encryption'
 import { getProviderKeys } from '@/lib/ai/providers/registry'
