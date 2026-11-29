@@ -21,13 +21,18 @@ const minutesAgo = (m: number) => new Date(now - m * 60_000)
 beforeEach(() => resetAutoReplyGuard())
 
 describe('overConversationCeiling', () => {
-  it('stops a conversation at the hourly ceiling', () => {
+  it('stops an Instagram or Messenger conversation at the hourly ceiling', () => {
     const times = Array.from({ length: HARD_REPLIES_PER_CONVERSATION_HOUR }, (_, i) => minutesAgo(i))
-    expect(overConversationCeiling(times, now)).toBe(true)
+    expect(overConversationCeiling(times, 'instagram', now)).toBe(true)
+    expect(overConversationCeiling(times, 'facebook', now)).toBe(true)
   })
   it('replies older than an hour do not count', () => {
     const times = Array.from({ length: 50 }, (_, i) => minutesAgo(61 + i))
-    expect(overConversationCeiling(times, now)).toBe(false)
+    expect(overConversationCeiling(times, 'instagram', now)).toBe(false)
+  })
+  it('WhatsApp keeps the owner\'s "No reply limit"', () => {
+    const times = Array.from({ length: 50 }, (_, i) => minutesAgo(i))
+    expect(overConversationCeiling(times, 'whatsapp', now)).toBe(false)
   })
 })
 

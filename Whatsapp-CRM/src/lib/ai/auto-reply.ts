@@ -382,7 +382,7 @@ async function runAutoReply(args: AutoReplyArgs): Promise<AutoReplyOutcome> {
   // talking for ever, and free social accounts must not run up the bill.
   // Nothing is sent to the customer here — answering would feed a loop;
   // the messages wait in the Inbox.
-  if (overConversationCeiling(botRepliesInWindow.map((m) => m.created_at))) {
+  if (overConversationCeiling(botRepliesInWindow.map((m) => m.created_at), args.channel)) {
     console.warn(`[auto-reply] hourly ceiling reached for conversation ${args.conversationId}; not answering`)
     return 'skipped_turn_limit'
   }

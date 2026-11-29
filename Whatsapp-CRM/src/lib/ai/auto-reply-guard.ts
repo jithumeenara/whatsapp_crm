@@ -24,7 +24,11 @@ export const SOCIAL_REPLIES_PER_ACCOUNT_HOUR = 200
 
 const SOCIAL = new Set(['instagram', 'facebook'])
 
-export function overConversationCeiling(replyTimes: Date[], now: number = Date.now()): boolean {
+/** Only on Instagram/Messenger, where any business can DM another and
+ *  accounts are free. On WhatsApp "No reply limit" stays exactly that
+ *  (turn-limit.test.ts pins the owner's choice). */
+export function overConversationCeiling(replyTimes: Date[], channel: string, now: number = Date.now()): boolean {
+  if (!SOCIAL.has(channel)) return false
   const since = now - HOUR_MS
   let n = 0
   for (const t of replyTimes) if (t.getTime() > since) n++
