@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { commentsReady } from '@/lib/meta/social-comments'
 import { automationsMember } from '@/lib/automations/access'
 import { prisma } from '@/lib/db'
+import { Prisma } from '@prisma/client'
 import { audit, auditCtx } from '@/lib/audit'
 import {
   cancelWaitingRuns,
@@ -33,6 +34,8 @@ export async function GET(
     const steps = await loadStepsTree(id)
     return NextResponse.json({ automation, steps })
   } catch (err) {
+    // An id that is not a UUID: Prisma throws P2023 — it is simply not found.
+    if (isBadId(err)) return NextResponse.json({ error: 'Not found' }, { status: 404 })
     console.error('[GET /api/automations/[id]]', err)
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
   }
@@ -129,6 +132,8 @@ export async function PATCH(
     })
     return NextResponse.json({ ok: true, cancelled_waiting: cancelledWaiting })
   } catch (err) {
+    // An id that is not a UUID: Prisma throws P2023 — it is simply not found.
+    if (isBadId(err)) return NextResponse.json({ error: 'Not found' }, { status: 404 })
     console.error('[PATCH /api/automations/[id]]', err)
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
   }
@@ -161,7 +166,13 @@ export async function DELETE(
     })
     return NextResponse.json({ ok: true })
   } catch (err) {
+    // An id that is not a UUID: Prisma throws P2023 — it is simply not found.
+    if (isBadId(err)) return NextResponse.json({ error: 'Not found' }, { status: 404 })
     console.error('[DELETE /api/automations/[id]]', err)
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
   }
+}
+
+function isBadId(err: unknown): boolean {
+  return err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2023'
 }

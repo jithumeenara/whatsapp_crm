@@ -7,6 +7,8 @@ import { Zap, Plus, Play, Pause, Copy, Pencil, Trash2, FileText, MoreHorizontal,
 import type { Automation } from "@/types"
 import { Accordion, AccordionItem, AccordionTrigger, AccordionContent } from "@/components/ui/accordion"
 import { apiFetch, errorText } from "@/lib/api-fetch"
+import { useRouter } from "next/navigation"
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 
 function cn(...c: (string | boolean | undefined | null)[]) {
   return c.filter(Boolean).join(" ")
@@ -42,7 +44,7 @@ function relativeTime(iso?: string | null) {
 export default function AutomationsV2() {
   const [automations, setAutomations] = useState<Automation[]>([])
   const [loading, setLoading] = useState(true)
-  const [openMenuId, setOpenMenuId] = useState<string | null>(null)
+  const router = useRouter()
   const [toggling, setToggling] = useState<string | null>(null)
   const [deleteId, setDeleteId] = useState<string | null>(null)
   const [lastErrors, setLastErrors] = useState<Record<string, LastError | "loading">>({})
@@ -208,28 +210,27 @@ export default function AutomationsV2() {
                       >
                         <Pencil className="h-3.5 w-3.5" />
                       </Link>
-                      <div className="relative">
-                        <button
-                          type="button"
-                          onClick={() => setOpenMenuId((v) => v === auto.id ? null : auto.id)}
-                          className="flex h-7 w-7 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 transition-colors"
-                         aria-label="More actions">
-                          <MoreHorizontal className="h-4 w-4" />
-                        </button>
-                        {openMenuId === auto.id && (
-                          <div className="absolute right-0 top-full mt-1 z-10 w-36 rounded-xl border border-slate-200 bg-white shadow-lg py-1">
-                            <Link href={`/automations/${auto.id}/logs`} onClick={() => setOpenMenuId(null)} className="flex items-center gap-2 px-3 py-2 text-[13px] text-slate-600 hover:bg-slate-50">
-                              <FileText className="h-3.5 w-3.5 text-slate-400" /> View Logs
-                            </Link>
-                            <button type="button" onClick={() => { duplicate(auto.id); setOpenMenuId(null) }} className="flex w-full items-center gap-2 px-3 py-2 text-[13px] text-slate-600 hover:bg-slate-50">
-                              <Copy className="h-3.5 w-3.5 text-slate-400" /> Duplicate
-                            </button>
-                            <button type="button" onClick={() => { setDeleteId(auto.id); setOpenMenuId(null) }} className="flex w-full items-center gap-2 px-3 py-2 text-[13px] text-rose-700 hover:bg-rose-50">
-                              <Trash2 className="h-3.5 w-3.5" /> Delete
-                            </button>
-                          </div>
-                        )}
-                      </div>
+                      {/* A portal menu: the card is overflow-hidden (accordion),
+                          which clipped the old absolutely-positioned menu. */}
+                      <DropdownMenu>
+                        <DropdownMenuTrigger
+                          className="flex h-7 w-7 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-slate-100 data-[popup-open]:bg-slate-100"
+                          aria-label={`More actions for ${auto.name}`}
+                        >
+                          <MoreHorizontal className="h-4 w-4" aria-hidden />
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end" className="w-40">
+                          <DropdownMenuItem onClick={() => router.push(`/automations/${auto.id}/logs`)}>
+                            <FileText aria-hidden /> View logs
+                          </DropdownMenuItem>
+                          <DropdownMenuItem onClick={() => void duplicate(auto.id)}>
+                            <Copy aria-hidden /> Duplicate
+                          </DropdownMenuItem>
+                          <DropdownMenuItem variant="destructive" onClick={() => setDeleteId(auto.id)}>
+                            <Trash2 aria-hidden /> Delete
+                          </DropdownMenuItem>
+                        </DropdownMenuContent>
+                      </DropdownMenu>
                     </div>
                   </div>
 
