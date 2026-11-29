@@ -73,8 +73,8 @@ function base(channel: SocialChannel, auth: InsightAuth): string {
 }
 
 async function getJson(url: string, token: string): Promise<Record<string, unknown> | null> {
-  const sep = url.includes('?') ? '&' : '?'
-  const res = await fetch(`${url}${sep}access_token=${encodeURIComponent(token)}`, { cache: 'no-store' }).catch(() => null)
+  // The token goes in a header: URLs end up in logs and proxies.
+  const res = await fetch(url, { cache: 'no-store', headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(8000) }).catch(() => null)
   if (!res) return null
   const data = (await res.json().catch(() => null)) as (Record<string, unknown> & { error?: { code?: number; message?: string } }) | null
   if (!res.ok || !data || data.error) {

@@ -12,6 +12,7 @@ const h = vi.hoisted(() => ({
   inserts: [] as unknown[][],
   refused: new Set<string>(),
   fetched: [] as string[],
+  auth: [] as Array<string | null>,
 }))
 
 vi.mock('@/lib/ai/human-date', () => ({ businessTimezone: async () => h.zone }))
@@ -36,10 +37,11 @@ vi.mock('@/lib/db', () => ({
 import { accountTotals, clearInsightCache, insightAuth, localDay, safeGraphUrl, takeFollowerSnapshots } from './social-insights'
 
 beforeEach(() => {
-  h.zone = 'Asia/Kolkata'; h.haveToday = false; h.inserts = []; h.refused = new Set(); h.fetched = []
+  h.zone = 'Asia/Kolkata'; h.haveToday = false; h.inserts = []; h.refused = new Set(); h.fetched = []; h.auth = []
   clearInsightCache()
-  vi.stubGlobal('fetch', vi.fn(async (u: string) => {
+  vi.stubGlobal('fetch', vi.fn(async (u: string, init?: RequestInit) => {
     h.fetched.push(u)
+    h.auth.push(new Headers(init?.headers).get('Authorization'))
     const url = new URL(u)
     const metric = url.searchParams.get('metric')
     if (metric && h.refused.has(metric)) return new Response(JSON.stringify({ error: { code: 100, message: 'metric retired' } }), { status: 400 })
@@ -86,5 +88,15 @@ describe('next-page links', () => {
     for (const bad of ['http://graph.facebook.com/x', 'https://graph.facebook.com.evil.example/x', 'https://169.254.169.254/latest', 'https://u:p@graph.facebook.com/x', 'https://graph.facebook.com:8443/x', 42]) {
       expect(safeGraphUrl(bad)).toBeNull()
     }
+  })
+})
+
+describe('the access token', () => {
+  it('goes in the Authorization header, never in a URL (URLs end up in logs)', async () => {
+    const auth = await insightAuth('acc-1', 'instagram')
+    await accountTotals('acc-1', 'instagram', auth!, 7)
+    expect(h.fetched.length).toBeGreaterThan(0)
+    for (const u of h.fetched) expect(u).not.toMatch(/access_token|EAAsys/)
+    for (const a of h.auth) expect(a).toBe('Bearer EAAsys')
   })
 })
