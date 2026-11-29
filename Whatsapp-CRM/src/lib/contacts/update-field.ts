@@ -18,7 +18,7 @@
  * (usablePhone), and it identifies nobody.
  */
 
-import { isPlaceholderPhone } from '@/lib/contacts/validate'
+import { usablePhone } from '@/lib/contacts/validate'
 import { prisma } from '@/lib/db'
 import { checkEmail, checkPhone } from './validate'
 
@@ -126,10 +126,11 @@ async function saveCustomField(accountId: string, contactId: string, field: stri
  * them until they share a number (customer-tools.ts, `anonymous`).
  */
 export async function isAnonymousVisitor(contactId: string): Promise<boolean> {
+  // instagram_id / facebook_id: an Instagram or Messenger contact keeps
+  // Meta's id in `phone`, which nobody can call (usablePhone knows this).
   const contact = await prisma.contact
-    .findUnique({ where: { id: contactId }, select: { phone: true, alternate_phone: true } })
+    .findUnique({ where: { id: contactId }, select: { phone: true, alternate_phone: true, instagram_id: true, facebook_id: true } })
     .catch(() => null)
   if (!contact) return true
-  const ownPhone = contact.phone && !isPlaceholderPhone(contact.phone)
-  return !ownPhone && !contact.alternate_phone?.trim()
+  return usablePhone(contact) === null
 }

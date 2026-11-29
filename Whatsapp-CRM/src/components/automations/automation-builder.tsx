@@ -684,9 +684,19 @@ export function AutomationBuilder({ initial }: { initial: BuilderInitial }) {
         return
       }
       toast.success(isEditing ? "Automation saved" : "Automation created")
+      const cancelled = Number(body?.cancelled_waiting) || 0
+      if (cancelled > 0) {
+        toast.message(
+          `${cancelled} ${cancelled === 1 ? "person was" : "people were"} partway through the old steps (waiting). Those runs were stopped so nobody gets the wrong message.`,
+          { duration: 10000 },
+        )
+      }
       if (!isEditing && body?.automation?.id) {
         router.replace(`/automations/${body.automation.id}/edit`)
       }
+    } catch (err) {
+      console.error("[automation-builder] save failed:", err)
+      toast.error("Could not reach the server. Check your connection and try again.")
     } finally {
       setSaving(false)
     }

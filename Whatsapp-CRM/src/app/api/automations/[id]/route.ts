@@ -4,6 +4,7 @@ import { automationsMember } from '@/lib/automations/access'
 import { prisma } from '@/lib/db'
 import { audit, auditCtx } from '@/lib/audit'
 import {
+  cancelWaitingRuns,
   loadStepsTree,
   replaceSteps,
   type BuilderStepInput,
@@ -107,9 +108,15 @@ export async function PATCH(
       })
     }
 
+    let cancelledWaiting = 0
     if (Array.isArray(body.steps)) {
+      // Waiting runs would resume on deleted steps (steps-tree.ts).
+      cancelledWaiting = await cancelWaitingRuns(id)
       const err = await replaceSteps(id, body.steps as BuilderStepInput[])
-      if (err) return NextResponse.json({ error: err }, { status: 500 })
+      if (err) {
+        console.error('[PATCH /api/automations/[id]] steps not saved:', err)
+        return NextResponse.json({ error: 'The steps could not be saved. Try again.' }, { status: 500 })
+      }
     }
 
     const onlyActive = Object.keys(update).length === 1 && 'is_active' in update && !Array.isArray(body.steps)
@@ -118,9 +125,9 @@ export async function PATCH(
       target: { type: 'automation', id, label: typeof update.name === 'string' ? update.name : existing.name },
       before: existing as unknown as Record<string, unknown>,
       after: update,
-      meta: Array.isArray(body.steps) ? { steps_replaced: body.steps.length } : null,
+      meta: Array.isArray(body.steps) ? { steps_replaced: body.steps.length, waiting_runs_cancelled: cancelledWaiting } : null,
     })
-    return NextResponse.json({ ok: true })
+    return NextResponse.json({ ok: true, cancelled_waiting: cancelledWaiting })
   } catch (err) {
     console.error('[PATCH /api/automations/[id]]', err)
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })

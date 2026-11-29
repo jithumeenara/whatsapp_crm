@@ -34,6 +34,20 @@ const uid = () =>
     ? crypto.randomUUID()
     : Math.random().toString(36).slice(2) + Date.now().toString(36)
 
+/**
+ * Runs of this automation waiting on a "wait" step point at steps that a
+ * replace is about to delete; resumed afterwards they would continue at
+ * the top level and run steps they were never meant to. Cancelled instead.
+ * Returns how many were cancelled.
+ */
+export async function cancelWaitingRuns(automationId: string): Promise<number> {
+  const res = await prisma.automationPendingExecution.updateMany({
+    where: { automation_id: automationId, status: 'pending' },
+    data: { status: 'cancelled' },
+  })
+  return res.count
+}
+
 export async function replaceSteps(
   automationId: string,
   input: BuilderStepInput[],

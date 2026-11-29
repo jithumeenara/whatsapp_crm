@@ -833,7 +833,9 @@ export async function runCustomerTurn(args: {
     toolsAvailable: Boolean(toolContext),
     searchTables,
     readOnlyTools: Boolean(toolContext?.readOnly),
-    anonymousVisitor,
+    // No "ask for their number" when save_my_details is withheld (AI drafts,
+    // private-reply suggestions) — it would claim a save it cannot do.
+    anonymousVisitor: anonymousVisitor && !args.noSideEffects,
   }).then((sources) => {
     timings.promptSources = Date.now() - sourcesStartedAt
     return sources

@@ -56,14 +56,26 @@ export function anonymousInstruction(channel: string | null | undefined, whatsap
 // ── The business's WhatsApp link ───────────────────────────────────
 
 const LINK_TTL_MS = 6 * 60 * 60_000
-const linkCache = new Map<string, { at: number; link: string | null }>()
+/** A failed read is retried soon — not left without a link for hours. */
+const FAIL_TTL_MS = 5 * 60_000
+/** The customer is waiting on this reply; never hold it for Meta. */
+const META_TIMEOUT_MS = 3_000
+const linkCache = new Map<string, { at: number; link: string | null; ttl: number }>()
+
+function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error(`timed out after ${ms} ms`)), ms)
+    p.then((v) => { clearTimeout(t); resolve(v) }, (e) => { clearTimeout(t); reject(e) })
+  })
+}
 
 /** wa.me link to the account's default connected WhatsApp number, or null.
  *  Read from Meta (the CRM stores only Meta's number id), cached 6 h. */
 export async function businessWhatsAppLink(accountId: string, now: number = Date.now()): Promise<string | null> {
   const hit = linkCache.get(accountId)
-  if (hit && now - hit.at < LINK_TTL_MS) return hit.link
+  if (hit && now - hit.at < hit.ttl) return hit.link
   let link: string | null = null
+  let failed = false
   try {
     const config = await prisma.whatsAppConfig.findFirst({
       where: { account_id: accountId, status: 'connected' },
@@ -71,14 +83,18 @@ export async function businessWhatsAppLink(accountId: string, now: number = Date
       select: { phone_number_id: true, access_token: true },
     })
     if (config) {
-      const info = await verifyPhoneNumber({ phoneNumberId: config.phone_number_id, accessToken: decrypt(config.access_token) })
+      const info = await withTimeout(
+        verifyPhoneNumber({ phoneNumberId: config.phone_number_id, accessToken: decrypt(config.access_token) }),
+        META_TIMEOUT_MS,
+      )
       const digits = String(info?.display_phone_number ?? '').replace(/\D/g, '')
       if (digits.length >= 8 && digits.length <= 15) link = `https://wa.me/${digits}`
     }
   } catch (err) {
+    failed = true
     console.error('[reach] could not read the business WhatsApp number:', err instanceof Error ? err.message : err)
   }
-  linkCache.set(accountId, { at: now, link })
+  linkCache.set(accountId, { at: now, link, ttl: failed ? FAIL_TTL_MS : LINK_TTL_MS })
   return link
 }
 
