@@ -787,7 +787,7 @@ async function processFbMessage({
   // Nothing claimed it: the AI assistant answers, as on WhatsApp. auto-reply.ts
   // checks the account switched Messenger ('facebook') on, and replies in this
   // Messenger conversation.
-  const replyText = (contentText ?? "").trim()
+  const replyText = (text ?? "").trim() // the customer's own words, never an [image] or [message] label
   if (!flowResult.consumed && automationsMatched === 0 && replyText && !replyId) {
     void autoReplyToMessage({
       accountId,

@@ -695,7 +695,7 @@ async function processIgMessage({
   // matched" did nothing here. auto-reply.ts checks the account switched it
   // on and chose Instagram (Chatbots page → AI assistant → channels), and
   // replies in this Instagram conversation through engineSendText.
-  const replyText = (contentText ?? '').trim()
+  const replyText = (text ?? '').trim() // the customer's own words, never a [image] or [message] label
   if (!flowResult.consumed && automationsMatched === 0 && replyText && !replyId) {
     void autoReplyToMessage({
       accountId,

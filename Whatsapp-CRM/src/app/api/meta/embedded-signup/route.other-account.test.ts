@@ -15,6 +15,7 @@ import { Prisma } from '@prisma/client'
 const h = vi.hoisted(() => ({
   otherAccountHasIt: false,
   createRace: false,
+  raceTarget: ['phone_number_id'] as string[],
   subscribed: 0,
   registered: 0,
   created: 0,
@@ -53,7 +54,7 @@ vi.mock('@/lib/db', () => ({
       count: async () => 0,
       create: async () => {
         if (h.createRace) {
-          throw new Prisma.PrismaClientKnownRequestError('Unique constraint failed', { code: 'P2002', clientVersion: 'x' })
+          throw new Prisma.PrismaClientKnownRequestError('Unique constraint failed', { code: 'P2002', clientVersion: 'x', meta: { target: h.raceTarget } })
         }
         h.created++
         return { id: 'cfg-new' }
@@ -75,6 +76,7 @@ const signup = () =>
 beforeEach(() => {
   h.otherAccountHasIt = false
   h.createRace = false
+  h.raceTarget = ['phone_number_id']
   h.subscribed = 0
   h.registered = 0
   h.created = 0
@@ -95,6 +97,13 @@ describe('Quick Connect — a number another workspace already has', () => {
     h.createRace = true
     const res = await signup()
     expect(res.status).toBe(409)
+  })
+
+  it('a duplicate on another index is not reported as "number taken"', async () => {
+    h.createRace = true
+    h.raceTarget = ['account_id', 'some_other_key']
+    const res = await signup()
+    expect(res.status).not.toBe(409)
   })
 
   it('a number nobody else has still connects', async () => {

@@ -48,6 +48,7 @@ import type { RegistrationExtract } from './image-reading'
 import { agentHandover, type AgentAuditInfo } from '@/lib/audit/actors'
 import { logHandover } from './handover-log'
 import { aiBudgetState, BUDGET_HANDOVER_NOTE } from './budget'
+import { overConversationCeiling, takeSocialSlot } from './auto-reply-guard'
 
 /** How long one exchange lasts without a human touching it. WhatsApp's
  *  own session window: past it, a returning customer is starting a new
@@ -376,6 +377,20 @@ async function runAutoReply(args: AutoReplyArgs): Promise<AutoReplyOutcome> {
   // Chatbot page, and this is where that decision lands — deliberately a
   // number rather than a second boolean, so there is one thing to read
   // when somebody asks why the assistant stopped.
+  // Hard ceilings that hold even with the reply limit switched off
+  // (auto-reply-guard.ts): a bot on the other end must not keep this one
+  // talking for ever, and free social accounts must not run up the bill.
+  // Nothing is sent to the customer here — answering would feed a loop;
+  // the messages wait in the Inbox.
+  if (overConversationCeiling(botRepliesInWindow.map((m) => m.created_at))) {
+    console.warn(`[auto-reply] hourly ceiling reached for conversation ${args.conversationId}; not answering`)
+    return 'skipped_turn_limit'
+  }
+  if (!takeSocialSlot(args.accountId, args.channel)) {
+    console.warn(`[auto-reply] ${args.channel} hourly limit reached for account ${args.accountId}; not answering`)
+    return 'skipped_turn_limit'
+  }
+
   const countFrom = lastHumanReply?.created_at ?? sessionStart
   const botReplies = botRepliesInWindow.filter((m) => m.created_at > countFrom).length
   const turnLimit = aiConfig.ai_auto_reply_max_turns

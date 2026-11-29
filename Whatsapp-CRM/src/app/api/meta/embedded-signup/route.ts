@@ -233,7 +233,14 @@ export async function POST(req: NextRequest) {
     })
   } catch (err) {
     // Two connects racing for the same number: the unique index decides.
-    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002") return numberTakenResponse()
+    // Only that index — another duplicate (PIN, dataset) is not "taken".
+    if (
+      err instanceof Prisma.PrismaClientKnownRequestError &&
+      err.code === "P2002" &&
+      String((err.meta as { target?: unknown } | undefined)?.target ?? "").includes("phone_number_id")
+    ) {
+      return numberTakenResponse()
+    }
     return toErrorResponse(err)
   }
 }
