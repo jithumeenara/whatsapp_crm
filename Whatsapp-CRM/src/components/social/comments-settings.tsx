@@ -8,7 +8,7 @@
 
 import { useCallback, useEffect, useState } from "react"
 import { toast } from "sonner"
-import { Trash2, Plus, Eye, Zap, X } from "lucide-react"
+import { Trash2, Plus, Eye, Zap, X, AlertTriangle, UserPlus } from "lucide-react"
 import { apiFetch, errorText } from "@/lib/api-fetch"
 import { Button } from "@/components/ui/button"
 import { Switch } from "@/components/ui/switch"
@@ -17,13 +17,23 @@ import { ConfirmDialog } from "@/components/ui/confirm-dialog"
 interface Rule {
   id: string; name: string; enabled: boolean; mode: "observe" | "act"
   conditions: Record<string, unknown>; actions: Record<string, unknown>; runs_7d?: number; observed_7d?: number
+  matched_7d?: number; failed_7d?: number; recent?: RecentRun[]
 }
+interface RecentRun { at: string; action: string; observed: boolean; ok: boolean; who: string | null; text: string; channel: string; has_contact: boolean }
 interface SavedReply { id: string; title: string; body: string; personal: boolean }
 interface Settings { sla_minutes: number; ai_read: boolean; shortcuts: boolean }
+
+const ACTION_WORD: Record<string, string> = { hide: "hide", done: "mark done", label: "label", assign: "assign", reply: "public reply", dm: "private message", lead: "make lead" }
+const usesAi = (r: Pick<Rule, "conditions">) => (Array.isArray(r.conditions.intents) && r.conditions.intents.length > 0) || (Array.isArray(r.conditions.sentiments) && r.conditions.sentiments.length > 0)
+const ago = (iso: string) => {
+  const m = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 60000))
+  return m < 60 ? `${m} min ago` : m < 1440 ? `${Math.floor(m / 60)} h ago` : `${Math.floor(m / 1440)} d ago`
+}
 
 const TEMPLATES: Array<{ name: string; conditions: Record<string, unknown>; actions: Record<string, unknown> }> = [
   { name: "Scam and crypto links", conditions: { has_link: true, keywords: ["crypto", "bitcoin", "earn money", "investment", "forex", "loan approved"], match: "contains" }, actions: { hide: true } },
   { name: "Abuse", conditions: { intents: ["abuse"], min_confidence: 0.75 }, actions: { hide: true, label: "abuse" } },
+  { name: "Interested comments → lead", conditions: { intents: ["price", "registration"], min_confidence: 0.6 }, actions: { dm: "Hi! Thanks for asking — sharing the details with you here 📩", lead: true, label: "lead" } },
   { name: "Price question → private message", conditions: { intents: ["price"], min_confidence: 0.6 }, actions: { dm: "Hi! Sending you the fee details here 📩", reply: ["Sent you a message 📩", "ഞങ്ങൾ നിങ്ങൾക്ക് മെസ്സേജ് അയച്ചിട്ടുണ്ട് 📩"] } },
 ]
 
@@ -45,6 +55,7 @@ function describe(r: Rule): string {
   if (Array.isArray(a.reply) && a.reply.length) then.push("public reply")
   if (a.dm) then.push("private message")
   if (a.assign_to) then.push("assign")
+  if (a.lead) then.push("make lead")
   return `When ${when.join(" and ") || "—"} → ${then.join(", ") || "—"}`
 }
 
@@ -64,6 +75,8 @@ export function CommentsSettings({ onClose }: { onClose: () => void }) {
   const [actReply, setActReply] = useState("")
   const [actDm, setActDm] = useState("")
   const [actLabel, setActLabel] = useState("")
+  const [actLead, setActLead] = useState(false)
+  const [comments7d, setComments7d] = useState(0)
   // New saved reply
   const [rTitle, setRTitle] = useState("")
   const [rBody, setRBody] = useState("")
@@ -76,6 +89,7 @@ export function CommentsSettings({ onClose }: { onClose: () => void }) {
         apiFetch("/api/social/comments/settings").then((x) => x.json()),
       ])
       setRules(Array.isArray(r.rules) ? r.rules : [])
+      setComments7d(typeof r.comments_7d === "number" ? r.comments_7d : 0)
       setReplies(Array.isArray(s.replies) ? s.replies : [])
       setSettings(g as Settings)
     } catch (err) {
@@ -111,11 +125,12 @@ export function CommentsSettings({ onClose }: { onClose: () => void }) {
         ...(actReply.trim() ? { reply: actReply.split("\n").map((x) => x.trim()).filter(Boolean).slice(0, 3) } : {}),
         ...(actDm.trim() ? { dm: actDm.trim() } : {}),
         ...(actLabel.trim() ? { label: actLabel.trim() } : {}),
+        ...(actLead ? { lead: true } : {}),
       },
     }
     void call(async () => {
       await apiFetch("/api/social/comments/rules", body(payload))
-      setName(""); setKeywords(""); setHasLink(false); setIntent(""); setActHide(false); setActReply(""); setActDm(""); setActLabel("")
+      setName(""); setKeywords(""); setHasLink(false); setIntent(""); setActHide(false); setActReply(""); setActDm(""); setActLabel(""); setActLead(false)
     }, "Rule added — it observes first.")
   }
 
@@ -149,7 +164,46 @@ export function CommentsSettings({ onClose }: { onClose: () => void }) {
                         <Switch checked={r.enabled} aria-label={`Rule ${r.name} on`} onCheckedChange={(v) => void call(() => apiFetch(`/api/social/comments/rules?id=${r.id}`, body({ ...r, enabled: v }, "PATCH")), v ? "Rule on." : "Rule off.")} />
                       </div>
                       <p className="mt-1 text-[11.5px] text-slate-500">{describe(r)}</p>
-                      <p className="mt-1 text-[11px] text-slate-400 tabular-nums">Last 7 days: {r.runs_7d ?? 0} {r.mode === "act" ? "actions" : "would-be actions"}</p>
+                      {usesAi(r) && settings && !settings.ai_read && (
+                        <div className="mt-2 flex flex-wrap items-center gap-2 rounded-lg bg-amber-50 px-2.5 py-2 text-[11.5px] text-amber-900" role="status">
+                          <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                          <span className="min-w-0 flex-1">This rule uses the AI reading, but AI read is off — it can never match.</span>
+                          <Button size="sm" variant="outline" disabled={busy} onClick={() => void call(() => apiFetch("/api/social/comments/settings", body({ ai_read: true }, "PUT")), "AI read on.")}>Turn on AI read</Button>
+                        </div>
+                      )}
+                      {r.mode === "observe" && (
+                        <p className="mt-1.5 text-[11.5px] text-amber-800">Observing: it only records what it would do and changes nothing. Choose “Start acting” when the matches below look right.</p>
+                      )}
+                      {r.actions.lead === true && !r.actions.dm && (
+                        <p className="mt-1.5 text-[11.5px] text-slate-600">Only people who have already messaged you can become leads. Add a private message to this rule to reach the others.</p>
+                      )}
+                      <p className="mt-1.5 text-[11px] text-slate-500 tabular-nums">
+                        This week: matched {r.matched_7d ?? 0} of {comments7d} new comment{comments7d === 1 ? "" : "s"}
+                        {(r.failed_7d ?? 0) > 0 && <span className="text-rose-700"> · {r.failed_7d} could not be done</span>}
+                      </p>
+                      {(r.matched_7d ?? 0) === 0 && comments7d > 0 && Array.isArray(r.conditions.keywords) && r.conditions.keywords.length > 0 && (
+                        <p className="mt-1 text-[11px] text-slate-500">Nothing matched yet. Try shorter words, and add the Malayalam and Manglish spellings people really type (fees, ഫീസ്, fee ethra).</p>
+                      )}
+                      {Array.isArray(r.recent) && r.recent.length > 0 && (
+                        <details className="mt-1.5">
+                          <summary className="cursor-pointer text-[11.5px] font-semibold text-indigo-700">{r.mode === "act" ? "What it did lately" : "What it would have done"}</summary>
+                          <ul className="mt-1.5 space-y-1.5">
+                            {r.recent.map((x) => (
+                              <li key={`${x.at}-${x.action}`} className="rounded-lg bg-slate-50 px-2.5 py-1.5 text-[11.5px]">
+                                <p className="flex flex-wrap items-center gap-x-1.5 text-slate-700">
+                                  <span className="break-all font-semibold">{x.who ?? "Someone"}</span>
+                                  <span className="text-slate-500">· {ago(x.at)}</span>
+                                  <span className={x.observed ? "text-amber-800" : x.ok ? "text-emerald-700" : "text-rose-700"}>
+                                    · {x.observed ? `would ${ACTION_WORD[x.action] ?? x.action}` : x.ok ? ACTION_WORD[x.action] ?? x.action : `${ACTION_WORD[x.action] ?? x.action} failed`}
+                                  </span>
+                                  {x.action === "lead" && !x.has_contact && !r.actions.dm && <span className="text-slate-500">· not a contact yet</span>}
+                                </p>
+                                {x.text && <p className="mt-0.5 line-clamp-2 break-words text-slate-600">{x.text}</p>}
+                              </li>
+                            ))}
+                          </ul>
+                        </details>
+                      )}
                       <div className="mt-2 flex gap-1.5">
                         <Button size="sm" variant="outline" disabled={busy} onClick={() => void call(() => apiFetch(`/api/social/comments/rules?id=${r.id}`, body({ ...r, mode: r.mode === "act" ? "observe" : "act" }, "PATCH")), r.mode === "act" ? "Rule back to observing." : "Rule now acts.")}>
                           {r.mode === "act" ? <><Eye className="h-3.5 w-3.5" aria-hidden="true" />Observe only</> : <><Zap className="h-3.5 w-3.5" aria-hidden="true" />Start acting</>}
@@ -171,7 +225,7 @@ export function CommentsSettings({ onClose }: { onClose: () => void }) {
                 <label className="block text-[12px] text-slate-600">Name<input value={name} onChange={(e) => setName(e.target.value)} maxLength={60} className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-2 text-[13px]" /></label>
                 <label className="block text-[12px] text-slate-600">Words (comma between; Malayalam and Manglish too)<input value={keywords} onChange={(e) => setKeywords(e.target.value)} placeholder="fees, ഫീസ്, fee ethra" className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-2 text-[13px]" /></label>
                 <label className="flex items-center gap-2 text-[12px] text-slate-600"><input type="checkbox" checked={hasLink} onChange={(e) => setHasLink(e.target.checked)} />Has a link</label>
-                <label className="block text-[12px] text-slate-600">AI reading (needs AI read on)
+                <label className="block text-[12px] text-slate-600">AI reading{settings && !settings.ai_read && <span className="text-amber-800"> — AI read is off; turn it on under “Reply target &amp; AI”</span>}
                   <select value={intent} onChange={(e) => setIntent(e.target.value)} className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-2 text-[13px]">
                     <option value="">Any</option>{["question", "price", "registration", "complaint", "praise", "spam", "abuse"].map((i) => <option key={i} value={i}>{i}</option>)}
                   </select>
@@ -180,6 +234,9 @@ export function CommentsSettings({ onClose }: { onClose: () => void }) {
                 <label className="flex items-center gap-2 text-[12px] text-slate-600"><input type="checkbox" checked={actHide} onChange={(e) => setActHide(e.target.checked)} />Hide the comment</label>
                 <label className="block text-[12px] text-slate-600">Public reply (one per line, up to 3 — picked in turn)<textarea value={actReply} onChange={(e) => setActReply(e.target.value)} rows={2} className="mt-1 w-full rounded-lg border border-slate-200 px-2 py-1 text-[13px]" /></label>
                 <label className="block text-[12px] text-slate-600">Private message (once per person a day, within 7 days)<textarea value={actDm} onChange={(e) => setActDm(e.target.value)} rows={2} className="mt-1 w-full rounded-lg border border-slate-200 px-2 py-1 text-[13px]" /></label>
+                <label className="flex items-start gap-2 text-[12px] text-slate-600"><input type="checkbox" className="mt-0.5" checked={actLead} onChange={(e) => setActLead(e.target.checked)} />
+                  <span><UserPlus className="mr-1 inline h-3.5 w-3.5" aria-hidden="true" />Make a lead (one open lead per person; goes to New leads with the reason). Strangers need the private message above first.</span>
+                </label>
                 <label className="block text-[12px] text-slate-600">Label<input value={actLabel} onChange={(e) => setActLabel(e.target.value)} maxLength={30} className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-2 text-[13px]" /></label>
                 <Button size="sm" disabled={busy || !name.trim()} onClick={() => addRule()}><Plus className="h-3.5 w-3.5" aria-hidden="true" />Add rule</Button>
               </fieldset>

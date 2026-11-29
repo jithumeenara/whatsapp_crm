@@ -7,7 +7,8 @@ import { isUuid } from '@/lib/meta/comment-triage'
 
 /**
  * Comment moderation rules (lib/meta/comment-rules.ts).
- *   GET                       — the rules, with what each did in the last 7 days (viewer+)
+ *   GET                       — the rules, with what each did in the last 7 days and its
+ *                               last matches (viewer+), plus this week's comment count
  *   POST   { name, mode, enabled, conditions, actions }   — admin+; a new rule starts in "observe"
  *   PATCH  ?id=  same body    — admin+
  *   DELETE ?id=               — admin+ (its run log goes with it; comments are untouched)
@@ -20,9 +21,23 @@ export async function GET() {
     const rows = await prisma.$queryRaw<Array<Record<string, unknown>>>`
       SELECT r.id::text AS id, r.name, r.enabled, r.mode, r.conditions, r.actions, r.created_at,
         (SELECT count(*)::int FROM comment_rule_runs x WHERE x.rule_id = r.id AND x.created_at > now() - interval '7 days') AS runs_7d,
-        (SELECT count(*)::int FROM comment_rule_runs x WHERE x.rule_id = r.id AND x.observed AND x.created_at > now() - interval '7 days') AS observed_7d
-      FROM comment_rules r WHERE r.account_id = ${ctx.accountId}::uuid ORDER BY r.position, r.created_at`.catch(() => [])
-    return NextResponse.json({ rules: rows })
+        (SELECT count(*)::int FROM comment_rule_runs x WHERE x.rule_id = r.id AND x.observed AND x.created_at > now() - interval '7 days') AS observed_7d,
+        (SELECT count(DISTINCT x.comment_id)::int FROM comment_rule_runs x WHERE x.rule_id = r.id AND x.created_at > now() - interval '7 days') AS matched_7d,
+        (SELECT count(*)::int FROM comment_rule_runs x WHERE x.rule_id = r.id AND NOT x.ok AND x.created_at > now() - interval '7 days') AS failed_7d,
+        -- The last few comments it matched: who, what they said, what it did
+        -- (or would have done), and whether a lead was possible (a contact).
+        (SELECT COALESCE(json_agg(t ORDER BY t.at DESC), '[]'::json) FROM (
+           SELECT x.created_at AS at, x.action, x.observed, x.ok,
+                  COALESCE(c.from_name, CASE WHEN c.from_username IS NOT NULL THEN '@' || c.from_username END) AS who,
+                  left(COALESCE(c.text, ''), 120) AS text, c.channel, (c.contact_id IS NOT NULL) AS has_contact
+           FROM comment_rule_runs x JOIN social_comments c ON c.id = x.comment_id AND c.account_id = r.account_id AND c.deleted_at IS NULL
+           WHERE x.rule_id = r.id ORDER BY x.created_at DESC LIMIT 8) t) AS recent
+      FROM comment_rules r WHERE r.account_id = ${ctx.accountId}::uuid ORDER BY r.position, r.created_at`
+    // New comments this week, so each rule can say "matched X of N".
+    const total = await prisma.$queryRaw<{ n: number }[]>`
+      SELECT count(*)::int AS n FROM social_comments
+      WHERE account_id = ${ctx.accountId}::uuid AND deleted_at IS NULL AND COALESCE(kind, 'comment') = 'comment' AND commented_at > now() - interval '7 days'`.catch(() => [])
+    return NextResponse.json({ rules: rows, comments_7d: total[0]?.n ?? 0 })
   } catch (err) {
     return toErrorResponse(err)
   }

@@ -1233,7 +1233,7 @@ function LeadsV2() {
    *  drift from the list people edit in Settings. */
   const scoreLadder = useMemo(() => scoreOptions.map((o) => o.label), [scoreOptions])
   const [sourceOptions, setSourceOptions] = useState<{ icon: string; label: string }[]>([
-    { icon: "", label: "WhatsApp" }, { icon: "", label: "Instagram" },
+    { icon: "", label: "WhatsApp" }, { icon: "", label: "Instagram" }, { icon: "", label: "Facebook" },
     { icon: "🌐", label: "Website" }, { icon: "📣", label: "Campaign" },
     { icon: "🔗", label: "Referral" }, { icon: "👤", label: "Manual" }, { icon: "📝", label: "Other" },
   ])

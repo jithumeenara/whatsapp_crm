@@ -11,7 +11,7 @@ const KERALA_DISTRICTS = [
 ]
 
 const DEFAULT_SOURCES = [
-  { icon: '', label: 'WhatsApp' }, { icon: '', label: 'Instagram' },
+  { icon: '', label: 'WhatsApp' }, { icon: '', label: 'Instagram' }, { icon: '', label: 'Facebook' },
   { icon: '🌐', label: 'Website' }, { icon: '📣', label: 'Campaign' },
   { icon: '🔗', label: 'Referral' }, { icon: '👤', label: 'Manual' }, { icon: '📝', label: 'Other' },
 ]

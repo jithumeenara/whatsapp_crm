@@ -21,7 +21,7 @@ const DEFAULT_CONNECTED: ListItem[] = [
   { icon: "🏢", label: "Visited" }, { icon: "📅", label: "Appointment Fixed" }, { icon: "🔄", label: "Follow-up" },
 ]
 const DEFAULT_LEAD_SOURCES: ListItem[] = [
-  { icon: "", label: "WhatsApp" }, { icon: "", label: "Instagram" }, { icon: "", label: "Telegram" },
+  { icon: "", label: "WhatsApp" }, { icon: "", label: "Instagram" }, { icon: "", label: "Facebook" }, { icon: "", label: "Telegram" },
   { icon: "🌐", label: "Website" }, { icon: "📣", label: "Campaign" },
   { icon: "🔗", label: "Referral" }, { icon: "👤", label: "Manual" },
   { icon: "📝", label: "Other" },

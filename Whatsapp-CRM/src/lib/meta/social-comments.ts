@@ -260,6 +260,8 @@ export interface CommentRow {
   comment_id: string
   from_id: string | null
   from_name: string | null
+  /** Optional: rows built elsewhere (tests, older callers) may not carry it. */
+  from_username?: string | null
   commented_at: Date
   private_reply_at: Date | null
   deleted_at: Date | null
@@ -272,7 +274,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 export async function loadComment(accountId: string, id: string): Promise<CommentRow | null> {
   if (!UUID.test(id)) return null
   const rows = await prisma.$queryRaw<CommentRow[]>`
-    SELECT id::text AS id, channel, COALESCE(kind, 'comment') AS kind, post_id, comment_id, from_id, from_name, commented_at, private_reply_at, deleted_at, is_hidden
+    SELECT id::text AS id, channel, COALESCE(kind, 'comment') AS kind, post_id, comment_id, from_id, from_name, from_username, commented_at, private_reply_at, deleted_at, is_hidden
     FROM social_comments WHERE id = ${id}::uuid AND account_id = ${accountId}::uuid LIMIT 1`.catch(() => [] as CommentRow[])
   const row = rows[0]
   if (!row || !META_ID.test(row.comment_id)) return null
@@ -472,7 +474,7 @@ export async function automatedPrivateReply(input: {
   let contactId: string | null = null
   if (sent.recipientId) {
     const thread = await recordPrivateReplyInInbox({
-      accountId: input.accountId, channel: c.channel, recipientId: sent.recipientId, name: c.from_name,
+      accountId: input.accountId, channel: c.channel, recipientId: sent.recipientId, name: c.from_name ?? (c.from_username ? `@${c.from_username}` : null),
       userId: input.userId, text: t.text, messageId: sent.messageId,
     }).catch(() => null)
     contactId = thread?.contactId ?? null

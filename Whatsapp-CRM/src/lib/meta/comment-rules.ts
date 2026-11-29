@@ -2,7 +2,8 @@
  * Comment moderation rules (Settings → Comments → Rules): when a new
  * comment matches every condition of a rule, its actions run — hide, mark
  * done, label, assign, a public reply (one of 1–3 variants), a private
- * message, or a lead. docs/plans/comments-inbox-plan.md §5.
+ * message, or a lead (after the private message, which can make the
+ * contact a lead needs). docs/plans/comments-inbox-plan.md §5.
  *
  * Safety:
  *  - A rule in 'observe' mode only records what it would have done
@@ -39,6 +40,9 @@ export interface RuleActions {
   assign_to?: string
   reply?: string[]
   dm?: string
+  /** Make a lead for the person (one open lead per person). Needs a
+   *  contact: someone who messaged us, or the rule's own private message. */
+  lead?: boolean
 }
 export interface Rule { id: string; name: string; enabled: boolean; mode: 'observe' | 'act'; conditions: RuleConditions; actions: RuleActions; created_by: string | null }
 
@@ -121,6 +125,7 @@ export function cleanRule(raw: unknown): { ok: true; name: string; mode: 'observ
   if (replies.length) actions.reply = replies
   const dm = cleanPlain(a.dm, 1000)
   if (dm) actions.dm = dm
+  if (a.lead === true) actions.lead = true
 
   const hasCondition = Object.keys(conditions).filter((k) => k !== 'match').length > 0
   if (!hasCondition) return { ok: false, error: 'Add at least one condition (a keyword, a link, an AI reading, a post…).' }
@@ -145,6 +150,60 @@ async function claimRun(accountId: string, ruleId: string, commentId: string, ac
     VALUES (${accountId}::uuid, ${ruleId}::uuid, ${commentId}::uuid, ${action}, ${observed})
     ON CONFLICT (rule_id, comment_id, action) DO NOTHING RETURNING id::text AS id`.catch(() => [] as { id: string }[])
   return rows[0]?.id ?? null
+}
+
+const CHANNEL_NAME = { instagram: 'Instagram', facebook: 'Facebook' } as const
+
+/** Why this comment became a lead, in one line for the lead's timeline. */
+export function leadReason(f: Pick<CommentFacts, 'channel' | 'intent' | 'text'>, ruleName: string): string {
+  const what = f.intent && f.intent !== 'other' ? f.intent : `rule “${ruleName}”`
+  const flat = f.text.replace(/\s+/g, ' ').trim()
+  const quote = flat.slice(0, 140)
+  return `${CHANNEL_NAME[f.channel]} comment: ${what}${quote ? ` — “${quote}${flat.length > 140 ? '…' : ''}”` : ''}`
+}
+
+/**
+ * The rule's "make lead" action. The comment's contact is read again here
+ * (the rule's private message, run just before, may have made it). No
+ * contact — a stranger who never messaged — means no lead: a comment alone
+ * is not a contact. An open lead for the same person is never doubled.
+ */
+export async function leadFromComment(accountId: string, commentId: string, rule: Pick<Rule, 'name' | 'created_by'>, facts: CommentFacts): Promise<boolean> {
+  const rows = await prisma.$queryRaw<{ contact_id: string | null; from_id: string | null }[]>`
+    SELECT contact_id::text AS contact_id, from_id FROM social_comments WHERE id = ${commentId}::uuid AND account_id = ${accountId}::uuid AND deleted_at IS NULL`
+  let contactId = rows[0]?.contact_id ?? null
+  const fromId = rows[0]?.from_id ?? null
+  // Not linked on this comment, but we may know them already (they messaged,
+  // or an earlier comment's private message made the contact): look them up
+  // by their Instagram / Facebook id, as saving a comment does.
+  if (!contactId && fromId) {
+    const where = facts.channel === 'instagram' ? { account_id: accountId, instagram_id: fromId } : { account_id: accountId, facebook_id: fromId }
+    contactId = (await prisma.contact.findFirst({ where, select: { id: true } }))?.id ?? null
+    if (contactId) {
+      await prisma.$executeRaw`UPDATE social_comments SET contact_id = ${contactId}::uuid WHERE id = ${commentId}::uuid AND account_id = ${accountId}::uuid AND contact_id IS NULL`.catch(() => 0)
+    }
+  }
+  if (!contactId) return false
+  let userId = rule.created_by
+  if (!userId || !(await prisma.profile.findFirst({ where: { user_id: userId, account_id: accountId }, select: { user_id: true } }))) {
+    userId = (await prisma.profile.findFirst({ where: { account_id: accountId }, orderBy: { created_at: 'asc' }, select: { user_id: true } }))?.user_id ?? null
+  }
+  if (!userId) return false
+  const { createLeadFromAutomation } = await import('@/lib/leads/create-from-automation')
+  const outcome = await createLeadFromAutomation({
+    accountId, userId, contactId, message: '',
+    // Written as the lead form's own labels, so the source shows right there.
+    config: { source: CHANNEL_NAME[facts.channel], assign_method: 'pool', skip_if_open_lead: true },
+    queueScope: 'comment-rule',
+  })
+  if (outcome.created && outcome.leadId) {
+    await prisma.leadActivity.create({
+      data: { account_id: accountId, lead_id: outcome.leadId, contact_id: contactId, type: 'note', title: 'From a comment', description: leadReason(facts, rule.name) },
+    }).catch(() => {})
+  }
+  // Already has an open lead: nothing more to do, and that is fine. Any
+  // other "not created" (the contact vanished meanwhile) is a failure.
+  return outcome.created || /open lead/.test(outcome.detail)
 }
 
 const markFailed = (runId: string) => prisma.$executeRaw`UPDATE comment_rule_runs SET ok = false WHERE id = ${runId}::uuid`.catch(() => 0)
@@ -203,6 +262,8 @@ export async function runCommentRules(accountId: string, commentId: string): Pro
         const r = await automatedPrivateReply({ accountId, socialCommentId: commentId, text: a.dm!, userId: rule.created_by! })
         return r.ok
       }])
+      // After the private message, which may have made the contact.
+      if (a.lead) todo.push(['lead', () => leadFromComment(accountId, commentId, rule, facts)])
       for (const [action, run] of todo) {
         const runId = await claimRun(accountId, rule.id, commentId, action, observed)
         if (!runId || observed) continue
