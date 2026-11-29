@@ -1,12 +1,80 @@
 import { NextResponse } from "next/server"
 import { explainMetaError, graphHost } from "@/lib/meta/social-messaging"
-import { safeGraphUrl } from "@/lib/meta/social-insights"
-import { requireRole, toErrorResponse } from "@/lib/auth/account"
+import { requirePageAccess, toErrorResponse } from "@/lib/auth/account"
 import { openStoredSecret } from "@/lib/whatsapp/encryption"
+import { checkRateLimit, rateLimitResponse } from "@/lib/rate-limit"
+import { safeImageUrl, safePermalink } from "@/lib/meta/social-comments"
+import { safeHref } from "@/lib/utils"
+import {
+  graphGet, igPostInsights, loadPostAds, nextPageUrl, num, publicAd,
+  TtlCache, type AdOnlyPost, type PostAd,
+} from "@/lib/meta/post-stats"
 
-export async function GET() {
+/**
+ * GET /api/social/instagram[?refresh=1]
+ *
+ * The Instagram tab: profile + recent posts with real numbers from Meta —
+ * likes and comments from the media list; views, reach, saves, shares and
+ * total interactions from each post's insights (newest 50 posts); and, when
+ * an ad account is connected, which posts were promoted with their spend,
+ * reach, clicks and impressions. A number Meta did not give is null (shown
+ * as "—"), never a made-up 0. Owner only, with Social access; this
+ * workspace's own connection; the token travels in a header and is never
+ * returned. Cached 10 minutes per workspace; ?refresh=1 skips a cache older
+ * than a minute.
+ */
+export const dynamic = "force-dynamic"
+
+const NUMERIC = /^\d{1,30}$/
+const INSIGHT_POSTS = 50
+const CONCURRENCY = 10
+
+export interface IgPost {
+  id: string
+  caption: string | null
+  media_type: "IMAGE" | "VIDEO" | "CAROUSEL_ALBUM" | null
+  product_type: string | null
+  picture: string | null
+  permalink: string | null
+  timestamp: string | null
+  likes: number | null
+  comments: number | null
+  shares: number | null
+  saves: number | null
+  views: number | null
+  reach: number | null
+  total_interactions: number | null
+  insights: boolean
+  ad: PostAd | null
+}
+
+export interface IgResponse {
+  profile: {
+    id: string; username: string; name: string | null; biography: string | null
+    followers_count: number | null; follows_count: number | null; media_count: number | null
+    profile_picture_url: string | null; website: string | null
+  }
+  media: IgPost[]
+  insights_note: string | null
+  ads: { status: "ok" | "not_connected" | "error"; message: string | null }
+  ad_only: AdOnlyPost[]
+  fetched_at: string
+}
+
+const cache = new TtlCache<IgResponse>(10 * 60_000)
+const MEDIA_TYPES = new Set(["IMAGE", "VIDEO", "CAROUSEL_ALBUM"])
+const str = (v: unknown, max: number) => (typeof v === "string" && v ? v.slice(0, max) : null)
+
+export async function GET(req: Request) {
   try {
-    const ctx = await requireRole("owner")
+    const ctx = await requirePageAccess("/social", "owner")
+    const limit = checkRateLimit(`social-instagram:${ctx.userId}`, { limit: 30, windowMs: 60_000 })
+    if (!limit.success) return rateLimitResponse(limit)
+
+    const refresh = new URL(req.url).searchParams.get("refresh") === "1"
+    const cacheKey = ctx.accountId
+    const hit = cache.get(cacheKey, refresh ? 60_000 : undefined)
+    if (hit) return NextResponse.json(hit)
 
     const rows = await ctx.db.$queryRaw<{
       access_token: string | null
@@ -21,128 +89,102 @@ export async function GET() {
 
     const cfg = rows[0]
     if (!cfg?.access_token || !cfg.instagram_account_id || cfg.status !== "connected") {
-      return NextResponse.json({ error: "Instagram not connected" }, { status: 404 })
+      return NextResponse.json({ error: "Instagram is not connected. Connect it in Settings → Channels." }, { status: 404 })
     }
 
-    const token = openStoredSecret(cfg.access_token)
-    const igId  = cfg.instagram_account_id
-    if (!token || !/^\d{1,30}$/.test(igId)) return NextResponse.json({ error: "Run Test Connection in Settings first." }, { status: 400 })
+    let token: string | null = null
+    try { token = openStoredSecret(cfg.access_token) } catch { token = null }
+    const igId = cfg.instagram_account_id
+    if (!token || !NUMERIC.test(igId)) return NextResponse.json({ error: "Run Test connection in Settings first." }, { status: 400 })
     // Instagram Login token → graph.instagram.com; any other → graph.facebook.com.
     const host = graphHost("instagram", token)
-    const enc = encodeURIComponent(token)
 
-    // Fetch profile + first page of media in parallel
-    const [profileRes, mediaRes] = await Promise.all([
-      fetch(
-        `${host}/${igId}?fields=id,username,name,biography,followers_count,follows_count,media_count,profile_picture_url,website&access_token=${enc}`,
-        { cache: "no-store" }
-      ),
-      fetch(
-        `${host}/${igId}/media?fields=id,caption,media_type,media_url,thumbnail_url,permalink,timestamp,like_count,comments_count&limit=100&access_token=${enc}`,
-        { cache: "no-store" }
-      ),
+    const [profileRes, mediaRes, ads] = await Promise.all([
+      graphGet(`${host}/${igId}?fields=id,username,name,biography,followers_count,follows_count,media_count,profile_picture_url,website`, token),
+      graphGet(`${host}/${igId}/media?fields=id,caption,media_type,media_product_type,media_url,thumbnail_url,permalink,timestamp,like_count,comments_count&limit=100`, token, 10_000),
+      loadPostAds(ctx.accountId),
     ])
 
     if (!profileRes.ok) {
-      const err = await profileRes.json().catch(() => ({})) as { error?: { message?: string; code?: number; error_subcode?: number } }
-      console.error("[instagram insights] Meta error:", profileRes.status, err.error?.code, err.error?.message)
-      return NextResponse.json({ error: explainMetaError(err.error, profileRes.status) }, { status: 502 })
+      console.error("[social/instagram] Meta error:", profileRes.status, profileRes.code, profileRes.message)
+      return NextResponse.json({ error: explainMetaError({ code: profileRes.code ?? undefined, message: profileRes.message ?? undefined }, profileRes.status || 502) }, { status: 502 })
     }
+    const p = profileRes.data
 
-    const profile = await profileRes.json()
-
-    type RawMedia = {
-      id: string
-      caption?: string
-      media_type: string
-      media_url?: string
-      thumbnail_url?: string
-      permalink: string
-      timestamp: string
-      like_count?: number
-      comments_count?: number
-    }
-
-    type MediaPage = { data?: RawMedia[]; paging?: { next?: string } }
-
-    // Collect all pages of media (up to 5 pages = 500 posts)
-    let allMedia: RawMedia[] = []
+    // Up to 5 pages (500 posts); "next" links only to Meta's own host, token stripped.
+    const raw: Array<Record<string, unknown>> = []
     if (mediaRes.ok) {
-      let page = await mediaRes.json() as MediaPage
-      allMedia = [...(page.data ?? [])]
-      let pageCount = 0
-      while (page.paging?.next && pageCount < 4) {
-        // Only Meta's own Graph host is ever followed from a "next" link.
-        const next = safeGraphUrl(page.paging.next)
+      let page = mediaRes.data
+      raw.push(...(Array.isArray(page.data) ? (page.data as Array<Record<string, unknown>>) : []))
+      for (let i = 0; i < 4; i++) {
+        const next = nextPageUrl((page.paging as { next?: unknown } | undefined)?.next)
         if (!next) break
-        const nextRes = await fetch(next, { cache: "no-store" })
-        if (!nextRes.ok) break
-        page = await nextRes.json() as MediaPage
-        allMedia = [...allMedia, ...(page.data ?? [])]
-        pageCount++
+        const r = await graphGet(next, token, 10_000)
+        if (!r.ok) break
+        page = r.data
+        raw.push(...(Array.isArray(page.data) ? (page.data as Array<Record<string, unknown>>) : []))
       }
+    } else {
+      console.error("[social/instagram] media list refused:", mediaRes.status, mediaRes.code, mediaRes.message)
     }
 
-    // like_count and comments_count from the media listing are already accurate.
-    // We only need insights for reach, saved, and video_views.
-    // Batch at 25 to avoid rate limits while keeping response time reasonable.
-    type InsightData = { name: string; value?: number; values?: Array<{ value: number }> }
-    type InsightRes  = { data?: InsightData[]; error?: { message: string } }
+    const media: IgPost[] = raw
+      .filter((m) => typeof m.id === "string" && NUMERIC.test(m.id))
+      .map((m) => {
+        const type = typeof m.media_type === "string" && MEDIA_TYPES.has(m.media_type) ? (m.media_type as IgPost["media_type"]) : null
+        return {
+          id: m.id as string,
+          caption: str(m.caption, 2200),
+          media_type: type,
+          product_type: str(m.media_product_type, 20),
+          picture: safeImageUrl(type === "VIDEO" ? (m.thumbnail_url ?? m.media_url) : (m.media_url ?? m.thumbnail_url)),
+          permalink: safePermalink(m.permalink),
+          timestamp: str(m.timestamp, 40),
+          // Hidden like counts come without like_count: unknown, not 0.
+          likes: num(m.like_count),
+          comments: num(m.comments_count),
+          shares: null, saves: null, views: null, reach: null, total_interactions: null,
+          insights: false,
+          ad: publicAd(ads.byIgMedia.get(m.id as string)),
+        }
+      })
 
-    // Per-post insights for the newest 50 posts only: one call per post,
-    // and opening the screen must not spend hundreds of Meta calls. Older
-    // posts keep their likes / comments counts from the listing.
-    const BATCH = 25
-    const INSIGHT_POSTS = 50
-    const withInsights = []
-
-    for (let i = 0; i < Math.min(allMedia.length, INSIGHT_POSTS); i += BATCH) {
-      const batch = allMedia.slice(i, Math.min(i + BATCH, INSIGHT_POSTS))
-      const results = await Promise.all(
-        batch.map(async (item) => {
-          // Current metrics only: video_views was removed by Meta (8 Jan 2025)
-          // and one removed metric fails the whole request. `views` covers videos.
-          const metric  = "reach,saved,total_interactions,views"
-
-          let reach = 0, saved = 0, videoViews = 0, totalInteractions = 0
-
-          const res = await fetch(
-            `${host}/${encodeURIComponent(item.id)}/insights?metric=${metric}&access_token=${enc}`,
-            { cache: "no-store" }
-          ).catch(() => null)
-
-          if (res?.ok) {
-            const body = await res.json() as InsightRes
-            for (const d of body.data ?? []) {
-              const val = typeof d.value === "number" ? d.value : (d.values?.[0]?.value ?? 0)
-              if (d.name === "reach")              reach             = val
-              if (d.name === "saved")              saved             = val
-              // Meta renamed video views to "views" (Jan 2025).
-              if (d.name === "views" || d.name === "video_views") videoViews = val
-              if (d.name === "total_interactions") totalInteractions = val
-            }
-          }
-
-          return {
-            ...item,
-            like_count:         item.like_count     ?? 0,
-            comments_count:     item.comments_count ?? 0,
-            shares:             0,
-            reach,
-            saved,
-            video_views:        videoViews,
-            total_interactions: totalInteractions,
-          }
-        })
-      )
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      withInsights.push(...(results as any))
+    // Insights for the newest posts only: opening the screen must not spend
+    // hundreds of Meta calls. Older posts keep likes / comments; the rest is "—".
+    const head = media.slice(0, INSIGHT_POSTS)
+    for (let i = 0; i < head.length; i += CONCURRENCY) {
+      await Promise.all(head.slice(i, i + CONCURRENCY).map(async (post) => {
+        const ins = await igPostInsights(host, post.id, token as string)
+        Object.assign(post, { views: ins.views, reach: ins.reach, saves: ins.saves, shares: ins.shares, total_interactions: ins.total_interactions, insights: ins.available })
+      }))
     }
-    for (const item of allMedia.slice(INSIGHT_POSTS)) {
-      withInsights.push({ ...item, like_count: item.like_count ?? 0, comments_count: item.comments_count ?? 0, shares: 0, reach: 0, saved: 0, video_views: 0, total_interactions: 0 })
-    }
+    const anyInsights = head.some((m) => m.insights)
+    const insights_note = head.length > 0 && !anyInsights
+      ? "Meta did not give post insights (views, reach, saves, shares). Reconnect Instagram with the insights permission to see them."
+      : media.length > INSIGHT_POSTS ? `Views, reach, saves and shares are shown for the newest ${INSIGHT_POSTS} posts.` : null
 
-    return NextResponse.json({ profile, media: withInsights })
+    const body: IgResponse = {
+      profile: {
+        id: typeof p.id === "string" ? p.id : igId,
+        username: str(p.username, 100) ?? "",
+        name: str(p.name, 200),
+        biography: str(p.biography, 1000),
+        followers_count: num(p.followers_count),
+        follows_count: num(p.follows_count),
+        media_count: num(p.media_count),
+        profile_picture_url: safeImageUrl(p.profile_picture_url),
+        website: typeof p.website === "string" && /^https?:\/\//i.test(p.website.trim()) && safeHref(p.website.trim()) ? p.website.trim().slice(0, 300) : null,
+      },
+      media,
+      insights_note,
+      ads: { status: ads.status, message: ads.message },
+      // Not limited to this Instagram account (an agency ad account runs
+      // other brands' ads too), so ad-only Instagram posts are not listed.
+      ad_only: [],
+      fetched_at: new Date().toISOString(),
+    }
+    cache.set(cacheKey, body)
+    return NextResponse.json(body)
   } catch (err) {
     // Not signed in / not allowed → 401/403; anything else is logged, with plain words.
     return toErrorResponse(err)
