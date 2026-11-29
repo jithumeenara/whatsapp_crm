@@ -505,9 +505,10 @@ export async function POST(request: Request) {
 }
 
 /**
- * DELETE /api/whatsapp/config?id=<config_id>
+ * DELETE /api/whatsapp/config?id=<config_id>[&mode=remove]
  *
- * Removes one connected number (Finding #14 — `id` is now required when
+ * Without mode=remove: disconnects the number and keeps its row (chats,
+ * payment and number settings stay). With mode=remove: removes one connected number (Finding #14 — `id` is now required when
  * an account has more than one; omitting it falls back to "the account's
  * sole number" for backward compatibility with any caller that predates
  * multi-number support). If the removed number was the default and other
@@ -550,6 +551,23 @@ export async function DELETE(request: Request) {
 
     if (!target) {
       return NextResponse.json({ success: true }) // already gone
+    }
+
+    // Disconnect (the default): the number stops being used, but its row —
+    // and with it every chat bound to it, its payment settings and its
+    // per-number settings — stays. Reconnecting it later (Embedded Signup
+    // or the form, both upsert by phone_number_id) brings the same row
+    // back, so customers keep their threads. Removing for good needs
+    // mode=remove. (Before, every "Disconnect"/"Reconnect" deleted the row.)
+    if (searchParams.get('mode') !== 'remove') {
+      await prisma.whatsAppConfig.updateMany({
+        where: { id: target.id, account_id: accountId },
+        data: { status: 'disconnected', last_registration_error: 'Disconnected in the CRM. Connect it again to use it.' },
+      })
+      await auditConfigChange(auditCtx(request, { accountId, userId, role }), 'config.whatsapp_changed', {
+        area: 'whatsapp_number', fields: ['status'], target: { type: 'whatsapp_config', id: target.id }, meta: { disconnected: true },
+      })
+      return NextResponse.json({ success: true, disconnected: true })
     }
 
     try {

@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { motion, useReducedMotion } from 'motion/react';
 import { useAuth } from '@/hooks/use-auth';
+import { apiFetch, errorText } from '@/lib/api-fetch';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -264,6 +265,8 @@ export function WhatsAppConfig(props: {
   const [saving, setSaving] = useState(false);
   const [keysDialogOpen, setKeysDialogOpen] = useState(false);
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
+  // 'disconnect' keeps the number's row (chats, payments, settings); 'remove' deletes it.
+  const [resetKind, setResetKind] = useState<'disconnect' | 'remove'>('disconnect');
   // The API Credentials card opens on a read-only summary once a config
   // exists (mirrors Profile's Personal Information card) — this only
   // controls whether the summary shows instead; the actual form always
@@ -588,16 +591,40 @@ export function WhatsAppConfig(props: {
   }
 
   function handleReset() {
+    setResetKind('disconnect');
     setResetConfirmOpen(true);
+  }
+
+  function handleRemove() {
+    setResetKind('remove');
+    setResetConfirmOpen(true);
+  }
+
+  /** A token that expired or cannot be read: enter a new one. Nothing is deleted. */
+  function handleReconnect() {
+    setOverviewMode(false);
+    setCredentialsEditing(true);
+    setAccessToken('');
+    setTokenEdited(true);
+    setTimeout(() => document.getElementById('accessToken')?.focus(), 50);
   }
 
   async function performReset() {
     try {
       setResetting(true);
-      const res = await fetch(`/api/whatsapp/config${configId ? `?id=${configId}` : ''}`, { method: 'DELETE' });
-      const data = await res.json();
-      if (!res.ok) { toast.error(data.error || 'Failed to reset configuration'); return; }
-      toast.success('Configuration cleared. You can now re-enter your credentials.');
+      const params = new URLSearchParams();
+      if (configId ?? config?.id) params.set('id', String(configId ?? config?.id));
+      if (resetKind === 'remove') params.set('mode', 'remove');
+      const res = await apiFetch(`/api/whatsapp/config?${params}`, { method: 'DELETE' });
+      await res.json().catch(() => ({}));
+      if (resetKind === 'disconnect') {
+        toast.success('Number disconnected. Its chats and settings are kept — connect it again any time.');
+        setResetConfirmOpen(false);
+        setConnectionStatus('disconnected');
+        onChanged?.();
+        return;
+      }
+      toast.success('Number removed.');
       setConfig(null);
       setPhoneNumberId('');
       setWabaId('');
@@ -610,8 +637,9 @@ export function WhatsAppConfig(props: {
       setCredentialsEditing(false);
       setResetConfirmOpen(false);
       onChanged?.();
-    } catch {
-      toast.error('Failed to reset configuration');
+    } catch (err) {
+      console.error('[whatsapp-config] disconnect/remove failed:', err);
+      toast.error(errorText(err, resetKind === 'remove' ? 'Could not remove the number.' : 'Could not disconnect the number.'));
     } finally {
       setResetting(false);
     }
@@ -801,9 +829,10 @@ export function WhatsAppConfig(props: {
                 </Button>
                 <Button
                   type="button"
+                  variant="outline"
                   onClick={handleReset}
                   disabled={resetting}
-                  className="h-10 px-4 text-[13px] bg-emerald-600 hover:bg-emerald-700 text-white"
+                  className="h-10 px-4 text-[13px] border-slate-200 bg-white text-slate-700"
                 >
                   {resetting ? <><Loader2 className="h-4 w-4 animate-spin" />Disconnecting…</> : 'Disconnect'}
                 </Button>
@@ -1098,10 +1127,12 @@ export function WhatsAppConfig(props: {
           onOpenChange={setResetConfirmOpen}
           icon={Trash2}
           tone="danger"
-          title="Reset WhatsApp config?"
-          description="This will delete the current WhatsApp config so you can re-enter it."
-          actionLabel="Reset"
-          actionPendingLabel="Resetting…"
+          title={resetKind === 'remove' ? 'Remove this number?' : 'Disconnect this number?'}
+          description={resetKind === 'remove'
+            ? 'The number is removed from the CRM. Its chats stay but lose their number (replies would go from your default number), and its payment and team settings are deleted. To pause it instead, use Disconnect.'
+            : 'Messages stop on this number until you connect it again. Its chats, payment settings and team settings are kept.'}
+          actionLabel={resetKind === 'remove' ? 'Remove number' : 'Disconnect'}
+          actionPendingLabel={resetKind === 'remove' ? 'Removing…' : 'Disconnecting…'}
           onConfirm={performReset}
           pending={resetting}
         />
@@ -1352,12 +1383,11 @@ export function WhatsAppConfig(props: {
             <p className="text-[12px] text-amber-700 mt-0.5">{statusMessage}</p>
             <Button
               size="sm"
-              onClick={handleReset}
-              disabled={resetting}
+              onClick={handleReconnect}
               className="mt-3 h-7 text-[12px] bg-amber-500 hover:bg-amber-600 text-white"
             >
-              {resetting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RotateCcw className="h-3.5 w-3.5" />}
-              Reset Configuration
+              <RotateCcw className="h-3.5 w-3.5" />
+              Enter the token again
             </Button>
           </div>
         </div>
@@ -1373,11 +1403,10 @@ export function WhatsAppConfig(props: {
             </p>
             <Button
               size="sm"
-              onClick={handleReset}
-              disabled={resetting}
+              onClick={handleReconnect}
               className="mt-3 h-7 text-[12px] bg-amber-500 hover:bg-amber-600 text-white"
             >
-              {resetting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RotateCcw className="h-3.5 w-3.5" />}
+              <RotateCcw className="h-3.5 w-3.5" />
               Reconnect WhatsApp
             </Button>
           </div>
@@ -1464,11 +1493,11 @@ export function WhatsAppConfig(props: {
             {config && (
               <Button
                 variant="outline"
-                onClick={handleReset}
+                onClick={handleRemove}
                 disabled={resetting}
-                className="h-9 text-[12px] border-red-200 text-red-600 hover:bg-red-50 ml-auto"
+                className="h-9 text-[12px] border-red-200 text-red-700 hover:bg-red-50 ml-auto"
               >
-                {resetting ? <><Loader2 className="h-4 w-4 animate-spin" />Resetting…</> : <><RotateCcw className="h-4 w-4" />Reset</>}
+                {resetting ? <><Loader2 className="h-4 w-4 animate-spin" />Removing…</> : <><Trash2 className="h-4 w-4" />Remove number</>}
               </Button>
             )}
           </div>
@@ -1849,10 +1878,12 @@ export function WhatsAppConfig(props: {
         onOpenChange={setResetConfirmOpen}
         icon={Trash2}
         tone="danger"
-        title="Reset WhatsApp config?"
-        description="This will delete the current WhatsApp config so you can re-enter it."
-        actionLabel="Reset"
-        actionPendingLabel="Resetting…"
+          title={resetKind === 'remove' ? 'Remove this number?' : 'Disconnect this number?'}
+        description={resetKind === 'remove'
+          ? 'The number is removed from the CRM. Its chats stay but lose their number (replies would go from your default number), and its payment and team settings are deleted. To pause it instead, use Disconnect.'
+          : 'Messages stop on this number until you connect it again. Its chats, payment settings and team settings are kept.'}
+        actionLabel={resetKind === 'remove' ? 'Remove number' : 'Disconnect'}
+        actionPendingLabel={resetKind === 'remove' ? 'Removing…' : 'Disconnecting…'}
         onConfirm={performReset}
         pending={resetting}
       />
