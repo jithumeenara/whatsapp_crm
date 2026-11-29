@@ -415,7 +415,7 @@ const TOOLS: Record<string, CustomerToolImpl> = {
     declaration: {
       name: 'save_my_details',
       description:
-        'Save the name and WhatsApp number a website visitor gave you, when something they asked for needs a way to reach them. Pass exactly what they typed; the number is checked and you are told if it is not valid. Saving it does not mean the business offers any particular service.',
+        'Save the name and WhatsApp number a customer without a number on file gave you (a website visitor, or someone on Instagram or Messenger), so the team can reach them. Pass exactly what they typed; the number is checked and you are told if it is not valid. Saving it does not mean the business offers any particular service.',
       parameters: {
         type: SchemaType.OBJECT,
         properties: {

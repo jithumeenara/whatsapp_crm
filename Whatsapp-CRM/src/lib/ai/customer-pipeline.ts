@@ -25,6 +25,7 @@ import { retrievalSettingsFor } from './retrieval-settings'
 import { geminiReranker } from './rerank'
 import { buildLanguageBlock, LANGUAGE_INSTRUCTION } from './language'
 import { isAnonymousVisitor } from '@/lib/contacts/update-field'
+import { anonymousInstruction, asksForNumber, businessWhatsAppLink, isSocialChannel } from './reach-instruction'
 import { prisma } from '@/lib/db'
 
 /** A turn whose message is what was read from a customer's image. */
@@ -170,6 +171,12 @@ export async function loadPromptSources(args: {
     // at night (team-hours.ts).
     teamHoursNow(args.accountId).catch(() => null),
   ])
+  // Instagram/Messenger customer with no number: a link to continue on the
+  // business's WhatsApp (cached per account, so usually no Meta call).
+  const whatsappLink =
+    args.anonymousVisitor && isSocialChannel(args.currentChannel)
+      ? await businessWhatsAppLink(args.accountId).catch(() => null)
+      : null
 
   // ── What day it is, where the business is ──────────────────────
   //
@@ -194,7 +201,7 @@ export async function loadPromptSources(args: {
   return {
     companyBlock: formatCompanyBlock(companyProfile, 'customer') || '',
     customerContext,
-    toolInstruction: args.anonymousVisitor && toolInstruction ? `${toolInstruction}\n\n${WEBSITE_VISITOR_INSTRUCTION}` : toolInstruction,
+    toolInstruction: args.anonymousVisitor && toolInstruction ? `${toolInstruction}\n\n${anonymousInstruction(args.currentChannel, whatsappLink)}` : toolInstruction,
     nowBlock: [nowBlock, teamBlock].filter(Boolean).join('\n\n'),
     timezone,
     accuracyRules,
@@ -202,19 +209,10 @@ export async function loadPromptSources(args: {
   }
 }
 
-/**
- * For a website visitor who has not given a number yet. Registrations,
- * bookings and call-backs need somebody to reach, and until then those
- * tools are withheld (customer-tools.ts, `anonymous`) — so the assistant
- * is told how to open them rather than left to promise what it cannot do.
- */
-const WEBSITE_VISITOR_INSTRUCTION = [
-  'WEBSITE VISITOR:',
-  '- This customer is chatting from the website and has not given a phone number yet.',
-  '- Answer their questions normally. Only when they ask for something to be done for them that needs a way to reach them, ask for their name and WhatsApp number (with country code) and save them with save_my_details.',
-  '- This note does not say what the business offers. Offer and promise only what the business profile and knowledge above say it does — never a service because a tool or this note mentions it.',
-  '- Once saved, carry on with what they asked. Never ask for the number again after it is saved.',
-].join('\n')
+// A customer the team cannot reach yet (website visitor, Instagram or
+// Messenger with no number): registrations, bookings and call-backs are
+// withheld (customer-tools.ts, `anonymous`) and the assistant is told how
+// to get a number — the instructions live in reach-instruction.ts.
 
 /**
  * Builds the system prompt for one customer message.
@@ -777,8 +775,10 @@ export async function runCustomerTurn(args: {
 
   // A website visitor is anonymous until they give a number; then the
   // assistant can register and book for them, as on WhatsApp.
+  // Instagram and Messenger too: Meta gives no phone there, so a good lead
+  // could never be called (reach-instruction.ts).
   const anonymousVisitor =
-    args.currentChannel === 'website' && args.contactId ? await isAnonymousVisitor(args.contactId) : false
+    asksForNumber(args.currentChannel) && args.contactId ? await isAnonymousVisitor(args.contactId) : false
 
   const toolContext: CustomerToolContext | null = args.contactId
     ? {
