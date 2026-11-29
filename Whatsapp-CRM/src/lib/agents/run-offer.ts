@@ -23,6 +23,7 @@
  * is a good outcome and should not be counted as a timeout.
  */
 
+import { onConversationAssigned } from '@/lib/automations/assignment-trigger'
 import { prisma } from '@/lib/db'
 import { presenceOf } from './presence'
 import { isOnShift, parseWorkingHours } from './working-hours'
@@ -318,6 +319,7 @@ export async function acceptOffer(args: {
     })
     return { ok: false, error: 'Somebody else got there first.' }
   }
+  onConversationAssigned({ accountId: args.accountId, conversationId: offer.conversation_id, agentId: args.userId, previousAgentId: null })
 
   await prisma.conversationOffer.update({
     where: { id: offer.id },

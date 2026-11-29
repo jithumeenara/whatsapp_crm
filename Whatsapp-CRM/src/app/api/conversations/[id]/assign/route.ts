@@ -1,3 +1,4 @@
+import { onConversationAssigned } from '@/lib/automations/assignment-trigger'
 import { NextRequest, NextResponse } from 'next/server'
 import { requireRole, toErrorResponse } from '@/lib/auth/account'
 import { hasMinRole } from '@/lib/auth/roles'
@@ -68,6 +69,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
         before: { assigned_agent_id: conversation.assigned_agent_id },
         after: { assigned_agent_id: agentId },
       })
+      onConversationAssigned({ accountId: ctx.accountId, conversationId: id, agentId, previousAgentId: conversation.assigned_agent_id })
     }
 
     // Send push notification to newly assigned agent

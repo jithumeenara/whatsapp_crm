@@ -5,6 +5,7 @@
  * table (then nothing changes: no assignment, no persona).
  */
 
+import { onConversationAssigned } from '@/lib/automations/assignment-trigger'
 import { prisma } from '@/lib/db'
 
 export interface NumberSettings {
@@ -62,6 +63,7 @@ export async function assignByNumber(accountId: string, configId: string, conver
       where: { id: conversationId, account_id: accountId, assigned_agent_id: null },
       data: { assigned_agent_id: pick },
     })
+    if (n.count > 0) onConversationAssigned({ accountId, conversationId, agentId: pick, previousAgentId: null })
     return n.count > 0 ? pick : null
   } catch (err) {
     console.warn('[number-settings] assign skipped:', err instanceof Error ? err.message : err)

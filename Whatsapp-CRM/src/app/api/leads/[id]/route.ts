@@ -1,3 +1,4 @@
+import { onConversationAssigned } from '@/lib/automations/assignment-trigger'
 import { NextRequest, NextResponse } from 'next/server'
 import { parseScoreInput } from '@/lib/leads/score-input'
 import { onceSchemaPatch } from "@/lib/db/schema-patch"
@@ -174,6 +175,7 @@ export async function PATCH(
           })
           .then(async ({ count }) => {
             if (count === 0) return
+            onConversationAssigned({ accountId: ctx.accountId, contactId: lead.contact_id, agentId: ctx.userId, previousAgentId: null })
             const { emitToAccount } = await import('@/lib/socket')
             emitToAccount(ctx.accountId, 'conversation', {
               eventType: 'UPDATE',
@@ -628,6 +630,9 @@ export async function PATCH(
             assigned_agent_id: null,
           },
           data: { assigned_agent_id: ctx.userId },
+        })
+        .then(({ count }) => {
+          if (count > 0) onConversationAssigned({ accountId: ctx.accountId, contactId: lead.contact_id, agentId: ctx.userId, previousAgentId: null })
         })
         .catch((err) =>
           console.error(

@@ -1,3 +1,4 @@
+import { onConversationAssigned } from '@/lib/automations/assignment-trigger'
 import { NextResponse, type NextRequest } from 'next/server'
 import { prisma } from '@/lib/db'
 import { requireRole, toErrorResponse } from '@/lib/auth/account'
@@ -74,6 +75,7 @@ async function moveChats(accountId: string, contactIds: Array<{ contactId: strin
       const moved = await prisma.conversation.updateMany({ where: { id: chat.id, assigned_agent_id: chat.assigned_agent_id }, data: { assigned_agent_id: userId } })
       if (moved.count > 0) {
         await recordAssignment({ accountId, recordType: 'conversation', recordId: chat.id, previousUserId: chat.assigned_agent_id, newUserId: userId, actorUserId, source: 'bulk', reason })
+        onConversationAssigned({ accountId, conversationId: chat.id, contactId, agentId: userId, previousAgentId: chat.assigned_agent_id })
       }
     }
   }

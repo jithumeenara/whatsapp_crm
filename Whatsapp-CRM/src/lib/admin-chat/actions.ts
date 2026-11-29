@@ -18,6 +18,7 @@
  * by the model is always looked up in this account, never used as given.
  */
 
+import { onConversationAssigned } from '@/lib/automations/assignment-trigger'
 import type { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/db'
 import { findExistingContact, isUniqueViolation } from '@/lib/contacts/dedupe'
@@ -399,6 +400,7 @@ export async function executeAction(actionId: string, actorUserId: string, from:
         if (!conversation) throw new Error('The chat no longer exists.')
         const updated = await prisma.conversation.update({ where: { id: conversation.id }, data: { assigned_agent_id: String(p.agent_user_id) } })
         emitToAccount(accountId, 'conversation', { eventType: 'UPDATE', new: updated, old: {} })
+        onConversationAssigned({ accountId, conversationId: conversation.id, contactId: conversation.contact_id, agentId: String(p.agent_user_id), previousAgentId: conversation.assigned_agent_id })
         void sendPushToUser(String(p.agent_user_id), { title: 'Chat assigned to you', body: action.summary, tag: `conv-${conversation.id}`, data: { url: `/inbox?c=${conversation.id}` } }).catch(() => {})
         result = { conversation_id: conversation.id }
         break

@@ -1,3 +1,4 @@
+import { onConversationAssigned } from '@/lib/automations/assignment-trigger'
 import { prisma } from '@/lib/db'
 import { emitToAccount } from '@/lib/socket'
 
@@ -49,6 +50,7 @@ export async function claimIfUnassigned(args: {
           })
           .then(({ count: moved }) => {
             if (moved > 0) {
+              onConversationAssigned({ accountId, contactId: lead.contact_id, agentId: userId, previousAgentId: null })
               emitToAccount(accountId, 'conversation', {
                 eventType: 'UPDATE',
                 new: { contact_id: lead.contact_id, assigned_agent_id: userId },
