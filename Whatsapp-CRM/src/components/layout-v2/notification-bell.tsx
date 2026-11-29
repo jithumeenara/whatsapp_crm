@@ -9,10 +9,17 @@ import { apiFetch, errorText } from "@/lib/api-fetch"
 import { everyWhileVisible } from "@/lib/visible-interval"
 import type { Bell as BellData, BellKey } from "@/lib/notifications/bell"
 import { cn } from "@/lib/utils"
+import { makeSharedLoader } from "@/lib/notifications/bell-client"
 
 /** Once a minute is fresh enough for counts; the alerts that must ring
  *  (calls, offers, call-backs) have their own channels. */
 const POLL_MS = 60_000
+
+/** One request for every bell on screen (bell-client.ts). */
+const loadBellShared = makeSharedLoader(async () => {
+  const res = await apiFetch("/api/notifications/bell", { cache: "no-store" })
+  return (await res.json()) as BellData
+})
 
 const ICON: Record<BellKey, typeof Bell> = {
   overdue: AlarmClock,
@@ -46,11 +53,10 @@ export function NotificationBell({ className, side = "bottom", align = "end" }: 
   const pathname = usePathname()
   const loadSeq = useRef(0)
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (force = false) => {
     const seq = ++loadSeq.current
     try {
-      const res = await apiFetch("/api/notifications/bell", { cache: "no-store" })
-      const body = (await res.json()) as BellData
+      const body = await loadBellShared(force)
       if (seq !== loadSeq.current) return
       setData({ items: Array.isArray(body?.items) ? body.items : [], total: Number(body?.total) || 0 })
       setError(null)
@@ -61,15 +67,11 @@ export function NotificationBell({ className, side = "bottom", align = "end" }: 
     }
   }, [])
 
-  // First load right after mount (outside the render pass), then once a
-  // minute while the tab is visible.
-  useEffect(() => {
-    const first = window.setTimeout(() => void load(), 0)
-    const stop = everyWhileVisible(() => void load(), POLL_MS)
-    return () => { window.clearTimeout(first); stop() }
-  }, [load])
+  // Once a minute while the tab is visible. The first load is the
+  // page-change effect below, which also runs on mount.
+  useEffect(() => everyWhileVisible(() => void load(), POLL_MS), [load])
 
-  // Moving to another page refreshes the counts.
+  // Moving to another page refreshes the counts (and loads on mount).
   useEffect(() => {
     const t = window.setTimeout(() => void load(), 0)
     return () => window.clearTimeout(t)
@@ -77,7 +79,7 @@ export function NotificationBell({ className, side = "bottom", align = "end" }: 
 
   const onOpenChange = (next: boolean) => {
     setOpen(next)
-    if (next) void load() // opening the bell shows fresh numbers
+    if (next) void load(true) // opening the bell shows fresh numbers
   }
 
   const total = data?.total ?? 0
