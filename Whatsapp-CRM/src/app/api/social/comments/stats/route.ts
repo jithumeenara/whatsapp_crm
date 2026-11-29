@@ -29,7 +29,8 @@ export async function GET() {
       WHERE account_id = ${ctx.accountId}::uuid AND commented_at >= ${since}
       GROUP BY 1 ORDER BY 1`.catch(() => [])
 
-    let rich: { median_first_min: number | null; questions: number; hidden_rules: number; hidden_team: number; negative: number } | null = null
+    let rich: { median_first_min: number | null; questions: number; hidden_rules: number; hidden_team: number; negative: number
+      median_first_min_prev: number | null; answered_last_hour: number; positive_pct: number | null; positive_pct_prev: number | null } | null = null
     try {
       const r = await prisma.$queryRaw<Array<{ median_first_min: number | null; questions: number; hidden_total: number; negative: number }>>`
         SELECT
@@ -42,6 +43,19 @@ export async function GET() {
       const byRules = await prisma.$queryRaw<Array<{ n: number }>>`
         SELECT count(DISTINCT comment_id)::int AS n FROM comment_rule_runs
         WHERE account_id = ${ctx.accountId}::uuid AND action = 'hide' AND observed = false AND undone_at IS NULL AND created_at >= ${since}`
+      const prevSince = new Date(since.getTime() - 7 * 24 * 3600_000)
+      const extra = await prisma.$queryRaw<Array<{ median_prev: number | null; answered_hour: number; read_now: number; pos_now: number; read_prev: number; pos_prev: number }>>`
+        SELECT
+          percentile_cont(0.5) WITHIN GROUP (ORDER BY EXTRACT(EPOCH FROM (first_response_at - commented_at)) / 60)
+            FILTER (WHERE first_response_at IS NOT NULL AND commented_at >= ${prevSince} AND commented_at < ${since})::float AS median_prev,
+          count(*) FILTER (WHERE first_response_at > now() - interval '1 hour')::int AS answered_hour,
+          count(*) FILTER (WHERE sentiment IS NOT NULL AND commented_at >= ${since})::int AS read_now,
+          count(*) FILTER (WHERE sentiment = 'positive' AND commented_at >= ${since})::int AS pos_now,
+          count(*) FILTER (WHERE sentiment IS NOT NULL AND commented_at >= ${prevSince} AND commented_at < ${since})::int AS read_prev,
+          count(*) FILTER (WHERE sentiment = 'positive' AND commented_at >= ${prevSince} AND commented_at < ${since})::int AS pos_prev
+        FROM social_comments WHERE account_id = ${ctx.accountId}::uuid`
+      const e = extra[0]
+      const pct = (a: number, b: number) => (b >= 5 ? Math.round((a / b) * 100) : null)
       const total = r[0]?.hidden_total ?? 0
       const rules = Math.min(total, byRules[0]?.n ?? 0)
       rich = {
@@ -50,6 +64,10 @@ export async function GET() {
         hidden_rules: rules,
         hidden_team: total - rules,
         negative: r[0]?.negative ?? 0,
+        median_first_min_prev: e?.median_prev == null ? null : Math.round(Number(e.median_prev)),
+        answered_last_hour: e?.answered_hour ?? 0,
+        positive_pct: e ? pct(e.pos_now, e.read_now) : null,
+        positive_pct_prev: e ? pct(e.pos_prev, e.read_prev) : null,
       }
     } catch {
       rich = null // migration 184 not run yet
@@ -64,7 +82,7 @@ export async function GET() {
     return NextResponse.json({
       awaiting: basic[0]?.awaiting ?? 0,
       oldest_waiting_at: basic[0]?.oldest ?? null,
-      ...(rich ?? { median_first_min: null, questions: null, hidden_rules: null, hidden_team: null, negative: null }),
+      ...(rich ?? { median_first_min: null, questions: null, hidden_rules: null, hidden_team: null, negative: null, median_first_min_prev: null, answered_last_hour: null, positive_pct: null, positive_pct_prev: null }),
       daily: days,
     })
   } catch (err) {

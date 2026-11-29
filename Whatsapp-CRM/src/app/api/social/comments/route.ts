@@ -2,8 +2,13 @@ import { NextResponse } from 'next/server'
 import { Prisma } from '@prisma/client'
 import { requirePageAccess, toErrorResponse } from '@/lib/auth/account'
 import { prisma } from '@/lib/db'
-import { ensureSocialCommentsTable, privateReplyOpen, safeImageUrl, safePermalink } from '@/lib/meta/social-comments'
+import { channelAuth, ensureSocialCommentsTable, fillPostDetails, privateReplyOpen, safeImageUrl, safePermalink } from '@/lib/meta/social-comments'
 import { CLAIM_TTL_MS } from '@/lib/meta/comment-triage'
+
+// Posts whose picture was asked for lately (per process): never more than
+// once per 30 minutes per post, whatever the screen's refresh rate.
+const backfillTried = new Map<string, number>()
+const BACKFILL_GAP_MS = 30 * 60_000
 
 /**
  * GET /api/social/comments — the Comments screen's list for the caller's
@@ -100,19 +105,51 @@ export async function GET(req: Request) {
         count(*) FILTER (WHERE c.status = 'open' AND c.is_hidden = false)::int AS open,
         count(*) FILTER (WHERE c.status = 'done' AND c.is_hidden = false)::int AS done,
         count(*) FILTER (WHERE c.is_hidden = true)::int AS hidden,
-        count(*)::int AS all,
-        count(*) FILTER (WHERE c.channel = 'instagram' AND c.status = 'open' AND c.is_hidden = false)::int AS instagram,
-        count(*) FILTER (WHERE c.channel = 'facebook' AND c.status = 'open' AND c.is_hidden = false)::int AS facebook
+        count(*)::int AS all
       FROM social_comments c
       WHERE c.account_id = ${ctx.accountId}::uuid AND c.deleted_at IS NULL
         AND (${like}::text IS NULL OR c.text ILIKE ${like} OR c.from_name ILIKE ${like} OR c.post_caption ILIKE ${like})`.catch(() => [])
+    // Channel chips count the chosen tab (they used to count only "To answer").
+    const channelRows = await prisma.$queryRaw<Array<{ instagram: number; facebook: number }>>`
+      SELECT count(*) FILTER (WHERE c.channel = 'instagram')::int AS instagram,
+             count(*) FILTER (WHERE c.channel = 'facebook')::int AS facebook
+      FROM social_comments c
+      WHERE c.account_id = ${ctx.accountId}::uuid AND c.deleted_at IS NULL AND ${statusSql}
+        AND (${like}::text IS NULL OR c.text ILIKE ${like} OR c.from_name ILIKE ${like} OR c.post_caption ILIKE ${like})`.catch(() => [])
+
+    // Posts on this page with no picture yet (comments from before migration
+    // 184, or a fetch that failed): fill a few in the background so the
+    // next load shows their thumbnails. At most 8 posts per load.
+    if (rich) {
+      const missing = new Map<string, 'instagram' | 'facebook'>()
+      const nowMs = Date.now()
+      for (const [k, at] of backfillTried) if (nowMs - at > BACKFILL_GAP_MS) backfillTried.delete(k)
+      for (const r of rows) {
+        // A mention is someone else's post: our token cannot read it.
+        if (!r.post_id || r.post_media_url || r.kind === 'mention' || missing.size >= 8) continue
+        const k = `${ctx.accountId}:${r.channel}:${r.post_id}`
+        if (backfillTried.has(k)) continue
+        backfillTried.set(k, nowMs)
+        missing.set(r.post_id, r.channel)
+      }
+      if (missing.size > 0) {
+        void (async () => {
+          const auths = new Map<string, string | null>()
+          for (const [postId, ch] of missing) {
+            if (!auths.has(ch)) auths.set(ch, (await channelAuth(ctx.accountId, ch).catch(() => null))?.token ?? null)
+            const token = auths.get(ch)
+            if (token) await fillPostDetails(ctx.accountId, ch, postId, token).catch(() => {})
+          }
+        })()
+      }
+    }
 
     const now = new Date()
     const liveLock = new Date(now.getTime() - CLAIM_TTL_MS)
     const page = rows.slice(0, PAGE)
     return NextResponse.json({
       rich,
-      counts: countRows[0] ?? null,
+      counts: countRows[0] ? { ...countRows[0], instagram: channelRows[0]?.instagram ?? 0, facebook: channelRows[0]?.facebook ?? 0 } : null,
       comments: page.map((r) => ({
         id: r.id,
         channel: r.channel,

@@ -210,12 +210,19 @@ export async function fillPostDetails(accountId: string, channel: SocialChannel,
   const basic = channel === 'instagram' ? 'caption,permalink' : 'message,permalink_url'
   const get = async (fields: string) => {
     const res = await fetch(`${graphHost(channel, token)}/${postId}?fields=${encodeURIComponent(fields)}`, {
-      cache: 'no-store', headers: { Authorization: `Bearer ${token}` },
+      cache: 'no-store', headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(7000),
     }).catch(() => null)
     return res?.ok ? ((await res.json().catch(() => null)) as Record<string, unknown> | null) : null
   }
   const data = (await get(rich)) ?? (await get(basic))
-  if (!data) return
+  if (!data) {
+    // Refused (deleted post, someone else's post, missing permission): note
+    // the try, so it is not asked again until the next refresh window.
+    await prisma.$executeRaw`
+      UPDATE social_comments SET post_fetched_at = now()
+      WHERE account_id = ${accountId}::uuid AND channel = ${channel} AND post_id = ${postId}`.catch(() => 0)
+    return
+  }
   const caption = clip(data.caption ?? data.message, 300)
   const link = safePermalink(data.permalink ?? data.permalink_url)
   await prisma.$executeRaw`
