@@ -26,6 +26,8 @@ import { sendStaffAlert } from '@/lib/whatsapp/staff-alert'
 import { sendEmail } from '@/lib/messaging/channels/email'
 import { ALERTABLE_SOURCES, isRecordSource, sourceLabel, type RecordSource } from './sources'
 import { parseAlertConfig, wantsSource, matchesCondition, summarizeRecord } from './record-alert'
+import { buildRecordAlertEmail } from './record-alert-email'
+import { businessTimezone, humanDate } from '@/lib/ai/human-date'
 
 export interface CreatedRecord {
   id: string
@@ -155,6 +157,31 @@ export function afterRecordCreated(record: CreatedRecord, opts: AfterCreateOptio
   })()
 }
 
+/** The business as staff know it: Settings → Company display name, then
+ *  its legal name, then the account name. Never stops the alert. */
+async function alertBusinessName(accountId: string): Promise<string | null> {
+  try {
+    const [profile, account] = await Promise.all([
+      prisma.companyProfile.findFirst({
+        where: { account_id: accountId },
+        select: { display_name: true, legal_name: true },
+      }),
+      prisma.account.findUnique({ where: { id: accountId }, select: { name: true } }),
+    ])
+    return profile?.display_name?.trim() || profile?.legal_name?.trim() || account?.name?.trim() || null
+  } catch {
+    return null
+  }
+}
+
+/** "29 November 2026, 3:05 pm (Asia/Kolkata)" — in the business's zone,
+ *  never the server's clock. */
+function arrivalText(at: Date, timeZone: string): string {
+  const date = humanDate(at, timeZone) ?? ''
+  const time = at.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', hour12: true, timeZone })
+  return `${date}, ${time} (${timeZone})`
+}
+
 async function sendRecordAlert({
   table,
   record,
@@ -225,25 +252,36 @@ async function sendRecordAlert({
   }
 
   if (config.emails.length > 0) {
-    const text = [
-      `A new record was added to "${table.name}".`,
-      '',
-      ...detail,
-      '',
-      `Came in via: ${via}`,
-      ...(who ? [`Customer: ${who}`] : []),
-      '',
-      'Open the Data Store to see the full record. Sensitive fields are masked in this email.',
-    ].join('\n')
-    await sendEmail({
-      accountId: record.account_id,
-      to: config.emails,
-      subject: `New record: ${table.name}`.replace(/[\r\n]+/g, ' ').slice(0, 150),
-      text,
-      kind: 'new',
-    }).catch((err) => {
+    try {
+      const [businessName, timeZone] = await Promise.all([
+        alertBusinessName(record.account_id),
+        businessTimezone(record.account_id),
+      ])
+      const base = (process.env.NEXT_PUBLIC_APP_URL || process.env.NEXTAUTH_URL || '').replace(/\/+$/, '')
+      const tableUrl = base ? `${base}/data/${encodeURIComponent(table.id)}` : null
+      const email = buildRecordAlertEmail({
+        businessName,
+        tableName: table.name,
+        fields: table.fields,
+        data,
+        sourceLabel: via,
+        arrivedAt: arrivalText(record.created_at, timeZone),
+        contact: contact ? { name: contact.name, phone: contact.phone } : null,
+        note,
+        recordUrl: tableUrl ? `${tableUrl}?r=${encodeURIComponent(record.id)}` : null,
+        tableUrl,
+      })
+      await sendEmail({
+        accountId: record.account_id,
+        to: config.emails,
+        subject: email.subject,
+        text: email.text,
+        html: email.html,
+        kind: 'new',
+      })
+    } catch (err) {
       console.error('[record-alert] email failed:', err instanceof Error ? err.message : err)
-    })
+    }
   }
 
   if (config.whatsapp_numbers.length > 0) {
