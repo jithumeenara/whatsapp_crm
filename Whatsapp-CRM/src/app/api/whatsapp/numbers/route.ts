@@ -27,12 +27,14 @@ export async function GET(request: Request) {
       const rows = await prisma.whatsAppConfig.findMany({
         where: { account_id: member.accountId },
         select: { id: true, label: true, phone_number_id: true, is_default: true },
-        orderBy: [{ is_default: 'desc' }, { created_at: 'asc' }],
+        // Numbered by when they were connected, so changing the default
+        // never renames them; the default is listed first.
+        orderBy: [{ created_at: 'asc' }],
         take: 50,
       })
-      return NextResponse.json({
-        numbers: rows.map((r, i) => ({ id: r.id, name: r.label || `Number ${i + 1}`, is_default: r.is_default })),
-      })
+      const named = rows.map((r, i) => ({ id: r.id, name: r.label || `Number ${i + 1}`, is_default: r.is_default }))
+      named.sort((a, b) => Number(b.is_default) - Number(a.is_default))
+      return NextResponse.json({ numbers: named })
     }
     const ctx = await requireRole('owner')
     const fresh = new URL(request.url).searchParams.get('fresh') === '1'

@@ -162,7 +162,7 @@ async function buildConfigSummary(config: ConfigRow, accountId: string) {
  * healthy — the Settings UI still has an at-a-glance "is WhatsApp
  * working" signal even with several numbers, some possibly degraded.
  */
-export async function GET() {
+export async function GET(request?: Request) {
   try {
     const session = await auth()
     if (!session?.user?.id) {
@@ -178,10 +178,14 @@ export async function GET() {
       )
     }
 
+    // ?id=<config_id>: only that number (still this account's) is checked
+    // with Meta — one number's panel no longer verifies every number.
+    const onlyId = request ? new URL(request.url).searchParams.get('id') : null
+    const onlyOne = onlyId && /^[0-9a-f-]{36}$/i.test(onlyId) ? onlyId : null
     let configs: ConfigRow[]
     try {
       configs = await prisma.whatsAppConfig.findMany({
-        where: { account_id: accountId },
+        where: { account_id: accountId, ...(onlyOne ? { id: onlyOne } : {}) },
         select: CONFIG_SELECT,
         orderBy: [{ is_default: 'desc' }, { created_at: 'asc' }],
       })

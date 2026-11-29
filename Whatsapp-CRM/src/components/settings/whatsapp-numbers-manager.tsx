@@ -172,6 +172,11 @@ export function WhatsAppNumbersManager(props: { defaultConnectMethod?: 'quick' |
 
   return (
     <div className="space-y-4">
+      {loadError && numbers.length === 0 && (
+        <p className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-[12.5px] text-rose-700" role="alert">
+          Could not load your WhatsApp numbers. <button type="button" className="font-semibold underline" onClick={() => void load(true)}>Try again</button>
+        </p>
+      )}
       {numbers.length > 0 && (
         <section aria-labelledby="wa-numbers-title" className="rounded-2xl border border-slate-200 bg-white shadow-sm">
           <header className="flex flex-wrap items-center gap-2 border-b border-slate-100 px-4 py-3 sm:px-5">
@@ -284,7 +289,7 @@ export function WhatsAppNumbersManager(props: { defaultConnectMethod?: 'quick' |
                     <Button size="sm" variant="ghost" onClick={() => setSettingsFor({ id: n.id, title })}>
                       <Users className="h-3.5 w-3.5" aria-hidden="true" />Team &amp; AI
                     </Button>
-                    {!n.is_default && (
+                    {!n.is_default && !disconnected && (
                       <Button size="sm" variant="ghost" onClick={() => void setDefault(n.id)} disabled={busy === n.id}>
                         {busy === n.id ? 'Saving…' : 'Make default'}
                       </Button>
@@ -296,15 +301,23 @@ export function WhatsAppNumbersManager(props: { defaultConnectMethod?: 'quick' |
 
             <li className={cn('flex min-w-0 flex-col gap-2 rounded-xl border border-dashed p-3.5', selectedId === null ? 'border-indigo-500 bg-indigo-50/40' : 'border-slate-300')}>
               <p className="flex items-center gap-1.5 text-[13.5px] font-semibold text-slate-800"><Plus className="h-4 w-4" aria-hidden="true" />Add number</p>
-              <Button size="sm" variant="outline" className="justify-start" onClick={() => setSelectedId(null)}>
-                <Cloud className="h-3.5 w-3.5" aria-hidden="true" />A new number (Cloud API)
-              </Button>
+              <EmbeddedSignupButton mode="cloud" label="A new number (Connect with Facebook)" onConnected={() => void load(true)}
+                className="h-8 justify-start rounded-lg bg-[#1877F2] px-3 text-[12.5px] font-semibold text-white hover:bg-[#166FE0]" />
               <EmbeddedSignupButton mode="business_app" label="My WhatsApp Business app number" onConnected={() => void load(true)}
                 className="h-8 justify-start rounded-lg border border-emerald-200 bg-emerald-50 px-3 text-[12.5px] font-semibold text-emerald-800 hover:bg-emerald-100" />
-              <p className="text-[11px] leading-relaxed text-slate-500">
-                Keep using WhatsApp Business on the phone; chats show here too. Needs app 2.24.17+. WhatsApp Web logs out once (link it again);
-                broadcast lists become read-only; disappearing and view-once messages turn off. Past 6 months of chats are imported once.
-              </p>
+              <button type="button" onClick={() => setSelectedId(null)} className="self-start text-[11.5px] font-medium text-slate-600 underline underline-offset-2 hover:text-slate-900">
+                Or enter the number&apos;s IDs and token by hand
+              </button>
+              <details className="text-[11.5px] text-slate-500">
+                <summary className="cursor-pointer font-medium text-slate-600">About the Business app option</summary>
+                <ul className="mt-1 list-disc space-y-0.5 pl-4 leading-relaxed">
+                  <li>Keep using WhatsApp Business on the phone — chats show here too.</li>
+                  <li>Needs the app version 2.24.17 or newer.</li>
+                  <li>WhatsApp Web logs out once; link it again after.</li>
+                  <li>Broadcast lists become read-only; disappearing and view-once messages turn off.</li>
+                  <li>The last 6 months of chats are imported once.</li>
+                </ul>
+              </details>
             </li>
           </ul>
         </section>
@@ -316,7 +329,7 @@ export function WhatsAppNumbersManager(props: { defaultConnectMethod?: 'quick' |
         key={selectedId ?? 'new'}
         defaultConnectMethod={props.defaultConnectMethod}
         configId={selectedId === undefined ? undefined : selectedId}
-        onChanged={() => void load()}
+        onChanged={(savedId) => { if (savedId) setSelectedId(savedId); void load(); }}
       />
     </div>
   );

@@ -8,7 +8,7 @@ import {
   Hash, Building2, Lock, Shield, CheckCheck, ChevronDown, ChevronUp,
   Wifi, WifiOff, RefreshCw, ArrowLeft, Phone, CalendarClock, UserRound,
   Settings2, CircleHelp, Gauge, MousePointerClick, Send, BookOpen, Pencil,
-  ArrowRight, Play, ListChecks, Check, Trash2,
+  ArrowRight, Play, ListChecks, Check, Trash2, Smartphone,
 } from 'lucide-react';
 import { motion, useReducedMotion } from 'motion/react';
 import { useAuth } from '@/hooks/use-auth';
@@ -250,7 +250,8 @@ export function WhatsAppConfig(props: {
   configId?: string | null
   /** Fired after a save/delete that changes the account's number list,
    *  so a wrapping number-switcher can refresh its own list. */
-  onChanged?: () => void
+  /** After a save or a change; a new number's id when one was just added. */
+  onChanged?: (savedId?: string) => void
 }) {
   // Distinguish "prop not given at all" (undefined — standalone/legacy
   // usage, fall back to the account's default number) from "explicitly
@@ -369,7 +370,8 @@ export function WhatsAppConfig(props: {
   const fetchConfig = useCallback(async (_acctId: string) => {
     setLoading(true);
     try {
-      const res = await fetch('/api/whatsapp/config', { method: 'GET' });
+      // This number only when we know which (one Meta check, not one per number).
+      const res = await fetch(`/api/whatsapp/config${configId ? `?id=${encodeURIComponent(configId)}` : ''}`, { method: 'GET' });
       const listPayload = await res.json();
       // GET now returns every connected number (Finding #14) — pick the
       // one this instance manages: an explicit configId, else the
@@ -444,7 +446,7 @@ export function WhatsAppConfig(props: {
     let cancelled = false;
     (async () => {
       try {
-        const res = await fetch('/api/whatsapp/profile');
+        const res = await fetch(`/api/whatsapp/profile${config?.id ? `?whatsapp_config_id=${encodeURIComponent(config.id)}` : ''}`);
         if (!res.ok) return;
         const json = await res.json();
         if (!cancelled && json.profile) {
@@ -456,7 +458,7 @@ export function WhatsAppConfig(props: {
       }
     })();
     return () => { cancelled = true; };
-  }, [connectionStatus]);
+  }, [connectionStatus, config?.id]);
 
   // Ask Meta where this number's customer messages go as soon as the
   // connected view opens — "connected" alone never proved they arrive
@@ -525,8 +527,11 @@ export function WhatsAppConfig(props: {
         );
         setPin('');
       }
-      await fetchConfig('');
       setCredentialsEditing(false);
+      // A number just added: hand its id up so it becomes the selected one
+      // (this instance was the blank "add" form and would show nothing).
+      if (!configId && typeof data.id === 'string') { onChanged?.(data.id); return; }
+      await fetchConfig('');
       onChanged?.();
     } catch (err) {
       console.error('Save error:', err);
@@ -539,10 +544,13 @@ export function WhatsAppConfig(props: {
   async function handleTestConnection() {
     try {
       setTesting(true);
-      const res = await fetch('/api/whatsapp/config', { method: 'GET' });
+      const checkId = configId ?? config?.id
+      const res = await fetch(`/api/whatsapp/config${checkId ? `?id=${encodeURIComponent(checkId)}` : ''}`, { method: 'GET' });
+      if (!res.ok) { toast.error('Could not check the connection right now. Try again.'); return; }
       const listPayload = await res.json();
-      const entries: Array<{ id: string; connected: boolean; phone_info?: PhoneInfo; message?: string; needs_reset?: boolean; reason?: string }> = listPayload.configs ?? [];
-      const entry = configId ? entries.find((e) => e.id === configId) : entries[0];
+      const entries: Array<{ id: string; connected: boolean; phone_info?: PhoneInfo; message?: string; needs_reset?: boolean; reason?: string; config?: { is_default?: boolean } }> = listPayload.configs ?? [];
+      const thisId = configId ?? config?.id;
+      const entry = thisId ? entries.find((e) => e.id === thisId) : (entries.find((e) => e.config?.is_default) ?? entries[0]);
       const payload = entry ?? { connected: false as const, message: listPayload.message, needs_reset: undefined, reason: undefined, phone_info: undefined };
       if (payload.connected) {
         setConnectionStatus('connected');
@@ -555,8 +563,8 @@ export function WhatsAppConfig(props: {
         setStatusMessage(payload.message || '');
         toast.error(payload.message || 'API connection failed');
       }
-    } catch {
-      setConnectionStatus('disconnected');
+    } catch (err) {
+      console.error('[whatsapp-config] connection test failed:', err);
       toast.error('Connection test failed. Check network and try again.');
     } finally {
       setTesting(false);
@@ -569,7 +577,14 @@ export function WhatsAppConfig(props: {
     setProbeFailed(false);
     setShowProbeDetail(true);
     try {
-      const res = await fetch(`/api/whatsapp/config/verify-registration${configId ? `?whatsapp_config_id=${configId}` : ''}`, { method: 'GET' });
+      const thisId = configId ?? config?.id;
+      const res = await fetch(`/api/whatsapp/config/verify-registration${thisId ? `?whatsapp_config_id=${encodeURIComponent(thisId)}` : ''}`, { method: 'GET' });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({})) as { error?: string };
+        setProbeFailed(true);
+        toast.error(body.error || 'Could not run the check right now. Try again.');
+        return;
+      }
       const data = (await res.json()) as RegistrationProbe;
       setRegistrationProbe(data);
       const status = data.delivery?.status;
@@ -666,7 +681,7 @@ export function WhatsAppConfig(props: {
       const res = await fetch('/api/whatsapp/test-message', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ phone: testPhone.trim() }),
+        body: JSON.stringify({ phone: testPhone.trim(), ...(config?.id ? { whatsapp_config_id: config.id } : {}) }),
       });
       const data = await res.json();
       if (!res.ok) { toast.error(data.error || 'Failed to send test message'); }
@@ -808,7 +823,9 @@ export function WhatsAppConfig(props: {
                   Connected
                 </span>
                 <span className="inline-flex items-center gap-1.5 rounded-full bg-white/80 px-3 py-1 text-[11px] font-semibold text-slate-500 ring-1 ring-slate-200">
-                  {config?.connect_method === 'quick'
+                  {config?.connect_method === 'coexistence'
+                    ? <><Smartphone className="h-3 w-3" />WhatsApp Business app + CRM</>
+                    : config?.connect_method === 'quick'
                     ? <><MousePointerClick className="h-3 w-3" />via Quick Connect</>
                     : <><Settings2 className="h-3 w-3" />via Manual Setup</>}
                 </span>

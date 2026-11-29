@@ -9,7 +9,8 @@
 
 import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
-import { Loader2, X } from 'lucide-react';
+import { Loader2 } from 'lucide-react';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { apiFetch, errorText } from '@/lib/api-fetch';
 
@@ -40,12 +41,6 @@ export function WhatsAppNumberSettingsDialog({ id, title, onClose }: { id: strin
     return () => { cancelled = true; };
   }, [id]);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
-
   async function save() {
     if (!settings || saving) return;
     setSaving(true);
@@ -68,12 +63,12 @@ export function WhatsAppNumberSettingsDialog({ id, title, onClose }: { id: strin
   const toggle = (uid: string) => setSettings((s) => s && ({ ...s, team_user_ids: s.team_user_ids.includes(uid) ? s.team_user_ids.filter((x) => x !== uid) : [...s.team_user_ids, uid] }));
 
   return (
-    <div role="dialog" aria-modal="true" aria-labelledby="wns-title" className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4" onClick={onClose}>
-      <div className="flex max-h-[90dvh] w-full max-w-lg flex-col rounded-2xl bg-white shadow-xl" onClick={(e) => e.stopPropagation()}>
-        <div className="flex items-center gap-2 border-b border-slate-100 px-5 py-4">
-          <h2 id="wns-title" className="min-w-0 flex-1 truncate text-[15px] font-semibold text-slate-900">{title}: team &amp; assistant</h2>
-          <Button variant="ghost" size="icon-sm" onClick={onClose} aria-label="Close"><X className="h-4 w-4" aria-hidden="true" /></Button>
-        </div>
+    <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
+      <DialogContent className="flex max-h-[90dvh] w-full max-w-lg flex-col gap-0 p-0">
+        <DialogHeader className="border-b border-slate-100 px-5 py-4">
+          <DialogTitle className="truncate pr-8 text-[15px] font-semibold text-slate-900">{title}: team &amp; assistant</DialogTitle>
+          <DialogDescription className="text-[12px] text-slate-500">Who new chats on this number go to, and how the assistant speaks on it.</DialogDescription>
+        </DialogHeader>
         <div className="scroll-styled min-h-0 flex-1 space-y-5 overflow-y-auto px-5 py-4">
           {failed ? (
             <p className="text-[13px] text-rose-700" role="alert">Could not load this number&apos;s settings. Close and try again.</p>
@@ -118,13 +113,13 @@ export function WhatsAppNumberSettingsDialog({ id, title, onClose }: { id: strin
             </>
           )}
         </div>
-        <div className="flex justify-end gap-2 border-t border-slate-100 px-5 py-3">
+        <DialogFooter className="border-t border-slate-100 px-5 py-3">
           <Button variant="outline" onClick={onClose}>Cancel</Button>
           <Button onClick={() => void save()} disabled={!settings || saving || (settings.assign_mode === 'round_robin' && settings.team_user_ids.length === 0)}>
             {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}Save
           </Button>
-        </div>
-      </div>
-    </div>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }
