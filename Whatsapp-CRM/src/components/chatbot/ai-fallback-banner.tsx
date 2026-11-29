@@ -255,7 +255,7 @@ export function AiFallbackBanner() {
                     disabled={savingChannel}
                     onCheckedChange={(v) => void toggleChannel(c.id, v)}
                   />
-                  <span>{c.label}</span>
+                  <span aria-hidden="true">{c.label}</span>
                 </label>
               ))}
               {savingChannel && <Loader2 className="h-3.5 w-3.5 animate-spin text-slate-400" aria-hidden="true" />}

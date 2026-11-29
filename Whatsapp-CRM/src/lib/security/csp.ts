@@ -87,7 +87,9 @@ export function strictCsp(nonce: string, reportUri = '/api/csp-report'): string 
     "img-src 'self' data: blob: https:",
     "font-src 'self' data:",
     "media-src 'self' blob:",
-    "connect-src 'self' https://*.supabase.co wss://*.supabase.co https://*.razorpay.com https://*.facebook.com https://*.googleapis.com",
+    // connect.facebook.net: Meta's SDK (Embedded Signup) fetches its app
+    // config from the host it is loaded from; *.facebook.com does not cover it.
+    "connect-src 'self' https://*.supabase.co wss://*.supabase.co https://*.razorpay.com https://*.facebook.com https://connect.facebook.net https://*.googleapis.com",
     "frame-src 'self' https://*.razorpay.com https://*.facebook.com https://docs.google.com https://drive.google.com https://accounts.google.com https://content.googleapis.com",
     "frame-ancestors 'none'",
     "base-uri 'self'",
