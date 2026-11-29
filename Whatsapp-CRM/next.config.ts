@@ -107,7 +107,7 @@ const SECURITY_HEADERS = [
       // 'self' covers a same-origin WebSocket — CSP3 matches ws/wss
       // against an http/https origin of the same host and port, and
       // Chromium implements it — so no extra entry is needed here.
-      "connect-src 'self' https://*.supabase.co wss://*.supabase.co https://*.razorpay.com https://*.facebook.com https://*.googleapis.com",
+      "connect-src 'self' https://*.supabase.co wss://*.supabase.co https://*.razorpay.com https://*.facebook.com https://connect.facebook.net https://*.googleapis.com",
       // Razorpay checkout modal renders as an iframe — wildcard covers all subdomains.
       // *.facebook.com: the Embedded Signup JS SDK opens its own login
       // dialog and a hidden cross-domain-communication iframe from here.
