@@ -9,7 +9,7 @@ import { EmptyState } from "@/components/ui/empty-state"
 import {
   Heart, MessageCircle, Bookmark, Eye, Send, Users, Play, Megaphone,
   X, ExternalLink, RefreshCw, Grid3X3, Film, Image as ImageLucide,
-  Layers, LayoutGrid,
+  Layers, LayoutGrid, Repeat2,
 } from "lucide-react"
 import {
   AdBadge, AdDetail, AdOnlyList, AdStrip, count, MetricCell, SocialNotes, total,
@@ -37,7 +37,11 @@ interface IgMedia {
   permalink: string | null
   timestamp: string | null
   likes: number | null
+  /** Of likes/comments, how many came from the boosted copy (null when included by Meta or not boosted). */
+  likes_from_ad?: number | null
   comments: number | null
+  comments_from_ad?: number | null
+  reposts?: number | null
   shares: number | null
   saves: number | null
   views: number | null
@@ -321,9 +325,13 @@ function PostDetailPanel({ item, onClose }: { item: IgMedia; onClose: () => void
     return () => window.removeEventListener("keydown", onKey)
   }, [onClose])
 
+  // "incl. 15 from ad": Meta's plain counts leave out the boosted copy;
+  // the total (as Instagram shows it) is organic + ad.
+  const fromAd = (n: number | null | undefined) => (typeof n === "number" && n > 0 ? `Incl. ${n.toLocaleString()} from ad` : null)
   const metrics = [
-    { label: "Likes",              value: item.likes,              icon: Heart },
-    { label: "Comments",           value: item.comments,           icon: MessageCircle },
+    { label: "Likes",              value: item.likes,              icon: Heart, note: fromAd(item.likes_from_ad) },
+    { label: "Comments",           value: item.comments,           icon: MessageCircle, note: fromAd(item.comments_from_ad) },
+    { label: "Reposts",            value: item.reposts ?? null,    icon: Repeat2 },
     { label: "Shares",             value: item.shares,             icon: Send },
     { label: "Saves",              value: item.saves,              icon: Bookmark },
     { label: "Views",              value: item.views,              icon: Play },
@@ -381,15 +389,19 @@ function PostDetailPanel({ item, onClose }: { item: IgMedia; onClose: () => void
           <div className="px-5 py-4 border-b border-slate-100">
             <p className="text-[12px] font-semibold text-slate-600 mb-2">Numbers from Meta</p>
             <div className="grid grid-cols-2 gap-2">
-              {metrics.map(({ label, value, icon: Icon }) => (
-                <div key={label} className="flex items-center gap-2.5 rounded-lg bg-slate-50 px-3 py-2 min-w-0">
-                  <Icon className="h-4 w-4 text-slate-400 shrink-0" aria-hidden="true" />
-                  <div className="min-w-0">
-                    <p className={`text-[15px] font-bold leading-none tabular-nums ${typeof value === "number" ? "text-slate-900" : "text-slate-400"}`}>{count(value)}</p>
-                    <p className="text-[11px] text-slate-500 mt-0.5">{label}</p>
+              {metrics.map(({ label, value, icon: Icon, ...rest }) => {
+                const note = "note" in rest ? rest.note : null
+                return (
+                  <div key={label} className="flex items-center gap-2.5 rounded-lg bg-slate-50 px-3 py-2 min-w-0">
+                    <Icon className="h-4 w-4 text-slate-400 shrink-0" aria-hidden="true" />
+                    <div className="min-w-0">
+                      <p className={`text-[15px] font-bold leading-none tabular-nums ${typeof value === "number" ? "text-slate-900" : "text-slate-400"}`}>{count(value)}</p>
+                      <p className="text-[11px] text-slate-500 mt-0.5">{label}</p>
+                      {note && <p className="text-[10.5px] text-amber-700 mt-0.5">{note}</p>}
+                    </div>
                   </div>
-                </div>
-              ))}
+                )
+              })}
             </div>
             {!item.insights && (
               <p className="mt-2 text-[11.5px] text-slate-500">“—” means Meta did not give this number for this post (older posts, or the insights permission is missing).</p>

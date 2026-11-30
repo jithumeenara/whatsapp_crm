@@ -100,6 +100,43 @@ export async function igPostInsights(host: string, mediaId: string, token: strin
   return empty
 }
 
+/** Reposts (2025+ metric). Asked separately so a host that does not know it
+ *  never costs the other numbers; null when Meta does not give it. */
+export async function igReposts(host: string, mediaId: string, token: string): Promise<number | null> {
+  if (!/^\d{1,40}$/.test(mediaId)) return null
+  const r = await graphGet(`${host}/${mediaId}/insights?metric=reposts`, token)
+  return r.ok ? insightValue(r.data.data, 'reposts') : null
+}
+
+/**
+ * Likes and comments on the promoted copy of a post, from the ad's
+ * lifetime insights `actions`. Meta's like_count / comments_count leave
+ * these out, while Instagram's app counts them. null = unknown.
+ */
+export function adEngagement(actions: unknown): { likes: number | null; comments: number | null } {
+  const out = { likes: null as number | null, comments: null as number | null }
+  if (!Array.isArray(actions)) return out
+  for (const a of actions as Array<{ action_type?: unknown; value?: unknown }>) {
+    const v = numStr(a?.value)
+    if (v === null) continue
+    if (a.action_type === 'post_reaction') out.likes = (out.likes ?? 0) + v
+    else if (a.action_type === 'comment') out.comments = (out.comments ?? 0) + v
+  }
+  return out
+}
+
+/**
+ * The number Instagram shows: Meta's total when it gives one (Facebook
+ * Login), otherwise the organic count plus the ad's own (Instagram Login).
+ * An unknown organic count (hidden likes) stays unknown.
+ */
+export function combinedCount(a: { organic: number | null; total: number | null; fromAd: number | null }): { value: number | null; fromAd: number | null } {
+  if (a.total !== null) return { value: a.total, fromAd: null }
+  if (a.organic === null) return { value: null, fromAd: null }
+  if (a.fromAd !== null && a.fromAd > 0) return { value: a.organic + a.fromAd, fromAd: a.fromAd }
+  return { value: a.organic, fromAd: null }
+}
+
 // ── Facebook ───────────────────────────────────────────────────────────────
 
 /** post_impressions* were removed; these are the replacements. */
@@ -152,7 +189,7 @@ export interface PostAds {
   /** Facebook post id ("pageid_postid") → its ads. */
   byStory: Map<string, PostAd & { name: string | null; text: string | null; picture: string | null }>
   /** Instagram media id → its ads. */
-  byIgMedia: Map<string, PostAd & { name: string | null; text: string | null; picture: string | null }>
+  byIgMedia: Map<string, PostAd & { name: string | null; text: string | null; picture: string | null; engagement?: { likes: number | null; comments: number | null } }>
 }
 
 interface AdAccount { adAccountId: string; token: string; currency: string | null }
@@ -167,7 +204,7 @@ async function adAccountsFor(accountId: string): Promise<AdAccount[]> {
   try { return [{ adAccountId: id, token: decrypt(cfg.access_token), currency: null }] } catch { return [] }
 }
 
-const AD_FIELDS = 'id,name,effective_status,creative{effective_object_story_id,effective_instagram_media_id,thumbnail_url,body},insights.date_preset(maximum){spend,reach,clicks,impressions,account_currency}'
+const AD_FIELDS = 'id,name,effective_status,creative{effective_object_story_id,effective_instagram_media_id,thumbnail_url,body},insights.date_preset(maximum){spend,reach,clicks,impressions,account_currency,actions}'
 
 function addInto(target: PostAd, ad: { active: boolean; spend: number | null; reach: number | null; clicks: number | null; impressions: number | null; currency: string | null }) {
   const sum = (a: number | null, b: number | null) => (a === null ? b : b === null ? a : a + b)
@@ -230,6 +267,16 @@ export async function loadPostAds(accountId: string): Promise<PostAds> {
           const have = map.get(key) ?? { ad_count: 0, active: false, spend: null, reach: null, clicks: null, impressions: null, currency: null, ...meta }
           addInto(have, ad)
           map.set(key, have)
+        }
+        // Likes/comments on the promoted copy (Instagram counts them; the
+        // media's like_count does not).
+        if (igMedia) {
+          const e = adEngagement(ins?.actions)
+          const have = out.byIgMedia.get(igMedia)
+          if (have) {
+            const sum = (x: number | null | undefined, y: number | null) => (x == null ? y : y === null ? x : x + y)
+            have.engagement = { likes: sum(have.engagement?.likes, e.likes), comments: sum(have.engagement?.comments, e.comments) }
+          }
         }
       }
       next = nextPageUrl((r.data.paging as { next?: unknown } | undefined)?.next)

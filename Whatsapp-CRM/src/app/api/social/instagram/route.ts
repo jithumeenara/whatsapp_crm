@@ -6,7 +6,7 @@ import { checkRateLimit, rateLimitResponse } from "@/lib/rate-limit"
 import { safeImageUrl, safePermalink } from "@/lib/meta/social-comments"
 import { safeHref } from "@/lib/utils"
 import {
-  graphGet, igPostInsights, loadPostAds, nextPageUrl, num, publicAd,
+  combinedCount, graphGet, igPostInsights, igReposts, loadPostAds, nextPageUrl, num, publicAd,
   TtlCache, type AdOnlyPost, type PostAd,
 } from "@/lib/meta/post-stats"
 
@@ -38,7 +38,11 @@ export interface IgPost {
   permalink: string | null
   timestamp: string | null
   likes: number | null
+  /** Of `likes`, how many came from the boosted copy (Instagram Login), else null. */
+  likes_from_ad: number | null
   comments: number | null
+  comments_from_ad: number | null
+  reposts: number | null
   shares: number | null
   saves: number | null
   views: number | null
@@ -99,11 +103,21 @@ export async function GET(req: Request) {
     // Instagram Login token → graph.instagram.com; any other → graph.facebook.com.
     const host = graphHost("instagram", token)
 
-    const [profileRes, mediaRes, ads] = await Promise.all([
+    // Facebook Login also has the totals Instagram's app shows (organic +
+    // promoted copies) and reposts_count; Instagram Login does not — there
+    // the ad's own likes/comments are added below. A host that refuses the
+    // extra fields gets the plain list.
+    const BASE_FIELDS = "id,caption,media_type,media_product_type,media_url,thumbnail_url,permalink,timestamp,like_count,comments_count"
+    const facebookLogin = host.includes("graph.facebook.com")
+    const mediaUrl = (fields: string) => `${host}/${igId}/media?fields=${fields}&limit=100`
+    const [profileRes, firstMediaRes, ads] = await Promise.all([
       graphGet(`${host}/${igId}?fields=id,username,name,biography,followers_count,follows_count,media_count,profile_picture_url,website`, token),
-      graphGet(`${host}/${igId}/media?fields=id,caption,media_type,media_product_type,media_url,thumbnail_url,permalink,timestamp,like_count,comments_count&limit=100`, token, 10_000),
+      graphGet(mediaUrl(facebookLogin ? `${BASE_FIELDS},total_like_count,total_comments_count,reposts_count` : BASE_FIELDS), token, 10_000),
       loadPostAds(ctx.accountId),
     ])
+    const mediaRes = !firstMediaRes.ok && facebookLogin && firstMediaRes.code === 100
+      ? await graphGet(mediaUrl(BASE_FIELDS), token, 10_000)
+      : firstMediaRes
 
     if (!profileRes.ok) {
       console.error("[social/instagram] Meta error:", profileRes.status, profileRes.code, profileRes.message)
@@ -141,8 +155,15 @@ export async function GET(req: Request) {
           permalink: safePermalink(m.permalink),
           timestamp: str(m.timestamp, 40),
           // Hidden like counts come without like_count: unknown, not 0.
-          likes: num(m.like_count),
-          comments: num(m.comments_count),
+          // like_count / comments_count leave out the promoted copy of the
+          // post; Instagram shows the total (combinedCount).
+          ...(() => {
+            const adRow = ads.byIgMedia.get(m.id as string)
+            const likes = combinedCount({ organic: num(m.like_count), total: num(m.total_like_count), fromAd: adRow?.engagement?.likes ?? null })
+            const comments = combinedCount({ organic: num(m.comments_count), total: num(m.total_comments_count), fromAd: adRow?.engagement?.comments ?? null })
+            return { likes: likes.value, likes_from_ad: likes.fromAd, comments: comments.value, comments_from_ad: comments.fromAd }
+          })(),
+          reposts: num(m.reposts_count),
           shares: null, saves: null, views: null, reach: null, total_interactions: null,
           insights: false,
           ad: publicAd(ads.byIgMedia.get(m.id as string)),
@@ -156,6 +177,9 @@ export async function GET(req: Request) {
       await Promise.all(head.slice(i, i + CONCURRENCY).map(async (post) => {
         const ins = await igPostInsights(host, post.id, token as string)
         Object.assign(post, { views: ins.views, reach: ins.reach, saves: ins.saves, shares: ins.shares, total_interactions: ins.total_interactions, insights: ins.available })
+        // Reposts: only when the full insights set worked (a host without
+        // views will not know reposts either) and Meta did not already give it.
+        if (ins.views !== null && post.reposts === null) post.reposts = await igReposts(host, post.id, token as string)
       }))
     }
     const anyInsights = head.some((m) => m.insights)
