@@ -153,10 +153,38 @@ async function alertMembers(accountId: string, now: Date, chosen: string[] = [])
   return { all: [], allowed: [] }
 }
 
+/** Sends one alert text to the given chats on the account's bot. Never throws. */
+async function sendToChats(accountId: string, chats: string[], text: string): Promise<number> {
+  const { botForAccount } = await import('@/lib/telegram/store')
+  const bot = await botForAccount(accountId)
+  if (!bot) {
+    console.warn(`[staff-telegram] not sent for ${accountId}: no Telegram bot connected (Settings → Channels).`)
+    return 0
+  }
+  const { tgCall } = await import('@/lib/telegram/api')
+  const { toTelegramHtml } = await import('@/lib/telegram/format')
+  let sent = 0
+  for (const chat of chats) {
+    try {
+      await tgCall(bot.token, 'sendMessage', { chat_id: chat, text: toTelegramHtml(text), parse_mode: 'HTML', protect_content: true })
+      sent++
+    } catch (err) {
+      console.error('[staff-telegram] send to alert number failed:', err instanceof Error ? err.message : err)
+    }
+  }
+  return sent
+}
+
 export async function sendTelegramStaffAlert(accountId: string, alert: StaffAlert, now: Date = new Date()): Promise<number> {
   try {
     // Every "nothing sent" says why in the log — an alert that silently
     // never arrives is the failure this exists to prevent.
+    // Numbers set in Settings → AI: when any is verified, ONLY they get it
+    // (owner's rule) — independent of Admin Chat.
+    const { verifiedAlertChats } = await import('./telegram-alert-numbers')
+    const numberChats = await verifiedAlertChats(accountId).catch(() => [] as string[])
+    if (numberChats.length > 0) return sendToChats(accountId, numberChats, alertTextFor('actions', alert))
+
     const settings = await prisma.adminChatSettings.findUnique({ where: { account_id: accountId }, select: { enabled: true } })
     if (!settings?.enabled) {
       console.warn(`[staff-telegram] not sent for ${accountId}: Admin Chat is off (Settings → Admin Chat).`)

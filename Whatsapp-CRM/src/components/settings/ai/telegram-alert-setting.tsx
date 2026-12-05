@@ -16,6 +16,7 @@ import { toast } from 'sonner';
 import { Send } from 'lucide-react';
 import { Switch } from '@/components/ui/switch';
 import { apiFetch, errorText } from '@/lib/api-fetch';
+import { TelegramAlertNumbers } from './telegram-alert-numbers';
 
 type State = {
   enabled: boolean;
@@ -166,6 +167,7 @@ export function TelegramAlertSetting() {
                 </ul>
               </fieldset>
             )}
+            {state.enabled && <TelegramAlertNumbers />}
           </div>
         </div>
         <Switch

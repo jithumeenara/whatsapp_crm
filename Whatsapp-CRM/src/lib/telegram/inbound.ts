@@ -147,6 +147,33 @@ export async function handleTelegramUpdate(bot: LiveBot, raw: unknown): Promise<
     await answerCallbackQuery(bot.token, event.callbackQueryId).catch(() => {})
     return handleButton(bot, event)
   }
+  // Linking a Telegram number for handover alerts (Settings → AI): the
+  // one-time start link, then the person's own shared contact. Private
+  // chats with the bot only; anything else falls through unchanged.
+  if (!event.businessConnectionId && (event.startPayload || event.contact)) {
+    const { handleAlertEnrolment } = await import('@/lib/ai/telegram-alert-numbers')
+    const enrol = await handleAlertEnrolment({
+      accountId: bot.accountId,
+      fromId: event.from.id,
+      chatId: event.chatId,
+      startPayload: event.startPayload,
+      contact: event.contact,
+    }).catch((err) => {
+      console.error('[telegram] alert number linking failed:', err instanceof Error ? err.message : err)
+      return null
+    })
+    if (enrol) {
+      const markup = enrol.askContact
+        ? { keyboard: [[{ text: 'Share my number', request_contact: true }]], resize_keyboard: true, one_time_keyboard: true }
+        : enrol.removeKeyboard
+          ? { remove_keyboard: true }
+          : undefined
+      await tgCall(bot.token, 'sendMessage', { chat_id: event.chatId, text: enrol.text, ...(markup ? { reply_markup: markup } : {}) }).catch((err) =>
+        console.error('[telegram] alert number reply failed:', err instanceof Error ? err.message : err),
+      )
+      return { handled: true, reason: 'alert_number' }
+    }
+  }
   // Admin Chat first (private chats with the bot itself, text only): an
   // enrolled admin's keyword, code or question never becomes a contact.
   const voice = event.media && (event.media.kind === 'voice' || event.media.kind === 'audio') ? event.media : null
