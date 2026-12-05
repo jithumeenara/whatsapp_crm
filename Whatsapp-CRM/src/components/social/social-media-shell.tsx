@@ -4,6 +4,10 @@ import { useState } from "react"
 import { InstagramTab } from "./instagram-tab"
 import { FacebookTab } from "./facebook-tab"
 import { PublishTab } from "./publish-tab"
+import { ReelRoiTab } from "./reel-roi-tab"
+import { useAuth } from "@/hooks/use-auth"
+import { hasMinRole } from "@/lib/auth/roles"
+import { pathAllowedBy } from "@/lib/auth/page-access"
 
 // Instagram gradient SVG icon
 function IgIcon({ className }: { className?: string }) {
@@ -35,10 +39,15 @@ function FbIcon({ className }: { className?: string }) {
   )
 }
 
-type Tab = "instagram" | "facebook" | "publish"
+type Tab = "instagram" | "facebook" | "publish" | "roi"
 
 export function SocialMediaShell() {
   const [activeTab, setActiveTab] = useState<Tab>("instagram")
+  // Reel ROI needs supervisor + the Reports page (the API refuses others),
+  // so the tab is not offered to anyone who would only get an error.
+  const { profile, accountRole } = useAuth()
+  const allowed = (profile?.allowed_pages as string[] | null | undefined) ?? null
+  const canSeeRoi = !!accountRole && hasMinRole(accountRole, "supervisor") && (!allowed || pathAllowedBy(allowed, "/reports"))
 
   return (
     <div className="flex h-full flex-col bg-[#F4F6FA]">
@@ -52,7 +61,7 @@ export function SocialMediaShell() {
         </div>
 
         {/* Tab bar */}
-        <div className="flex gap-1">
+        <div className="-mx-6 flex gap-1 overflow-x-auto px-6">
           <button
             onClick={() => setActiveTab("instagram")}
             className={`flex items-center gap-2.5 px-5 py-3 text-[13px] font-semibold border-b-2 transition-colors ${
@@ -85,6 +94,18 @@ export function SocialMediaShell() {
           >
             Publish
           </button>
+          {canSeeRoi && <button
+            type="button"
+            onClick={() => setActiveTab("roi")}
+            aria-pressed={activeTab === "roi"}
+            className={`flex shrink-0 items-center gap-2.5 px-5 py-3 text-[13px] font-semibold border-b-2 transition-colors ${
+              activeTab === "roi"
+                ? "border-primary text-primary"
+                : "border-transparent text-slate-500 hover:text-slate-700"
+            }`}
+          >
+            Reel ROI
+          </button>}
         </div>
       </div>
 
@@ -93,6 +114,7 @@ export function SocialMediaShell() {
         {activeTab === "instagram" && <InstagramTab />}
         {activeTab === "facebook"  && <FacebookTab />}
         {activeTab === "publish"   && <PublishTab />}
+        {activeTab === "roi" && canSeeRoi && <ReelRoiTab />}
       </div>
     </div>
   )
