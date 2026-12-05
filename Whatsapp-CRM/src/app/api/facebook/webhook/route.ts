@@ -6,6 +6,7 @@ import { recordAdTouch, referralFromMeta } from "@/lib/ads/attribution"
 import { emitToAccount } from "@/lib/socket"
 import { reportConversion } from "@/lib/meta-ads/conversions"
 import { dispatchInboundToFlows } from "@/lib/flows/engine"
+import { handleGateInbound } from "@/lib/meta/follow-gate"
 import { normalizePhone } from "@/lib/whatsapp/phone-utils"
 import { fetchLead, getLeadField, fetchAdTargeting } from "@/lib/meta-ads/api"
 import { runAutomationsForTrigger } from "@/lib/automations/engine"
@@ -258,7 +259,7 @@ async function processFacebookWebhook(body: FbWebhookBody, scope: SocialWebhookS
               accountId: config.account_id,
               triggerType: "comment_keyword_match",
               contactId: known?.id ?? null,
-              context: { message_text: v.message ?? "", vars: { comment_id: v.comment_id, media_id: v.post_id ?? null, social_comment_id: saved.id, channel: "facebook" } },
+              context: { message_text: v.message ?? "", vars: { comment_id: v.comment_id, media_id: v.post_id ?? null, post_id: v.post_id ?? null, social_comment_id: saved.id, channel: "facebook" } },
             }).catch((err) => console.error("[Facebook] comment automation failed:", err))
           }
         }
@@ -740,6 +741,19 @@ async function processFbMessage({
   }
 
   const replyId = postbackPayload ?? quickReplyPayload
+
+  // Follow gate first (src/lib/meta/follow-gate.ts): its signed button, or
+  // "SEND" typed back, belongs to the gate — never to a flow, automation or
+  // the AI, so the customer gets one answer.
+  const gate = await handleGateInbound({
+    accountId, channel: "facebook", senderId: senderPsid, contactId: contact.id, conversationId: conversation.id,
+    payload: replyId, text: replyId ? null : text,
+  }).catch((err) => {
+    console.error("[Facebook] follow gate failed:", err instanceof Error ? err.message : err)
+    return { handled: false, outcome: "error" }
+  })
+  if (gate.handled) return
+
   const engineMessage = replyId
     ? { kind: "interactive_reply" as const, reply_id: replyId, reply_title: postbackTitle ?? contentText ?? "", meta_message_id: messageId }
     : { kind: "text" as const, text: contentText ?? "", meta_message_id: messageId }

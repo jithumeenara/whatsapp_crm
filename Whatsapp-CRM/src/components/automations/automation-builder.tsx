@@ -34,6 +34,7 @@ import {
   ArrowUp,
   ShoppingBag,
   UserPlus,
+  UserCheck as FollowIcon,
 } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
@@ -109,6 +110,7 @@ const STEP_META: Record<AutomationStepType, StepMeta> = {
   close_conversation: { label: "Close Conversation", icon: CircleSlash, border: "border-l-primary" },
   send_catalog_item: { label: "Send Catalog Item", icon: ShoppingBag, border: "border-l-primary" },
   create_lead: { label: "Create Lead", icon: UserPlus, border: "border-l-violet-500" },
+  follow_gate: { label: "Follow gate (comment → follow → link)", icon: FollowIcon, border: "border-l-pink-500" },
 }
 
 const ADDABLE_STEPS: AutomationStepType[] = [
@@ -124,6 +126,7 @@ const ADDABLE_STEPS: AutomationStepType[] = [
   "close_conversation",
   "send_catalog_item",
   "create_lead",
+  "follow_gate",
 ]
 
 const TRIGGER_OPTIONS: { value: AutomationTriggerType; label: string; hint: string }[] = [
@@ -183,10 +186,27 @@ function blankConfig(type: AutomationStepType): Record<string, unknown> {
       // reached this step, which is what somebody adding it under an
       // existing keyword trigger means.
       return { match_mode: "word", keywords: [], skip_if_open_lead: true, assign_to: "pool" }
+    case "follow_gate":
+      return {
+        card_text: "",
+        button_label: "Send me the link",
+        not_following_text: "Please follow us first, then tap the button below.",
+        recheck_label: "I followed",
+        content: { kind: "link", url: "" },
+        require_follow: true,
+        expire_hours: 24,
+      }
     default:
       return {}
   }
 }
+
+// What the builder knows about the automation being edited (follow gate
+// step: only valid under a comment trigger, and shows its own numbers).
+const BuilderInfoContext = createContext<{ triggerType: AutomationTriggerType | null; automationId: string | null }>({
+  triggerType: null,
+  automationId: null,
+})
 
 // ------------------------------------------------------------
 // Account resources (tags, members, approved templates)
@@ -751,6 +771,7 @@ export function AutomationBuilder({ initial }: { initial: BuilderInitial }) {
         <div className="absolute inset-0 bg-[radial-gradient(circle,#1e293b_1px,transparent_1px)] [background-size:20px_20px] pointer-events-none" />
         <div className="relative mx-auto flex max-w-2xl flex-col items-center gap-0 px-4 py-10">
           <ResourcesProvider>
+           <BuilderInfoContext.Provider value={{ triggerType: state.trigger_type, automationId: initial.id ?? null }}>
             <TriggerCard
               type={state.trigger_type}
               config={state.trigger_config}
@@ -767,6 +788,7 @@ export function AutomationBuilder({ initial }: { initial: BuilderInitial }) {
               deleteStepAt={deleteStepAt}
               moveStepAt={moveStepAt}
             />
+           </BuilderInfoContext.Provider>
           </ResourcesProvider>
         </div>
       </div>
@@ -1335,6 +1357,8 @@ function BranchColumn({
 }
 
 function AddButton({ onPick }: { onPick: (t: AutomationStepType) => void }) {
+  const { triggerType } = useContext(BuilderInfoContext)
+  const steps = ADDABLE_STEPS.filter((t) => t !== "follow_gate" || triggerType === "comment_keyword_match")
   return (
     <div className="relative flex flex-col items-center">
       <div className="h-4 w-[2px] bg-slate-100" aria-hidden />
@@ -1349,7 +1373,7 @@ function AddButton({ onPick }: { onPick: (t: AutomationStepType) => void }) {
           align="start"
           className="max-h-80 min-w-56 overflow-y-auto border-slate-200 bg-white"
         >
-          {ADDABLE_STEPS.map((t) => {
+          {steps.map((t) => {
             const Icon = STEP_META[t].icon
             return (
               <DropdownMenuItem key={t} onClick={() => onPick(t)}>
@@ -1564,9 +1588,137 @@ function StepEditor({
       )
     case "create_lead":
       return <CreateLeadFields cfg={cfg} set={set} />
+    case "follow_gate":
+      return <FollowGateFields cfg={cfg} set={set} />
     default:
       return null
   }
+}
+
+/**
+ * Follow gate — comment a word → button card → follow check → link.
+ * Meta only reveals "follows us?" after the person taps, so the card
+ * comes first. Instagram only; Facebook Pages have no follow field, so
+ * there the link is sent right after the tap.
+ */
+function FollowGateFields({
+  cfg,
+  set,
+}: {
+  cfg: Record<string, unknown>
+  set: (patch: Record<string, unknown>) => void
+}) {
+  const { triggerType, automationId } = useContext(BuilderInfoContext)
+  const [stats, setStats] = useState<{ shown: number; tapped: number; followed: number; delivered: number; opened: number } | null>(null)
+  const content = (cfg.content && typeof cfg.content === "object" ? cfg.content : { kind: "link", url: "" }) as {
+    kind?: string
+    url?: string
+    text?: string
+  }
+  const kind = content.kind === "text" ? "text" : content.kind === "file" ? "file" : "link"
+  const str = (k: string) => (typeof cfg[k] === "string" ? (cfg[k] as string) : "")
+
+  useEffect(() => {
+    if (!automationId) return
+    let alive = true
+    apiFetch(`/api/automations/${automationId}/gate-stats`, { cache: "no-store" })
+      .then((r) => r.json())
+      .then((j: { stats?: typeof stats }) => { if (alive) setStats(j.stats ?? null) })
+      .catch((err) => console.error("[automation builder] gate stats failed:", err))
+    return () => { alive = false }
+  }, [automationId])
+
+  return (
+    <>
+      {triggerType !== "comment_keyword_match" && (
+        <p className="rounded-md bg-amber-50 p-2 text-xs text-amber-800">
+          This step only works when the trigger is a comment keyword. Change the trigger above or remove this step.
+        </p>
+      )}
+      <p className="rounded-md bg-slate-100 p-2 text-xs text-slate-600">
+        The commenter gets one private message with a button. When they tap it, we check whether they follow you
+        (Instagram only), then send them a private link that works once, for one person, until it expires.
+        Instagram shows this to us only after the tap, never from the comment alone.
+      </p>
+      <p className="rounded-md bg-amber-50 p-2 text-xs text-amber-800">
+        Needs Meta App Review (Advanced Access for comments and messages) and a verified business. Until Meta approves
+        it, comments from people who are not testers will not reach this automation. Meta allows 750 private replies
+        per hour per account.
+      </p>
+      <FieldBlock label="Card message (the first thing they see)">
+        <Textarea
+          value={str("card_text")}
+          onChange={(e) => set({ card_text: e.target.value })}
+          maxLength={640}
+          placeholder="Thanks for commenting! Tap below and we will send you the guide."
+          className="min-h-20 bg-slate-100 text-slate-800"
+        />
+      </FieldBlock>
+      <FieldBlock label="Button label">
+        <Input value={str("button_label")} maxLength={20} onChange={(e) => set({ button_label: e.target.value })} className="bg-slate-100 text-slate-800" />
+      </FieldBlock>
+      <label className="flex items-center gap-2 text-xs text-slate-700">
+        <Switch checked={cfg.require_follow !== false} onCheckedChange={(v) => set({ require_follow: v })} />
+        Only send the link to people who follow us (Instagram)
+      </label>
+      {cfg.require_follow !== false && (
+        <>
+          <FieldBlock label="If they do not follow yet">
+            <Textarea value={str("not_following_text")} maxLength={640} onChange={(e) => set({ not_following_text: e.target.value })} className="min-h-16 bg-slate-100 text-slate-800" />
+          </FieldBlock>
+          <FieldBlock label="Re-check button label">
+            <Input value={str("recheck_label")} maxLength={20} onChange={(e) => set({ recheck_label: e.target.value })} className="bg-slate-100 text-slate-800" />
+          </FieldBlock>
+        </>
+      )}
+      <FieldBlock label="What they receive">
+        <select
+          value={kind}
+          onChange={(e) => set({ content: e.target.value === "text" ? { kind: "text", text: "" } : { kind: "link", url: "" } })}
+          className="h-9 w-full rounded-md border border-slate-200 bg-white px-2 text-xs text-slate-800 outline-none focus:border-violet-400"
+        >
+          <option value="link">A link (sent as a private one-time link)</option>
+          <option value="text">A text message</option>
+          {kind === "file" && <option value="file">An uploaded file (already set)</option>}
+        </select>
+      </FieldBlock>
+      {kind === "link" && (
+        <FieldBlock label="Link address (https://…)">
+          <Input value={content.url ?? ""} onChange={(e) => set({ content: { kind: "link", url: e.target.value } })} inputMode="url" autoCapitalize="none" placeholder="https://example.com/guide.pdf" className="bg-slate-100 text-slate-800" />
+        </FieldBlock>
+      )}
+      {kind === "text" && (
+        <FieldBlock label="Text to send">
+          <Textarea value={content.text ?? ""} onChange={(e) => set({ content: { kind: "text", text: e.target.value } })} className="min-h-16 bg-slate-100 text-slate-800" />
+        </FieldBlock>
+      )}
+      <FieldBlock label="Link stays valid for (hours)">
+        <Input
+          type="number"
+          min={1}
+          max={720}
+          value={typeof cfg.expire_hours === "number" ? cfg.expire_hours : 24}
+          onChange={(e) => set({ expire_hours: Math.min(720, Math.max(1, Number(e.target.value) || 24)) })}
+          className="bg-slate-100 text-slate-800"
+        />
+      </FieldBlock>
+      <FieldBlock label="Preview of the card">
+        <div className="max-w-xs rounded-2xl border border-slate-200 bg-white p-3 text-sm text-slate-800 shadow-sm">
+          <p className="whitespace-pre-wrap">{str("card_text") || "Your card message appears here."}</p>
+          <div className="mt-2 rounded-lg border border-slate-200 py-1.5 text-center text-xs font-medium text-blue-600">
+            {str("button_label") || "Send me the link"}
+          </div>
+        </div>
+      </FieldBlock>
+      {stats ? (
+        <p className="text-xs text-slate-600">
+          So far: {stats.shown} cards sent, {stats.tapped} tapped, {stats.followed} follow, {stats.delivered} got the link, {stats.opened} opened it.
+        </p>
+      ) : automationId ? null : (
+        <p className="text-xs text-slate-400">Numbers appear here once the automation is saved and running.</p>
+      )}
+    </>
+  )
 }
 
 /**
@@ -1775,6 +1927,8 @@ function previewFor(step: BuilderStep): string {
       return (step.step_config.url as string) || "no url"
     case "send_catalog_item":
       return (step.step_config.retailer_id as string) || "pick a product"
+    case "follow_gate":
+      return (step.step_config.card_text as string) || "write the card message"
     case "create_lead": {
       const mode = (step.step_config.match_mode as string) ?? "word"
       if (mode === "ai") return "when AI says it is an enquiry"

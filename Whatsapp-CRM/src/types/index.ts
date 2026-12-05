@@ -622,7 +622,9 @@ export type AutomationStepType =
   | 'send_webhook'
   | 'close_conversation'
   | 'send_catalog_item'
-  | 'create_lead';
+  | 'create_lead'
+  /** Comment trigger only: private-reply card → tap → follow check → one-time content link. */
+  | 'follow_gate';
 
 export type AutomationLogStatus = 'success' | 'partial' | 'failed';
 
@@ -641,6 +643,20 @@ export interface CommentKeywordMatchTriggerConfig {
   case_sensitive?: boolean;
   /** Optional — scope to one specific IG post/reel; omitted = any post. */
   media_id?: string | null;
+  /** Optional — scope to these posts/reels (Instagram media ids, Facebook post ids); empty = any post. */
+  media_ids?: string[];
+}
+
+/** Follow gate step (src/lib/meta/follow-gate.ts). */
+export interface FollowGateStepConfig {
+  card_text: string;
+  button_label?: string;
+  not_following_text?: string;
+  recheck_label?: string;
+  delivered_text?: string;
+  content: { kind: 'link'; url: string } | { kind: 'file'; file_id: string } | { kind: 'text'; text: string };
+  require_follow?: boolean;
+  expire_hours?: number;
 }
 
 export interface TagTriggerConfig {

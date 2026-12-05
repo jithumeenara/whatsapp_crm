@@ -13,6 +13,7 @@ import { autoReplyToMessage } from "@/lib/ai/auto-reply"
 import { openStoredSecret } from "@/lib/whatsapp/encryption"
 import { maskForLog } from "@/lib/whatsapp/phone-utils"
 import { webhookRejected } from "@/lib/audit/actors"
+import { handleGateInbound } from "@/lib/meta/follow-gate"
 
 type RawConfig = {
   account_id: string
@@ -588,6 +589,18 @@ async function processIgMessage({
   // Quick Reply tap   → messages.quick_reply  → quickReplyPayload = button payload
   // Both map to interactive_reply so the engine's button-matching logic works identically
   const replyId = postbackPayload ?? quickReplyPayload
+
+  // Follow gate first (src/lib/meta/follow-gate.ts): its signed button, or
+  // "SEND" typed back, belongs to the gate — never to a flow, automation or
+  // the AI, so the customer gets one answer.
+  const gate = await handleGateInbound({
+    accountId, channel: "instagram", senderId: senderIgsid, contactId: contact.id, conversationId: conversation.id,
+    payload: replyId, text: replyId ? null : text,
+  }).catch((err) => {
+    console.error("[Instagram] follow gate failed:", err instanceof Error ? err.message : err)
+    return { handled: false, outcome: "error" }
+  })
+  if (gate.handled) return
   const engineMessage = replyId
     ? { kind: "interactive_reply" as const, reply_id: replyId, reply_title: contentText ?? "", meta_message_id: messageId }
     : { kind: "text" as const, text: contentText ?? "", meta_message_id: messageId }
@@ -736,7 +749,8 @@ async function processIgComment(accountId: string, _accessToken: string, comment
     context: {
       message_text: comment.text ?? "",
       // social_comment_id: our row — a "send message" step answers it by private reply.
-      vars: { comment_id: comment.id, media_id: comment.media?.id ?? null, social_comment_id: socialCommentId, channel: "instagram" },
+      // post_id: an ad's comment points at the ad's media; the post is the original (per-post triggers match either).
+      vars: { comment_id: comment.id, media_id: comment.media?.id ?? null, post_id: comment.media?.original_media_id ?? comment.media?.id ?? null, social_comment_id: socialCommentId, channel: "instagram" },
     },
   }).catch((err) => console.error("[Instagram] comment_keyword_match dispatch failed:", err))
 }

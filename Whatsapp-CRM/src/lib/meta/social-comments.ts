@@ -501,6 +501,100 @@ export async function automatedPrivateReply(input: {
 }
 
 /**
+ * Send one private-reply body (any Send API message: text, quick replies,
+ * a button card). `retry`: Meta refused this shape, so another may be tried
+ * under the same claim. `unreachable`: Meta could not be reached — it may
+ * have arrived, so nothing else is sent and the claim is kept.
+ */
+async function sendPrivateReplyBody(c: CommentRow, auth: ChannelAuth, message: Record<string, unknown>): Promise<
+  { ok: true; recipientId: string | null; messageId: string | null } | { ok: false; error: string; retry: boolean; unreachable: boolean }
+> {
+  const url = messagesUrl({ channel: c.channel, token: auth.token, igAccountId: auth.igAccountId, pageId: auth.pageId })
+  const res = await fetch(`${url}?access_token=${encodeURIComponent(auth.token)}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ recipient: { comment_id: c.comment_id }, message }),
+  }).catch(() => null)
+  if (!res) return { ok: false, error: 'Could not reach Meta. Try again in a minute.', retry: false, unreachable: true }
+  const data = (await res.json().catch(() => ({}))) as { recipient_id?: string; message_id?: string; error?: MetaErr }
+  if (!res.ok || data.error) {
+    console.error('[social comments] private reply refused:', res.status, data.error?.code, data.error?.error_subcode, data.error?.message)
+    // Token gone, rate limited, outside the window or not allowed: another shape cannot help.
+    const code = data.error?.code
+    const retry = code !== 190 && code !== 4 && code !== 613 && code !== 10 && code !== 551
+    return { ok: false, error: explainMetaError(data.error, res.status), retry, unreachable: false }
+  }
+  const recipientId = typeof data.recipient_id === 'string' && META_ID.test(data.recipient_id) ? data.recipient_id : null
+  return { ok: true, recipientId, messageId: typeof data.message_id === 'string' ? data.message_id.slice(0, 300) : null }
+}
+
+/**
+ * The follow gate's private reply (src/lib/meta/follow-gate.ts). Same guards
+ * as automatedPrivateReply — one claim per comment, 7 days, at most one
+ * automatic private reply per person per day — but the body is a card.
+ * `messages` are tried in order under that ONE claim (button card, then
+ * quick reply, then plain text), only while Meta refuses the shape, so at
+ * most one is ever delivered.
+ */
+export async function automatedPrivateReplyMessage(input: {
+  accountId: string; socialCommentId: string; userId: string
+  messages: Array<{ variant: 'card' | 'quick_reply' | 'text'; message: Record<string, unknown>; inboxText: string }>
+}): Promise<{ ok: true; contactId: string | null; recipientId: string | null; variant: 'card' | 'quick_reply' | 'text' } | { ok: false; error: string }> {
+  if (input.messages.length === 0) return { ok: false, error: 'nothing to send' }
+  const c = await loadComment(input.accountId, input.socialCommentId)
+  if (!c) return { ok: false, error: 'comment not found' }
+  if (c.kind === 'mention') return { ok: false, error: 'mentions cannot be answered privately' }
+  if (!privateReplyOpen(c, new Date())) return { ok: false, error: 'private reply already sent or older than 7 days' }
+  if (c.from_id) {
+    const recent = await prisma.$queryRaw<{ n: number }[]>`
+      SELECT 1 AS n FROM social_comments
+      WHERE account_id = ${input.accountId}::uuid AND channel = ${c.channel} AND from_id = ${c.from_id}
+        AND private_reply_at > now() - interval '1 day' LIMIT 1`.catch(() => [])
+    if (recent.length > 0) return { ok: false, error: 'this person already got an automatic reply today' }
+  }
+  const auth = await channelAuth(input.accountId, c.channel)
+  if (!auth) return { ok: false, error: 'channel not connected' }
+  // Same hourly allowance as every private reply. A card cannot wait in the
+  // text-only queue, so with no budget left the gate says so instead.
+  const queue = UUID.test(input.accountId) ? await import('@/lib/meta/private-reply-queue') : null
+  if (queue && !(await queue.takePrivateReplyBudget(input.accountId, c.channel))) {
+    return { ok: false, error: 'Meta hourly limit for private replies is used up; try again later' }
+  }
+  if (!(await claimPrivateReply(input.accountId, c.id, input.userId))) {
+    await queue?.refundPrivateReplyBudget(input.accountId, c.channel)
+    return { ok: false, error: 'private reply already sent' }
+  }
+  let sent: { ok: true; recipientId: string | null; messageId: string | null } | null = null
+  let used = input.messages[0]
+  let lastError = 'Meta refused the private reply.'
+  for (const m of input.messages.slice(0, 3)) {
+    const r = await sendPrivateReplyBody(c, auth, m.message)
+    if (r.ok) { sent = r; used = m; break }
+    if (r.unreachable) return { ok: false, error: r.error }
+    lastError = r.error
+    if (!r.retry) break
+  }
+  if (!sent) {
+    await releasePrivateReply(input.accountId, c.id, input.userId)
+    await queue?.refundPrivateReplyBudget(input.accountId, c.channel)
+    return { ok: false, error: lastError }
+  }
+  let contactId: string | null = null
+  if (sent.recipientId) {
+    const thread = await recordPrivateReplyInInbox({
+      accountId: input.accountId, channel: c.channel, recipientId: sent.recipientId, name: c.from_name ?? (c.from_username ? `@${c.from_username}` : null),
+      userId: input.userId, text: used.inboxText, messageId: sent.messageId,
+    }).catch(() => null)
+    contactId = thread?.contactId ?? null
+    if (contactId) {
+      await prisma.$executeRaw`UPDATE social_comments SET contact_id = ${contactId}::uuid WHERE id = ${c.id}::uuid AND account_id = ${input.accountId}::uuid AND contact_id IS NULL`.catch(() => 0)
+    }
+  }
+  await prisma.$executeRaw`UPDATE social_comments SET status = 'done', updated_at = now() WHERE id = ${c.id}::uuid AND account_id = ${input.accountId}::uuid`.catch(() => 0)
+  return { ok: true, contactId, recipientId: sent.recipientId, variant: used.variant }
+}
+
+/**
  * Can comment automations be switched on? Yes once Meta has delivered a
  * comment to this workspace, or the connection's permissions include
  * comment access. Before that the trigger could never fire.

@@ -23,6 +23,7 @@ import { engineSendText, engineSendTemplate, engineSendCatalogItem } from './met
 import { postAutomationWebhook } from './send-webhook'
 import { agentRecordWritten } from '@/lib/audit/actors'
 import { automatedPrivateReply } from '@/lib/meta/social-comments'
+import { mediaScopeMatches } from '@/lib/meta/follow-gate-logic'
 
 /** The audit log's record of what an automation step wrote: actor
  *  agent:automation, correlation id = this run's log id. */
@@ -285,6 +286,9 @@ async function runStep(step: AutomationStep, args: ExecuteArgs): Promise<string>
         const text = interpolate(cfg.text, args)
         if (!text.trim()) throw new Error('send_message has empty text')
         const r = await automatedPrivateReply({ accountId: args.automation.account_id, socialCommentId: commentRow, text, userId: args.automation.user_id })
+        // 'queued': Meta's hourly allowance is used up; the reply waits in the
+        // private-reply queue and goes out later. Not a failure.
+        if (!r.ok && r.error === 'queued') return 'private reply queued (Meta hourly limit) — will be sent later'
         if (!r.ok) throw new Error(`private reply not sent: ${r.error}`)
         // Later steps (tag, assign, lead) now have the person's contact.
         if (r.contactId && !args.contactId) args.contactId = r.contactId
@@ -479,6 +483,26 @@ async function runStep(step: AutomationStep, args: ExecuteArgs): Promise<string>
       return outcome.detail
     }
 
+    case 'follow_gate': {
+      // The comment's one private reply becomes a card; the tap is handled
+      // by the Instagram / Messenger webhook (src/lib/meta/follow-gate.ts).
+      const commentRow = args.context.vars?.social_comment_id
+      if (args.triggerEvent !== 'comment_keyword_match' || typeof commentRow !== 'string') {
+        throw new Error('follow gate runs only on a comment trigger')
+      }
+      const { startFollowGate } = await import('@/lib/meta/follow-gate')
+      const r = await startFollowGate({
+        accountId: args.automation.account_id,
+        automationId: args.automation.id,
+        userId: args.automation.user_id,
+        socialCommentId: commentRow,
+        config: step.step_config,
+      })
+      if (!r.ok) throw new Error(r.error)
+      if (r.contactId && !args.contactId) args.contactId = r.contactId
+      return r.detail
+    }
+
     default:
       return `unknown step: ${step.step_type}`
   }
@@ -518,10 +542,16 @@ export function triggerMatches(automation: Automation, ctx: AutomationContext | 
     const want = (automation.trigger_config as { tag_id?: unknown } | null)?.tag_id
     return typeof want === 'string' && want !== '' && ctx?.tag_id === want
   }
+  if (automation.trigger_type === 'time_based') {
+    return ctx?.vars?.time_based_automation_id === automation.id
+  }
   // comment_keyword_match (IG·01, gated scaffolding) reuses the exact same
   // keyword-matching logic as keyword_match — comments and DM text are
   // matched identically, only the webhook field that produced ctx differs.
   if (!['keyword_match', 'comment_keyword_match'].includes(automation.trigger_type)) return true
+  // A comment automation scoped to chosen posts / reels ignores every
+  // other post (media_id: one post; media_ids: a list; none = all).
+  if (automation.trigger_type === 'comment_keyword_match' && !mediaScopeMatches(automation.trigger_config, ctx?.vars)) return false
   const cfg = automation.trigger_config as KeywordMatchTriggerConfig
   if (!cfg?.keywords || cfg.keywords.length === 0) return false
   const text = (ctx?.message_text ?? '').toString()

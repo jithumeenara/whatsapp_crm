@@ -109,6 +109,8 @@ const PUBLIC_PREFIXES = [
   // the only lookup, nothing shows before the draw is closed, and the
   // page rate-limits per address. No raw Meta ids or contact data.
   '/g/',
+  // follow gate's one-time content link (src/app/dl/[token]/route.ts)
+  '/dl/',
   // Website chat (src/lib/webchat). Visitors have no account here. The
   // routes check the widget key, a bearer session token for anything
   // about a conversation, the origin, and their own rate limits; the

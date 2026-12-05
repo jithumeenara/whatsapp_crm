@@ -82,3 +82,29 @@ export async function socialProfile(channel: SocialChannel, personId: string, to
   cache.set(key, { at: Date.now(), value })
   return value
 }
+
+/**
+ * Does this Instagram person follow the business, read fresh (no cache —
+ * the follow gate's re-check must see a follow made seconds ago)? Null when
+ * Meta could not tell: no consent yet, blocked, or no permission. Never
+ * treated as yes. Facebook Pages have no such field, so null there too.
+ */
+export async function readFollowsBusiness(channel: SocialChannel, personId: string, token: string): Promise<boolean | null> {
+  if (channel !== 'instagram' || !ID.test(personId) || !token) return null
+  try {
+    const res = await fetch(`${graphHost(channel, token)}/${personId}?fields=is_user_follow_business`, {
+      headers: { Authorization: `Bearer ${token}` }, cache: 'no-store', signal: AbortSignal.timeout(6000),
+    })
+    const data = (await res.json().catch(() => ({}))) as { is_user_follow_business?: unknown; error?: { code?: number } }
+    if (!res.ok || data.error) {
+      console.warn(`[social-profile] follow check not available, Meta code ${data.error?.code ?? res.status}`)
+      return null
+    }
+    // The badge in the Inbox should agree with what the gate just saw.
+    cache.delete(`${channel}:${personId}`)
+    return typeof data.is_user_follow_business === 'boolean' ? data.is_user_follow_business : null
+  } catch (err) {
+    console.warn('[social-profile] follow check failed:', err instanceof Error ? err.message : err)
+    return null
+  }
+}

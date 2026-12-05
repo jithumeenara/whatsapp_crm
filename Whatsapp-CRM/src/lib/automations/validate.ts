@@ -1,5 +1,6 @@
 import { validateTimeBasedConfig } from '@/lib/automations/time-based-config'
 import type { AutomationTriggerType } from '@/types'
+import { CARD_TEXT_MAX, CONTENT_TEXT_MAX, LABEL_MAX, isFileId, safeContentUrl } from '@/lib/meta/follow-gate-logic'
 
 // ------------------------------------------------------------
 // Pre-flight config validation for automations about to be activated.
@@ -27,7 +28,10 @@ interface StepLike {
   branches?: { yes?: StepLike[]; no?: StepLike[] }
 }
 
-export function validateStepsForActivation(steps: StepLike[]): ValidationIssue[] {
+export function validateStepsForActivation(
+  steps: StepLike[],
+  ctx: { triggerType?: AutomationTriggerType | string } = {},
+): ValidationIssue[] {
   const issues: ValidationIssue[] = []
   if (!Array.isArray(steps) || steps.length === 0) {
     issues.push({
@@ -37,7 +41,41 @@ export function validateStepsForActivation(steps: StepLike[]): ValidationIssue[]
     return issues
   }
   walk(steps, '', issues)
+  followGateRules(steps, ctx.triggerType, issues)
   return issues
+}
+
+function flatten(steps: StepLike[], prefix: string, out: Array<{ step: StepLike; path: string }>): void {
+  steps.forEach((s, i) => {
+    const path = `${prefix}steps[${i}]`
+    out.push({ step: s, path })
+    if (s.step_type === 'condition' && s.branches) {
+      if (s.branches.yes) flatten(s.branches.yes, `${path}.yes.`, out)
+      if (s.branches.no) flatten(s.branches.no, `${path}.no.`, out)
+    }
+  })
+}
+
+/**
+ * The follow gate answers the comment with its one private reply, so it
+ * needs a comment trigger, there can be only one, and a "Send message"
+ * (which would want the same private reply) cannot sit beside it.
+ */
+function followGateRules(steps: StepLike[], triggerType: string | undefined, issues: ValidationIssue[]): void {
+  const all: Array<{ step: StepLike; path: string }> = []
+  flatten(steps, '', all)
+  const gates = all.filter((x) => x.step.step_type === 'follow_gate')
+  if (gates.length === 0) return
+  if (triggerType !== undefined && triggerType !== 'comment_keyword_match') {
+    issues.push({ path: gates[0].path, message: 'a follow gate works only with the "Comment keyword (Instagram / Facebook)" trigger' })
+  }
+  if (gates.length > 1) {
+    issues.push({ path: gates[1].path, message: 'only one follow gate per automation (Meta allows one private reply per comment)' })
+  }
+  const send = all.find((x) => x.step.step_type === 'send_message')
+  if (send) {
+    issues.push({ path: send.path, message: "remove the \"Send message\" step: the follow gate already uses the comment's one private reply. Put your words in the card text." })
+  }
 }
 
 function walk(steps: StepLike[], prefix: string, issues: ValidationIssue[]): void {
@@ -173,6 +211,43 @@ function validateOne(step: StepLike, path: string, issues: ValidationIssue[]): v
       }
       break
     }
+    case 'follow_gate': {
+      const text = (v: unknown) => (typeof v === 'string' ? v.trim() : '')
+      const card = text(c.card_text)
+      if (!card) issues.push({ path: `${path}.card_text`, message: 'the card needs a message' })
+      else if (card.length > CARD_TEXT_MAX) issues.push({ path: `${path}.card_text`, message: `the card message can be at most ${CARD_TEXT_MAX} characters` })
+      for (const k of ['button_label', 'recheck_label'] as const) {
+        if (c[k] !== undefined && (typeof c[k] !== 'string' || text(c[k]).length > LABEL_MAX)) {
+          issues.push({ path: `${path}.${k}`, message: `button text can be at most ${LABEL_MAX} characters` })
+        }
+      }
+      for (const k of ['not_following_text', 'delivered_text'] as const) {
+        if (c[k] !== undefined && (typeof c[k] !== 'string' || text(c[k]).length > CARD_TEXT_MAX)) {
+          issues.push({ path: `${path}.${k}`, message: `this message can be at most ${CARD_TEXT_MAX} characters` })
+        }
+      }
+      if (c.require_follow !== undefined && typeof c.require_follow !== 'boolean') {
+        issues.push({ path: `${path}.require_follow`, message: '"must follow" must be on or off' })
+      }
+      if (c.expire_hours !== undefined && (typeof c.expire_hours !== 'number' || !Number.isInteger(c.expire_hours) || c.expire_hours < 1 || c.expire_hours > 720)) {
+        issues.push({ path: `${path}.expire_hours`, message: 'the link must expire after 1 to 720 hours' })
+      }
+      const content = (c.content && typeof c.content === 'object' ? c.content : null) as Record<string, unknown> | null
+      if (!content) {
+        issues.push({ path: `${path}.content`, message: 'choose what to send: a link, a file or a text' })
+      } else if (content.kind === 'link') {
+        if (!safeContentUrl(content.url)) issues.push({ path: `${path}.content.url`, message: 'the link must be a full https:// address' })
+      } else if (content.kind === 'file') {
+        if (!isFileId(content.file_id)) issues.push({ path: `${path}.content.file_id`, message: 'choose a file from your files' })
+      } else if (content.kind === 'text') {
+        const t = text(content.text)
+        if (!t) issues.push({ path: `${path}.content.text`, message: 'the text to send is empty' })
+        else if (t.length > CONTENT_TEXT_MAX) issues.push({ path: `${path}.content.text`, message: `the text can be at most ${CONTENT_TEXT_MAX} characters` })
+      } else {
+        issues.push({ path: `${path}.content.kind`, message: 'choose what to send: a link, a file or a text' })
+      }
+      break
+    }
     default:
       issues.push({ path, message: `unknown step type: ${step.step_type}` })
   }
@@ -198,6 +273,24 @@ export function validateTriggerForActivation(
         message: 'match type must be "exact" or "contains"',
       })
     }
+    if (triggerType === 'comment_keyword_match') {
+      // Chosen posts / reels (none = every post). Meta ids: digits, a
+      // Facebook post joined to its Page by "_".
+      const one = cfg.media_id
+      if (one !== undefined && one !== null && one !== '' && !(typeof one === 'string' && META_POST_ID.test(one))) {
+        issues.push({ path: 'trigger.media_id', message: 'that post id is not valid' })
+      }
+      const list = cfg.media_ids
+      if (list !== undefined && list !== null) {
+        if (!Array.isArray(list)) {
+          issues.push({ path: 'trigger.media_ids', message: 'chosen posts must be a list' })
+        } else if (list.length > MAX_MEDIA_IDS) {
+          issues.push({ path: 'trigger.media_ids', message: `choose at most ${MAX_MEDIA_IDS} posts` })
+        } else if (list.some((v) => typeof v !== 'string' || !META_POST_ID.test(v))) {
+          issues.push({ path: 'trigger.media_ids', message: 'one of the chosen post ids is not valid' })
+        }
+      }
+    }
   } else if (triggerType === 'time_based') {
     const sched = cfg.schedule
     if (sched === undefined || sched === null || (typeof sched === 'string' && !sched.trim())) {
@@ -214,6 +307,9 @@ export function validateTriggerForActivation(
 
   return issues
 }
+
+const META_POST_ID = /^[0-9]{1,40}(_[0-9]{1,40})?$/
+export const MAX_MEDIA_IDS = 50
 
 function nonEmpty(v: unknown): boolean {
   return typeof v === 'string' && v.trim().length > 0
