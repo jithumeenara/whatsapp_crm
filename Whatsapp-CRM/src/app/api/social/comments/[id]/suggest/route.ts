@@ -9,7 +9,12 @@ import { checkRateLimit, rateLimitResponse, RATE_LIMITS } from '@/lib/rate-limit
 import { COMMENT_TEXT_MAX, PRIVATE_REPLY_MAX } from '@/lib/meta/social-comments'
 
 /**
- * POST /api/social/comments/[id]/suggest  { mode: 'public' | 'private' }  — agent+
+ * POST /api/social/comments/[id]/suggest  { mode: 'public' | 'private' | 'both' }  — agent+
+ *
+ * 'both' (the comment concierge, src/lib/meta/comment-concierge.ts):
+ * returns { public, private }, each { text, sources, blocked, confidence }
+ * or null — prices, dates and times not found in the knowledge are removed
+ * in code and listed in `blocked`.
  *
  * A suggested answer to a comment for a person to read, edit and send.
  * Nothing is sent or saved (no side effects). Two rules on top of the
@@ -39,6 +44,17 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   const { id } = await params
   if (!UUID.test(id)) return NextResponse.json({ error: 'Comment not found.' }, { status: 404 })
   const body = (await req.json().catch(() => null)) as { mode?: unknown } | null
+  if (body?.mode === 'both') {
+    try {
+      const { draftCommentReplies } = await import('@/lib/meta/comment-concierge')
+      const r = await draftCommentReplies(ctx.accountId, id, { userId: ctx.userId })
+      if (r.problem) return NextResponse.json({ error: r.problem.message }, { status: r.problem.status })
+      if (!r.public && !r.private) return NextResponse.json({ error: 'The assistant had nothing to suggest for this comment.' }, { status: 400 })
+      return NextResponse.json({ public: r.public, private: r.private })
+    } catch (err) {
+      return NextResponse.json({ error: publicErrorMessage(err, 'Could not draft replies.', 'social/comments/suggest') }, { status: 400 })
+    }
+  }
   const mode = body?.mode === 'private' ? 'private' : 'public'
 
   const rows = await prisma.$queryRaw<{ channel: 'instagram' | 'facebook'; text: string | null; contact_id: string | null; post_caption: string | null }[]>`

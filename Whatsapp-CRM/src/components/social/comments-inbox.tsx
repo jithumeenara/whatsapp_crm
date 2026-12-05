@@ -16,12 +16,12 @@
  * / search, ? help, Esc leave the box (can be turned off in settings).
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import Link from "next/link"
 import { usePathname, useRouter, useSearchParams } from "next/navigation"
 import { toast } from "sonner"
 import {
-  EyeOff, Eye, Trash2, Send, MessageCircle, Check, RotateCcw, Loader2, MessagesSquare, Sparkles, AtSign,
+  Gift, ListOrdered, EyeOff, Eye, Trash2, Send, MessageCircle, Check, RotateCcw, Loader2, MessagesSquare, Sparkles, AtSign,
   UserPlus, MessageSquareOff, Search, Languages, Keyboard, Heart, Megaphone, HelpCircle, Bookmark, X, Plus, Settings2,
   Undo2, ImageIcon, BadgeCheck, Clock, Smile, ShieldOff, Share2, Eye as Views, Users, CalendarDays, History, ArrowUpRight,
   TrendingUp, TrendingDown, ChevronRight, FileText,
@@ -35,6 +35,8 @@ import { ConfirmDialog } from "@/components/ui/confirm-dialog"
 import { EmptyState } from "@/components/ui/empty-state"
 import { FacebookIcon, InstagramIcon } from "@/components/icons/brand-icons"
 import { CommentsSettings } from "./comments-settings"
+import { CommentsQueuePanel } from "./comments-queue"
+import { GiveawaysPanel } from "./giveaways"
 
 interface CommentItem {
   id: string
@@ -189,6 +191,10 @@ export function CommentsInbox() {
   const canReply = Boolean(accountRole && isAccountRole(accountRole) && hasMinRole(accountRole, "agent"))
   const canAdmin = Boolean(accountRole && isAccountRole(accountRole) && hasMinRole(accountRole, "admin"))
   const [settingsOpen, setSettingsOpen] = useState(false)
+  // Side panels: the private-reply queue (viral-reel guard) and giveaways.
+  const [panel, setPanel] = useState<null | "queue" | "giveaways">(null)
+  const panelOpenRef = useRef(false)
+
   // The role is known only in the browser: role-only controls render after mount.
   const [mounted, setMounted] = useState(false)
   useEffect(() => { setMounted(true) }, [])
@@ -216,6 +222,8 @@ export function CommentsInbox() {
   const [settings, setSettings] = useState<Settings>({ sla_minutes: 120, ai_read: false, shortcuts: true })
   const [saved, setSaved] = useState<SavedReply[]>([])
   const [helpOpen, setHelpOpen] = useState(false)
+  // Keyboard shortcuts pause while any dialog or side panel is open.
+  useEffect(() => { panelOpenRef.current = Boolean(panel || settingsOpen || helpOpen) }, [panel, settingsOpen, helpOpen])
   const [now, setNow] = useState(() => Date.now())
   const loadSeq = useRef(0)
   const searchRef = useRef<HTMLInputElement>(null)
@@ -324,7 +332,8 @@ export function CommentsInbox() {
     function onKey(e: KeyboardEvent) {
       const t = e.target as HTMLElement | null
       const typing = t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)
-      if (typing || e.metaKey || e.ctrlKey || e.altKey) return
+      // A dialog or side panel is open: keys belong to it, not to the comments behind.
+      if (typing || e.metaKey || e.ctrlKey || e.altKey || panelOpenRef.current) return
       const k = e.key
       if (k === "j") { e.preventDefault(); move(1) }
       else if (k === "k") { e.preventDefault(); move(-1) }
@@ -397,6 +406,8 @@ export function CommentsInbox() {
         )}
         <div className="ml-auto flex items-center gap-1.5">
           <Button variant="ghost" size="sm" onClick={() => setHelpOpen(true)} aria-label="Keyboard shortcuts" className="hidden lg:inline-flex"><Keyboard className="h-4 w-4" aria-hidden="true" /></Button>
+          <Button variant="ghost" size="sm" onClick={() => setPanel("queue")} aria-label="Private reply queue"><ListOrdered className="h-4 w-4" aria-hidden="true" /><span className="hidden md:inline">Reply queue</span></Button>
+          <Button variant="ghost" size="sm" onClick={() => setPanel("giveaways")} aria-label="Giveaways"><Gift className="h-4 w-4" aria-hidden="true" /><span className="hidden md:inline">Giveaways</span></Button>
           {mounted && canAdmin && (
             <Button variant="outline" size="sm" onClick={() => setSettingsOpen(true)}><Settings2 className="h-4 w-4" aria-hidden="true" /><span className="hidden sm:inline">Rules &amp; settings</span></Button>
           )}
@@ -544,7 +555,30 @@ export function CommentsInbox() {
       </div>
 
       {helpOpen && <ShortcutsHelp enabled={settings.shortcuts} onClose={() => setHelpOpen(false)} />}
+      {panel && <SidePanel title={panel === "queue" ? "Private reply queue" : "Giveaways"} onClose={() => setPanel(null)}>
+        {panel === "queue" ? <CommentsQueuePanel canAct={mounted && canModerate} canEditSettings={mounted && canAdmin} /> : <GiveawaysPanel />}
+      </SidePanel>}
       {settingsOpen && <CommentsSettings onClose={() => { setSettingsOpen(false); refresh(); loadSettings() }} />}
+    </div>
+  )
+}
+
+/** A right-hand sheet for the queue and giveaways (full width on a phone). Esc or the backdrop closes it. */
+function SidePanel({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose() }
+    window.addEventListener("keydown", onKey)
+    return () => window.removeEventListener("keydown", onKey)
+  }, [onClose])
+  return (
+    <div role="dialog" aria-modal="true" aria-labelledby="side-panel-title" className="fixed inset-0 z-50 flex justify-end bg-black/30" onClick={(e) => { if (e.target === e.currentTarget) onClose() }}>
+      <div className="flex h-full w-full max-w-2xl flex-col bg-white shadow-xl">
+        <div className="flex items-center gap-2 border-b border-slate-200 px-5 py-4">
+          <h2 id="side-panel-title" className="text-[15px] font-semibold text-slate-900">{title}</h2>
+          <Button variant="ghost" size="sm" className="ml-auto" onClick={onClose} aria-label="Close" autoFocus><X className="h-4 w-4" aria-hidden="true" /></Button>
+        </div>
+        <div className="scroll-styled min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 sm:p-5">{children}</div>
+      </div>
     </div>
   )
 }
@@ -755,6 +789,64 @@ function CommentCard({ c, now, slaMin, selected, checked, composer, saved, canRe
   )
 }
 
+/** One concierge draft (POST …/suggest { mode: "both" }). */
+interface AiDraft { text: string; sources: Array<{ title: string; kind: string; id?: string }>; blocked: string[]; confidence: number }
+
+function parseDraft(v: unknown): AiDraft | null {
+  if (!v || typeof v !== "object") return null
+  const o = v as Record<string, unknown>
+  const strings = (x: unknown) => (Array.isArray(x) ? x.filter((s): s is string => typeof s === "string") : [])
+  return {
+    text: typeof o.text === "string" ? o.text : "",
+    sources: Array.isArray(o.sources)
+      ? o.sources.filter((s): s is { title: string; kind: string; id?: string } => Boolean(s && typeof s === "object" && typeof (s as { title?: unknown }).title === "string")).slice(0, 8)
+      : [],
+    blocked: strings(o.blocked).slice(0, 10),
+    confidence: typeof o.confidence === "number" ? o.confidence : 0,
+  }
+}
+
+function DraftCard({ label, draft, unavailable, disabled, onUse }: {
+  label: string; draft: AiDraft | null; unavailable?: string; disabled: boolean; onUse: (text: string) => void
+}) {
+  return (
+    <div className="min-w-0 rounded-lg border border-slate-200 bg-white p-3">
+      <div className="flex items-center justify-between gap-2">
+        <p className="text-[12px] font-semibold text-slate-700">{label}</p>
+        {draft && draft.text && <span className="text-[11px] tabular-nums text-slate-500">Match {Math.round(draft.confidence * 100)}%</span>}
+      </div>
+      {!draft ? (
+        <p className="mt-1.5 text-[12.5px] text-slate-500">{unavailable ?? "No draft."}</p>
+      ) : (
+        <>
+          {draft.text
+            ? <p className="mt-1.5 whitespace-pre-wrap break-words text-[13.5px] text-slate-800">{draft.text}</p>
+            : <p className="mt-1.5 text-[12.5px] text-slate-500">No safe draft — answer this one yourself.</p>}
+          {draft.sources.length > 0 && (
+            <ul className="mt-2 flex flex-wrap gap-1.5" aria-label="Sources">
+              {draft.sources.map((src, i) => (
+                <li key={`${src.id ?? src.title}-${i}`} className="max-w-full truncate rounded-full bg-slate-100 px-2 py-0.5 text-[11px] text-slate-700" title={src.title}>
+                  <FileText className="mr-1 inline h-3 w-3" aria-hidden="true" />From: {src.title}
+                </li>
+              ))}
+            </ul>
+          )}
+          {draft.blocked.length > 0 && (
+            <div className="mt-2 rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[12px] text-amber-900" role="note">
+              <ul className="space-y-0.5">{draft.blocked.map((b, i) => <li key={i} className="break-words">{b}</li>)}</ul>
+            </div>
+          )}
+          {draft.text && (
+            <Button size="sm" variant="outline" className="mt-2" disabled={disabled} onClick={() => onUse(draft.text)}>
+              <Check className="h-3.5 w-3.5" aria-hidden="true" />Use this
+            </Button>
+          )}
+        </>
+      )}
+    </div>
+  )
+}
+
 function Composer({ c, mode, saved, onMode, onSavedAdd, onClose, onSent }: {
   c: CommentItem; mode: "reply" | "private"; saved: SavedReply[]
   onMode: (m: "reply" | "private") => void; onSavedAdd: (r: SavedReply) => void; onClose: () => void; onSent: (markDone: boolean) => void
@@ -765,6 +857,7 @@ function Composer({ c, mode, saved, onMode, onSavedAdd, onClose, onSent }: {
   const [lockedBy, setLockedBy] = useState<string | null>(c.replying_name)
   const boxRef = useRef<HTMLTextAreaElement>(null)
   const claimed = useRef(false)
+  const [drafts, setDrafts] = useState<{ public: AiDraft | null; private: AiDraft | null } | null>(null)
   const max = mode === "private" ? (c.channel === "instagram" ? 1000 : 2000) : 2200
 
   useEffect(() => { boxRef.current?.focus() }, [mode])
@@ -822,6 +915,28 @@ function Composer({ c, mode, saved, onMode, onSavedAdd, onClose, onSent }: {
     }
   }
 
+  async function draftBoth() {
+    if (busy) return
+    setBusy("both")
+    try {
+      const res = await apiFetch(`/api/social/comments/${c.id}/suggest`, json({ mode: "both" }))
+      const body = (await res.json()) as { public?: unknown; private?: unknown }
+      setDrafts({ public: parseDraft(body.public), private: parseDraft(body.private) })
+    } catch (err) {
+      console.error("[comments] draft both failed:", err)
+      toast.error(errorText(err, "Could not draft replies."))
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  function applyDraft(target: "reply" | "private", draftText: string) {
+    const limit = target === "private" ? (c.channel === "instagram" ? 1000 : 2000) : 2200
+    if (target !== mode) onMode(target)
+    setText([...draftText].slice(0, limit).join(""))
+    boxRef.current?.focus()
+  }
+
   async function saveAsReply() {
     const t = text.trim()
     if (!t || busy) return
@@ -870,6 +985,9 @@ function Composer({ c, mode, saved, onMode, onSavedAdd, onClose, onSent }: {
         <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => void suggest()}>
           {busy === "suggest" ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />}Suggest
         </Button>
+        <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => void draftBoth()} title="Drafts the public reply and the private message from your knowledge">
+          {busy === "both" ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <MessagesSquare className="h-3.5 w-3.5" aria-hidden="true" />}Draft both
+        </Button>
         {text.trim() && <Button size="sm" variant="ghost" disabled={busy !== null} onClick={() => void saveAsReply()}><Plus className="h-3.5 w-3.5" aria-hidden="true" />Save reply</Button>}
         <span className="text-[11px] tabular-nums text-slate-400">{max - text.length}</span>
         <label className="ml-auto flex items-center gap-1.5 text-[12px] text-slate-600">
@@ -882,6 +1000,22 @@ function Composer({ c, mode, saved, onMode, onSavedAdd, onClose, onSent }: {
           {mode === "private" ? "Send privately" : "Post reply"}
         </Button>
       </div>
+      {drafts && (
+        <section className="mt-3" aria-label="AI drafts" aria-live="polite">
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <p className="text-[12px] text-slate-600">Drafted from your knowledge. Prices, dates and times not found there are removed.</p>
+            <Button size="sm" variant="ghost" onClick={() => setDrafts(null)} aria-label="Close drafts"><X className="h-3.5 w-3.5" aria-hidden="true" /></Button>
+          </div>
+          <div className="grid gap-2 sm:grid-cols-2">
+            <DraftCard label="Public reply" draft={drafts.public} disabled={busy !== null} onUse={(t) => applyDraft("reply", t)} />
+            <DraftCard label="Private message" draft={drafts.private} disabled={busy !== null || !c.can_private_reply}
+              unavailable={c.kind === "mention" ? "A mention has no private message." : undefined} onUse={(t) => applyDraft("private", t)} />
+          </div>
+          {drafts.private?.text && !c.can_private_reply && (
+            <p className="mt-1.5 text-[11.5px] text-slate-500">{c.private_replied ? "A private message was already sent." : "Private messages are only possible within 7 days of the comment."}</p>
+          )}
+        </section>
+      )}
     </div>
   )
 }

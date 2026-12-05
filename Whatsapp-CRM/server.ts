@@ -258,6 +258,17 @@ app.prepare().then(() => {
     });
   }, 60_000);
 
+  // Viral-reel guard: automatic private replies waiting for this hour's
+  // budget (Meta: 750 per hour per account / Page), best first
+  // (src/lib/meta/private-reply-queue.ts). Loaded on demand so nothing in
+  // its import graph can stop start-up.
+  const privateReplyQueueOnce = singleFlight(() => import("./src/lib/meta/private-reply-queue").then((m) => m.drainPrivateReplyQueue()));
+  every(() => {
+    privateReplyQueueOnce().catch((err) => {
+      console.error("[private-reply-queue] sweep failed:", err);
+    });
+  }, 60_000);
+
   // Results sent back to Meta (src/lib/meta-ads/conversions.ts): retries
   // with back-off; a row is claimed before sending, so never sent twice.
   // Our own daily copy of ad spend (Meta deletes history): every 6 hours.

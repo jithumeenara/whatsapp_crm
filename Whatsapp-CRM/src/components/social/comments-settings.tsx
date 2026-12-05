@@ -23,7 +23,7 @@ interface RecentRun { at: string; action: string; observed: boolean; ok: boolean
 interface SavedReply { id: string; title: string; body: string; personal: boolean }
 interface Settings { sla_minutes: number; ai_read: boolean; shortcuts: boolean }
 
-const ACTION_WORD: Record<string, string> = { hide: "hide", done: "mark done", label: "label", assign: "assign", reply: "public reply", dm: "private message", lead: "make lead" }
+const ACTION_WORD: Record<string, string> = { hide: "hide", done: "mark done", label: "label", assign: "assign", reply: "public reply", dm: "private message", lead: "make lead", ai_public: "AI public reply", ai_private: "AI private message" }
 const usesAi = (r: Pick<Rule, "conditions">) => (Array.isArray(r.conditions.intents) && r.conditions.intents.length > 0) || (Array.isArray(r.conditions.sentiments) && r.conditions.sentiments.length > 0)
 const ago = (iso: string) => {
   const m = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 60000))
@@ -33,6 +33,7 @@ const ago = (iso: string) => {
 const TEMPLATES: Array<{ name: string; conditions: Record<string, unknown>; actions: Record<string, unknown> }> = [
   { name: "Scam and crypto links", conditions: { has_link: true, keywords: ["crypto", "bitcoin", "earn money", "investment", "forex", "loan approved"], match: "contains" }, actions: { hide: true } },
   { name: "Abuse", conditions: { intents: ["abuse"], min_confidence: 0.75 }, actions: { hide: true, label: "abuse" } },
+  { name: "AI answers questions (checked)", conditions: { intents: ["question", "price", "registration"], min_confidence: 0.6 }, actions: { ai_reply: { public: true, private: true } } },
   { name: "Interested comments → lead", conditions: { intents: ["price", "registration"], min_confidence: 0.6 }, actions: { dm: "Hi! Thanks for asking — sharing the details with you here 📩", lead: true, label: "lead" } },
   { name: "Price question → private message", conditions: { intents: ["price"], min_confidence: 0.6 }, actions: { dm: "Hi! Sending you the fee details here 📩", reply: ["Sent you a message 📩", "ഞങ്ങൾ നിങ്ങൾക്ക് മെസ്സേജ് അയച്ചിട്ടുണ്ട് 📩"] } },
 ]
@@ -56,6 +57,8 @@ function describe(r: Rule): string {
   if (a.dm) then.push("private message")
   if (a.assign_to) then.push("assign")
   if (a.lead) then.push("make lead")
+  const ai = a.ai_reply as { public?: boolean; private?: boolean } | undefined
+  if (ai?.public || ai?.private) then.push(`AI ${[ai.public && "public reply", ai.private && "private message"].filter(Boolean).join(" + ")} (only when nothing was blocked)`)
   return `When ${when.join(" and ") || "—"} → ${then.join(", ") || "—"}`
 }
 
@@ -76,6 +79,8 @@ export function CommentsSettings({ onClose }: { onClose: () => void }) {
   const [actDm, setActDm] = useState("")
   const [actLabel, setActLabel] = useState("")
   const [actLead, setActLead] = useState(false)
+  const [actAiPublic, setActAiPublic] = useState(false)
+  const [actAiPrivate, setActAiPrivate] = useState(false)
   const [comments7d, setComments7d] = useState(0)
   // New saved reply
   const [rTitle, setRTitle] = useState("")
@@ -126,11 +131,12 @@ export function CommentsSettings({ onClose }: { onClose: () => void }) {
         ...(actDm.trim() ? { dm: actDm.trim() } : {}),
         ...(actLabel.trim() ? { label: actLabel.trim() } : {}),
         ...(actLead ? { lead: true } : {}),
+        ...(actAiPublic || actAiPrivate ? { ai_reply: { ...(actAiPublic ? { public: true } : {}), ...(actAiPrivate ? { private: true } : {}) } } : {}),
       },
     }
     void call(async () => {
       await apiFetch("/api/social/comments/rules", body(payload))
-      setName(""); setKeywords(""); setHasLink(false); setIntent(""); setActHide(false); setActReply(""); setActDm(""); setActLabel(""); setActLead(false)
+      setName(""); setKeywords(""); setHasLink(false); setIntent(""); setActHide(false); setActReply(""); setActDm(""); setActLabel(""); setActLead(false); setActAiPublic(false); setActAiPrivate(false)
     }, "Rule added — it observes first.")
   }
 
@@ -234,6 +240,12 @@ export function CommentsSettings({ onClose }: { onClose: () => void }) {
                 <label className="flex items-center gap-2 text-[12px] text-slate-600"><input type="checkbox" checked={actHide} onChange={(e) => setActHide(e.target.checked)} />Hide the comment</label>
                 <label className="block text-[12px] text-slate-600">Public reply (one per line, up to 3 — picked in turn)<textarea value={actReply} onChange={(e) => setActReply(e.target.value)} rows={2} className="mt-1 w-full rounded-lg border border-slate-200 px-2 py-1 text-[13px]" /></label>
                 <label className="block text-[12px] text-slate-600">Private message (once per person a day, within 7 days)<textarea value={actDm} onChange={(e) => setActDm(e.target.value)} rows={2} className="mt-1 w-full rounded-lg border border-slate-200 px-2 py-1 text-[13px]" /></label>
+                <fieldset className="space-y-1 rounded-lg bg-slate-50 p-2">
+                  <legend className="px-1 text-[12px] font-medium text-slate-700">AI answer from your knowledge</legend>
+                  <label className="flex items-center gap-2 text-[12px] text-slate-600"><input type="checkbox" checked={actAiPublic} onChange={(e) => setActAiPublic(e.target.checked)} />AI public reply</label>
+                  <label className="flex items-center gap-2 text-[12px] text-slate-600"><input type="checkbox" checked={actAiPrivate} onChange={(e) => setActAiPrivate(e.target.checked)} />AI private message</label>
+                  <span className="block text-[11px] text-slate-500">Sent only when every price, date and time in it is found in your knowledge and the AI is confident; otherwise it is left for a person. Needs the AI assistant set up.</span>
+                </fieldset>
                 <label className="flex items-start gap-2 text-[12px] text-slate-600"><input type="checkbox" className="mt-0.5" checked={actLead} onChange={(e) => setActLead(e.target.checked)} />
                   <span><UserPlus className="mr-1 inline h-3.5 w-3.5" aria-hidden="true" />Make a lead (one open lead per person; goes to New leads with the reason). Strangers need the private message above first.</span>
                 </label>

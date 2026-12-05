@@ -449,6 +449,8 @@ export async function recordPrivateReplyInInbox(input: {
  */
 export async function automatedPrivateReply(input: {
   accountId: string; socialCommentId: string; text: string; userId: string
+  /** The private-reply queue's drain already took this hour's budget unit. */
+  skipBudget?: boolean
 }): Promise<{ ok: true; contactId: string | null } | { ok: false; error: string }> {
   const c = await loadComment(input.accountId, input.socialCommentId)
   if (!c) return { ok: false, error: 'comment not found' }
@@ -465,7 +467,19 @@ export async function automatedPrivateReply(input: {
   }
   const auth = await channelAuth(input.accountId, c.channel)
   if (!auth) return { ok: false, error: 'channel not connected' }
-  if (!(await claimPrivateReply(input.accountId, c.id, input.userId))) return { ok: false, error: 'private reply already sent' }
+  // Viral-reel guard: Meta allows 750 private replies an hour. One unit of
+  // this hour's budget per send; with none left the reply waits in the queue
+  // (most useful first) and goes out when budget frees up.
+  // (Only a real workspace id has a budget row; every live account id is a uuid.)
+  const queue = input.skipBudget || !UUID.test(input.accountId) ? null : await import('@/lib/meta/private-reply-queue')
+  if (queue && !(await queue.takePrivateReplyBudget(input.accountId, c.channel))) {
+    const q = await queue.enqueuePrivateReply({ accountId: input.accountId, channel: c.channel, commentId: c.id, text: t.text, userId: input.userId })
+    return { ok: false, error: q.ok ? 'queued' : q.error }
+  }
+  if (!(await claimPrivateReply(input.accountId, c.id, input.userId))) {
+    await queue?.refundPrivateReplyBudget(input.accountId, c.channel)
+    return { ok: false, error: 'private reply already sent' }
+  }
   const sent = await sendPrivateReply(c, auth, t.text)
   if (!sent.ok) {
     await releasePrivateReply(input.accountId, c.id, input.userId)

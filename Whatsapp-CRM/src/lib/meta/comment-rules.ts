@@ -4,6 +4,10 @@
  * done, label, assign, a public reply (one of 1–3 variants), a private
  * message, or a lead (after the private message, which can make the
  * contact a lead needs). docs/plans/comments-inbox-plan.md §5.
+ * An AI reply (comment-concierge.ts) drafts the public reply and/or the
+ * private message from the knowledge base and sends it only when the code
+ * guard removed nothing and the knowledge matched well; otherwise the run
+ * is marked failed and the comment is left for a person.
  *
  * Safety:
  *  - A rule in 'observe' mode only records what it would have done
@@ -19,6 +23,8 @@ import { automatedPrivateReply, channelAuth, cleanText, COMMENT_TEXT_MAX, loadCo
 import { cleanPlain, isUuid } from '@/lib/meta/comment-triage'
 import { INTENTS, SENTIMENTS } from '@/lib/meta/comment-ai'
 import { emitToAccount } from '@/lib/socket'
+// Types only: the concierge (and the AI pipeline behind it) loads on first use.
+import type { CommentDrafts } from '@/lib/meta/comment-concierge'
 
 export interface RuleConditions {
   channel?: 'instagram' | 'facebook'
@@ -43,6 +49,9 @@ export interface RuleActions {
   /** Make a lead for the person (one open lead per person). Needs a
    *  contact: someone who messaged us, or the rule's own private message. */
   lead?: boolean
+  /** Drafted by the AI from the knowledge base (comment-concierge.ts) and
+   *  sent only when nothing was blocked and confidence is ≥ 0.7. */
+  ai_reply?: { public?: boolean; private?: boolean }
 }
 export interface Rule { id: string; name: string; enabled: boolean; mode: 'observe' | 'act'; conditions: RuleConditions; actions: RuleActions; created_by: string | null }
 
@@ -126,6 +135,15 @@ export function cleanRule(raw: unknown): { ok: true; name: string; mode: 'observ
   const dm = cleanPlain(a.dm, 1000)
   if (dm) actions.dm = dm
   if (a.lead === true) actions.lead = true
+  if (a.ai_reply && typeof a.ai_reply === 'object') {
+    const r = a.ai_reply as Record<string, unknown>
+    const ai: NonNullable<RuleActions['ai_reply']> = {}
+    if (r.public === true) ai.public = true
+    if (r.private === true) ai.private = true
+    if (ai.public || ai.private) actions.ai_reply = ai
+  }
+  if (actions.ai_reply?.public && actions.reply) return { ok: false, error: 'Choose either your own public replies or an AI public reply, not both.' }
+  if (actions.ai_reply?.private && actions.dm) return { ok: false, error: 'Choose either your own private message or an AI private message, not both.' }
 
   const hasCondition = Object.keys(conditions).filter((k) => k !== 'match').length > 0
   if (!hasCondition) return { ok: false, error: 'Add at least one condition (a keyword, a link, an AI reading, a post…).' }
@@ -206,6 +224,53 @@ export async function leadFromComment(accountId: string, commentId: string, rule
   return outcome.created || /open lead/.test(outcome.detail)
 }
 
+/** Posts a rule's public reply under the comment and records it on the card. */
+/** Posts a rule's public reply; returns the text actually posted, or null. */
+async function postRuleReply(accountId: string, commentId: string, ruleId: string, text: string, opts: { privateToo?: boolean } = {}): Promise<string | null> {
+  const c = await loadComment(accountId, commentId)
+  const auth = c ? await channelAuth(accountId, c.channel) : null
+  if (!c || !auth) return null
+  // A viral spike (private replies queued near Meta's hourly cap): when this
+  // rule also sends a private message, the public reply becomes the
+  // business's short "check your DM" text, if set — never a false promise.
+  const spike = opts.privateToo
+    ? await import('@/lib/meta/private-reply-queue').then((m) => m.spikePublicReply(accountId, c.channel)).catch(() => null)
+    : null
+  const t = cleanText(typeof spike === 'string' && spike.trim() ? spike : text, COMMENT_TEXT_MAX[c.channel])
+  if (!t.ok) return null
+  const r = await replyPublicly(c, auth, t.text)
+  if (!r.ok) return null
+  const entry = JSON.stringify([{ id: r.replyId, text: t.text, by: null, rule: ruleId, at: new Date().toISOString() }])
+  await prisma.$executeRaw`UPDATE social_comments SET replies = replies || ${entry}::jsonb, first_response_at = COALESCE(first_response_at, now()) WHERE id = ${commentId}::uuid AND account_id = ${accountId}::uuid`
+  return t.text
+}
+
+/** A rule's private message. The hourly budget / queue (viral-reel guard)
+ *  is applied inside automatedPrivateReply, for every automatic sender. */
+async function rulePrivateReply(accountId: string, commentId: string, text: string, userId: string): Promise<boolean> {
+  const r = await automatedPrivateReply({ accountId, socialCommentId: commentId, text, userId })
+  // Queued past Meta's hourly cap: it will go out, so this run is not a failure.
+  return r.ok || r.error === 'queued'
+}
+
+/** At most this many AI comment drafts per workspace per hour (a viral post
+ *  must not spend the month's AI budget in an hour). */
+export const AI_DRAFTS_PER_HOUR = 300
+async function aiDraftsLeftThisHour(accountId: string): Promise<boolean> {
+  const rows = await prisma.$queryRaw<{ n: number }[]>`
+    SELECT count(*)::int AS n FROM comment_ai_drafts WHERE account_id = ${accountId}::uuid AND created_at > now() - interval '1 hour'`.catch(() => [] as { n: number }[])
+  return (rows[0]?.n ?? 0) < AI_DRAFTS_PER_HOUR
+}
+
+/** Another rule already answered this comment with an AI reply of this kind
+ *  (the run key is per rule, so this keeps it to once per comment). */
+async function aiAlreadyRan(accountId: string, commentId: string, ruleId: string, action: string): Promise<boolean> {
+  const rows = await prisma.$queryRaw<{ n: number }[]>`
+    SELECT 1::int AS n FROM comment_rule_runs WHERE account_id = ${accountId}::uuid AND comment_id = ${commentId}::uuid
+      AND action = ${action} AND rule_id <> ${ruleId}::uuid AND observed = false AND ok = true LIMIT 1`.catch(() => [] as { n: number }[])
+  return rows.length > 0
+}
+
 const markFailed = (runId: string) => prisma.$executeRaw`UPDATE comment_rule_runs SET ok = false WHERE id = ${runId}::uuid`.catch(() => 0)
 
 /** Runs every enabled rule against one new comment. Never throws. */
@@ -245,24 +310,41 @@ export async function runCommentRules(accountId: string, commentId: string): Pro
         return (await prisma.$executeRaw`UPDATE social_comments SET assigned_to = ${member.user_id}::uuid WHERE id = ${commentId}::uuid AND account_id = ${accountId}::uuid AND assigned_to IS NULL`) > 0
       }])
       if (a.reply?.length) todo.push(['reply', async () => {
-        const c = await loadComment(accountId, commentId)
-        const auth = c ? await channelAuth(accountId, c.channel) : null
-        if (!c || !auth) return false
         // Rotate the variants so the same words are not posted under every comment.
         const text = a.reply![Math.floor(Math.random() * a.reply!.length)]
-        const t = cleanText(text, COMMENT_TEXT_MAX[c.channel])
-        if (!t.ok) return false
-        const r = await replyPublicly(c, auth, t.text)
-        if (!r.ok) return false
-        const entry = JSON.stringify([{ id: r.replyId, text: t.text, by: null, rule: rule.id, at: new Date().toISOString() }])
-        await prisma.$executeRaw`UPDATE social_comments SET replies = replies || ${entry}::jsonb, first_response_at = COALESCE(first_response_at, now()) WHERE id = ${commentId}::uuid AND account_id = ${accountId}::uuid`
-        return true
+        return (await postRuleReply(accountId, commentId, rule.id, text, { privateToo: Boolean(a.dm || a.ai_reply?.private) })) !== null
       }])
-      if (a.dm && rule.created_by) todo.push(['dm', async () => {
-        const r = await automatedPrivateReply({ accountId, socialCommentId: commentId, text: a.dm!, userId: rule.created_by! })
-        return r.ok
-      }])
-      // After the private message, which may have made the contact.
+      if (a.dm && rule.created_by) todo.push(['dm', () => rulePrivateReply(accountId, commentId, a.dm!, rule.created_by!)])
+      // AI replies: after the fixed private message, before the lead (an AI
+      // private message can make the contact a lead needs). Drafted once for
+      // both, only when acting; each sent only when clean and confident.
+      const ai = a.ai_reply
+      if (ai?.public || (ai?.private && rule.created_by)) {
+        let drafted: Promise<CommentDrafts> | null = null
+        const concierge = () => import('@/lib/meta/comment-concierge')
+        const drafts = () => (drafted ??= concierge().then((m) => m.draftCommentReplies(accountId, commentId, {
+          modes: { public: Boolean(ai.public), private: Boolean(ai.private && rule.created_by) },
+          userId: rule.created_by,
+        })))
+        const aiRun = (mode: 'public' | 'private', send: (text: string) => Promise<string | null>) => async () => {
+          const action = mode === 'public' ? 'ai_public' : 'ai_private'
+          if (await aiAlreadyRan(accountId, commentId, rule.id, action)) return false
+          if (!drafted && !(await aiDraftsLeftThisHour(accountId))) return false
+          const m = await concierge()
+          const d = (await drafts())[mode]
+          const log = (sent: boolean, reason: string) => m.logCommentDraft({ accountId, commentId, ruleId: rule.id, mode, draft: d, sent, reason })
+          if (!d || !d.text.trim()) { await log(false, 'no_draft'); return false }
+          if (d.blocked.length) { await log(false, 'blocked'); return false }
+          if (!m.isSendable(d)) { await log(false, 'low_confidence'); return false }
+          const posted = await send(d.text)
+          // Log what really went out (during a spike the public text differs).
+          await m.logCommentDraft({ accountId, commentId, ruleId: rule.id, mode, draft: posted && posted !== d.text ? { ...d, text: posted } : d, sent: Boolean(posted), reason: posted ? 'sent' : 'send_failed' })
+          return Boolean(posted)
+        }
+        if (ai.public) todo.push(['ai_public', aiRun('public', (text) => postRuleReply(accountId, commentId, rule.id, text, { privateToo: Boolean(a.dm || ai.private) }))])
+        if (ai.private && rule.created_by) todo.push(['ai_private', aiRun('private', async (text) => ((await rulePrivateReply(accountId, commentId, text, rule.created_by!)) ? text : null))])
+      }
+      // After the private messages, which may have made the contact.
       if (a.lead) todo.push(['lead', () => leadFromComment(accountId, commentId, rule, facts)])
       for (const [action, run] of todo) {
         const runId = await claimRun(accountId, rule.id, commentId, action, observed)

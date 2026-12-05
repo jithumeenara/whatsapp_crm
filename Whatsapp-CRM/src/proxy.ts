@@ -104,6 +104,11 @@ const PUBLIC_PREFIXES = [
   // exports POST only and rate-limits per address and per link.
   '/v/',
   '/api/v/',
+  // A giveaway's public proof page and its hashed entry list
+  // (src/app/g/[token]). Read-only, GET only; the random 192-bit token is
+  // the only lookup, nothing shows before the draw is closed, and the
+  // page rate-limits per address. No raw Meta ids or contact data.
+  '/g/',
   // Website chat (src/lib/webchat). Visitors have no account here. The
   // routes check the widget key, a bearer session token for anything
   // about a conversation, the origin, and their own rate limits; the
