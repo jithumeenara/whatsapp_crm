@@ -36,6 +36,7 @@ import {
   UserPlus,
   UserCheck as FollowIcon,
   Shuffle,
+  Timer,
 } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
@@ -71,6 +72,14 @@ import {
   abSplitProblem,
   readVariantsLenient,
 } from "@/lib/automations/ab-split"
+import {
+  WAIT_OUTCOMES,
+  WAIT_OUTCOME_HINTS,
+  WAIT_OUTCOME_LABELS,
+  readWaitOutcomes,
+  waitOutcomeProblem,
+  type WaitOutcome,
+} from "@/lib/automations/wait-outcome-config"
 import { MATCH_MODE_LABELS, type MatchMode } from "@/lib/leads/keyword-match"
 
 // ------------------------------------------------------------
@@ -122,6 +131,7 @@ const STEP_META: Record<AutomationStepType, StepMeta> = {
   create_lead: { label: "Create Lead", icon: UserPlus, border: "border-l-violet-500" },
   follow_gate: { label: "Follow gate (comment → follow → link)", icon: FollowIcon, border: "border-l-pink-500" },
   ab_split: { label: "A/B split", icon: Shuffle, border: "border-l-amber-500" },
+  wait_outcome: { label: "Wait for outcome", icon: Timer, border: "border-l-amber-500" },
 }
 
 const ADDABLE_STEPS: AutomationStepType[] = [
@@ -132,6 +142,7 @@ const ADDABLE_STEPS: AutomationStepType[] = [
   "assign_conversation",
   "update_contact_field",
   "wait",
+  "wait_outcome",
   "condition",
   "ab_split",
   "send_webhook",
@@ -162,7 +173,7 @@ const TRIGGER_OPTIONS: { value: AutomationTriggerType; label: string; hint: stri
 ]
 
 function blankBranches(type: AutomationStepType): Record<string, BuilderStep[]> | undefined {
-  if (type === "condition") return { yes: [], no: [] }
+  if (type === "condition" || type === "wait_outcome") return { yes: [], no: [] }
   if (type === "ab_split") return { v0: [], v1: [] }
   return undefined
 }
@@ -193,6 +204,8 @@ function blankConfig(type: AutomationStepType): Record<string, unknown> {
       return { amount: 1, unit: "hours" }
     case "condition":
       return { subject: "tag_presence", operand: "", value: "" }
+    case "wait_outcome":
+      return { outcomes: ["replied"], amount: 1, unit: "days" }
     case "ab_split":
       return { variants: [{ label: "A", weight: 50 }, { label: "B", weight: 50 }], seed: crypto.randomUUID() }
     case "send_webhook":
@@ -1236,10 +1249,11 @@ function StepRenderer({
   const expanded = props.expandedId === step.cid
   const isCondition = step.step_type === "condition"
   const isSplit = step.step_type === "ab_split"
+  const isOutcome = step.step_type === "wait_outcome"
   // Card widths on mobile fill the full canvas column (max-w-2xl px-4
   // still keeps them reasonable). On sm+ the original fixed widths
   // come back so the flow visual stays recognisable.
-  const width = isCondition || isSplit
+  const width = isCondition || isSplit || isOutcome
     ? "w-full max-w-[400px] sm:w-[400px]"
     : "w-full max-w-[320px] sm:w-80"
 
@@ -1263,7 +1277,7 @@ function StepRenderer({
             </div>
             <div className="min-w-0 flex-1">
               <div className="text-[11px] uppercase tracking-wide text-slate-500">
-                {isCondition ? "Condition" : isSplit ? "Split" : step.step_type === "wait" ? "Wait" : "Action"}
+                {isCondition ? "Condition" : isSplit ? "Split" : isOutcome || step.step_type === "wait" ? "Wait" : "Action"}
               </div>
               <div className="truncate text-sm font-medium text-slate-800">{meta.label}</div>
               <div className="truncate text-[11px] text-slate-500">{previewFor(step)}</div>
@@ -1315,6 +1329,15 @@ function StepRenderer({
         {isCondition && (
           <ConditionBranches step={step} parentPath={path} {...props} />
         )}
+        {isOutcome && (
+          <ConditionBranches
+            step={step}
+            parentPath={path}
+            yesLabel="Happened"
+            noLabel="Time ran out"
+            {...props}
+          />
+        )}
         {isSplit && <SplitBranches step={step} parentPath={path} {...props} />}
       </div>
 
@@ -1328,10 +1351,14 @@ function StepRenderer({
 function ConditionBranches({
   step,
   parentPath,
+  yesLabel = "Yes",
+  noLabel = "No",
   ...props
 }: {
   step: BuilderStep
   parentPath: StepPath
+  yesLabel?: string
+  noLabel?: string
 } & Omit<StepListProps, "steps" | "parentPath">) {
   const yes = step.branches?.yes ?? []
   const no = step.branches?.no ?? []
@@ -1351,10 +1378,10 @@ function ConditionBranches({
     // cram each branch to ~170px which is too narrow for the nested
     // cards. Two-column grid returns on sm+.
     <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
-      <BranchColumn label="Yes" color="text-primary">
+      <BranchColumn label={yesLabel} color="text-primary">
         <StepList {...props} steps={yes} parentPath={yesPath} />
       </BranchColumn>
-      <BranchColumn label="No" color="text-rose-400">
+      <BranchColumn label={noLabel} color="text-rose-400">
         <StepList {...props} steps={no} parentPath={noPath} />
       </BranchColumn>
     </div>
@@ -1386,6 +1413,76 @@ function SplitBranches({
         )
       })}
     </div>
+  )
+}
+
+function WaitOutcomeEditor({
+  step,
+  onChange,
+}: {
+  step: BuilderStep
+  onChange: (next: BuilderStep) => void
+}) {
+  const chosen = readWaitOutcomes(step.step_config)
+  const cfg = step.step_config
+  const unit = cfg.unit === "hours" ? "hours" : "days"
+  const problem = waitOutcomeProblem(cfg)
+
+  function set(patch: Record<string, unknown>) {
+    onChange({ ...step, step_config: { ...cfg, ...patch } })
+  }
+  function toggle(o: WaitOutcome) {
+    const next = chosen.includes(o) ? chosen.filter((x) => x !== o) : [...chosen, o]
+    set({ outcomes: WAIT_OUTCOMES.filter((x) => next.includes(x)) })
+  }
+
+  return (
+    <>
+      <fieldset className="mb-3">
+        <legend className="mb-1 block text-xs font-medium text-slate-500">Wait until any of these happens</legend>
+        {WAIT_OUTCOMES.map((o) => (
+          <label key={o} className="mb-1.5 flex cursor-pointer items-start gap-2">
+            <input
+              type="checkbox"
+              checked={chosen.includes(o)}
+              onChange={() => toggle(o)}
+              className="mt-0.5 accent-violet-600"
+            />
+            <span className="min-w-0 text-sm text-slate-800">
+              {WAIT_OUTCOME_LABELS[o]}
+              <span className="block text-[11px] leading-relaxed text-slate-500">{WAIT_OUTCOME_HINTS[o]}</span>
+            </span>
+          </label>
+        ))}
+      </fieldset>
+      <div className="grid grid-cols-2 gap-2">
+        <FieldBlock label="Wait up to">
+          <Input
+            type="number"
+            inputMode="numeric"
+            min={1}
+            value={typeof cfg.amount === "number" && Number.isFinite(cfg.amount) ? cfg.amount : ""}
+            onChange={(e) => set({ amount: e.target.value === "" ? 0 : Math.max(0, Number(e.target.value) || 0) })}
+            className="bg-slate-100 text-slate-800"
+          />
+        </FieldBlock>
+        <FieldBlock label="Unit">
+          <select
+            value={unit}
+            onChange={(e) => set({ unit: e.target.value })}
+            className="w-full rounded-md border border-slate-200 bg-slate-100 px-2 py-1.5 text-sm text-slate-800"
+          >
+            <option value="hours">Hours</option>
+            <option value="days">Days</option>
+          </select>
+        </FieldBlock>
+      </div>
+      <p className="mt-1 text-[11px] leading-relaxed text-slate-500">
+        Counts only what happens after this step starts. Steps under <strong>Happened</strong> run as soon
+        as it does; steps under <strong>Time ran out</strong> run when the wait ends (1 hour to 30 days).
+      </p>
+      {problem && <p className="mt-1 text-[11px] text-rose-500" role="alert">{problem}</p>}
+    </>
   )
 }
 
@@ -1702,6 +1799,8 @@ function StepEditor({
       )
     case "ab_split":
       return <AbSplitEditor step={step} onChange={onChange} />
+    case "wait_outcome":
+      return <WaitOutcomeEditor step={step} onChange={onChange} />
     case "send_webhook":
       return (
         <>
@@ -2073,6 +2172,11 @@ function previewFor(step: BuilderStep): string {
       return `${step.step_config.amount ?? "?"} ${step.step_config.unit ?? ""}`
     case "condition":
       return `when ${step.step_config.subject ?? "?"}`
+    case "wait_outcome": {
+      const picked = readWaitOutcomes(step.step_config)
+      if (picked.length === 0) return "choose what to wait for"
+      return `${picked.join(" or ")}, up to ${step.step_config.amount ?? "?"} ${step.step_config.unit ?? ""}`
+    }
     case "ab_split": {
       const vs = readVariantsLenient(step.step_config)
       return vs.map((v) => `${v.label || "?"} ${v.weight}%`).join(" / ") || "set the variants"
@@ -2298,7 +2402,7 @@ export function fromServerSteps(nodes: ServerStepNode[]): BuilderStep[] {
     step_type: n.step_type as AutomationStepType,
     step_config: n.step_config ?? {},
     branches:
-      n.step_type === "condition"
+      n.step_type === "condition" || n.step_type === "wait_outcome"
         ? {
             yes: fromServerSteps(n.branches?.yes ?? []),
             no: fromServerSteps(n.branches?.no ?? []),

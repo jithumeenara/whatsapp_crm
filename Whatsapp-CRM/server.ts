@@ -290,6 +290,16 @@ app.prepare().then(() => {
 
   // "Time-based" automations: a due slot is claimed in automation_time_runs,
   // then run (src/lib/automations/time-based-sweep.ts). Loaded on demand.
+  // Automation runs waiting on a "wait" or "wait for outcome" step: resumed
+  // here every minute (src/lib/automations/resume-due.ts), so no outside
+  // pinger is needed. Claimed row by row, so never run twice.
+  const resumeRunsOnce = singleFlight(() => import("./src/lib/automations/resume-due").then((m) => m.resumeDueAutomationRuns()));
+  every(() => {
+    resumeRunsOnce().catch((err) => {
+      console.error("[automations] resume sweep failed:", err);
+    });
+  }, 60_000);
+
   const timeBasedOnce = singleFlight(() => import("./src/lib/automations/time-based-sweep").then((m) => m.sweepTimeBasedAutomations()));
   every(() => {
     timeBasedOnce().catch((err) => {

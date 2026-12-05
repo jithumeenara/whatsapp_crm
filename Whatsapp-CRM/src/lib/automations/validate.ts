@@ -1,6 +1,7 @@
 import { validateTimeBasedConfig } from '@/lib/automations/time-based-config'
 import type { AutomationTriggerType } from '@/types'
 import { AB_BRANCH_KEYS, abSplitProblem } from '@/lib/automations/ab-split'
+import { waitOutcomeProblem } from '@/lib/automations/wait-outcome'
 import { CARD_TEXT_MAX, CONTENT_TEXT_MAX, LABEL_MAX, isFileId, safeContentUrl } from '@/lib/meta/follow-gate-logic'
 
 // ------------------------------------------------------------
@@ -50,7 +51,7 @@ function flatten(steps: StepLike[], prefix: string, out: Array<{ step: StepLike;
   steps.forEach((s, i) => {
     const path = `${prefix}steps[${i}]`
     out.push({ step: s, path })
-    if (s.step_type === 'condition' && s.branches) {
+    if ((s.step_type === 'condition' || s.step_type === 'wait_outcome') && s.branches) {
       if (s.branches.yes) flatten(s.branches.yes, `${path}.yes.`, out)
       if (s.branches.no) flatten(s.branches.no, `${path}.no.`, out)
     }
@@ -89,7 +90,7 @@ function walk(steps: StepLike[], prefix: string, issues: ValidationIssue[]): voi
   steps.forEach((s, i) => {
     const path = `${prefix}steps[${i}]`
     validateOne(s, path, issues)
-    if (s.step_type === 'condition' && s.branches) {
+    if ((s.step_type === 'condition' || s.step_type === 'wait_outcome') && s.branches) {
       if (s.branches.yes) walk(s.branches.yes, `${path}.yes.`, issues)
       if (s.branches.no) walk(s.branches.no, `${path}.no.`, issues)
     }
@@ -165,6 +166,11 @@ function validateOne(step: StepLike, path: string, issues: ValidationIssue[]): v
     case 'ab_split': {
       const problem = abSplitProblem(c)
       if (problem) issues.push({ path: `${path}.variants`, message: problem })
+      break
+    }
+    case 'wait_outcome': {
+      const problem = waitOutcomeProblem(c)
+      if (problem) issues.push({ path: `${path}.outcomes`, message: problem })
       break
     }
     case 'send_webhook':

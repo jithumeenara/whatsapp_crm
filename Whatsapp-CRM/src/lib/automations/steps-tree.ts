@@ -101,7 +101,7 @@ export async function insertSteps(
           : (s.step_config ?? {})) as unknown as Prisma.InputJsonValue,
         position: idx,
       })
-      if (s.step_type === 'condition' && s.branches) {
+      if ((s.step_type === 'condition' || s.step_type === 'wait_outcome') && s.branches) {
         if (s.branches.yes) walk(s.branches.yes, id, 'yes')
         if (s.branches.no) walk(s.branches.no, id, 'no')
       }

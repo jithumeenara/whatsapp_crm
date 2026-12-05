@@ -25,6 +25,16 @@ import { postAutomationWebhook } from './send-webhook'
 import { agentRecordWritten } from '@/lib/audit/actors'
 import { automatedPrivateReply } from '@/lib/meta/social-comments'
 import { mediaScopeMatches } from '@/lib/meta/follow-gate-logic'
+import {
+  WAIT_OUTCOME_LABELS,
+  findOutcome,
+  readWaitOutcomeState,
+  readWaitOutcomes,
+  waitOutcomeDurationMs,
+  waitOutcomePollMs,
+  waitOutcomeProblem,
+  type WaitOutcomeState,
+} from './wait-outcome'
 import { abBranchKey, abLogDetail, abSeed, chooseVariant, readVariants } from './ab-split'
 
 /** The audit log's record of what an automation step wrote: actor
@@ -138,6 +148,19 @@ export async function resumePendingExecution(pending: {
     await markPending(pending.id, 'failed')
     return
   }
+  // Switched off since the run started waiting: it does not continue.
+  if (!automation.is_active) {
+    await markPending(pending.id, 'cancelled')
+    return
+  }
+
+  // A "wait for outcome" run is looked at again and again until something
+  // happens or the time runs out; it has its own resume.
+  const waitState = readWaitOutcomeState(pending.context)
+  if (waitState) {
+    await resumeOutcomeWait(pending, automation as unknown as Automation, waitState)
+    return
+  }
 
   try {
     await executeStepsFrom({
@@ -153,6 +176,94 @@ export async function resumePendingExecution(pending: {
     await markPending(pending.id, 'done')
   } catch (err) {
     console.error('[automations] resume failed:', err)
+    await markPending(pending.id, 'failed')
+  }
+}
+
+/**
+ * One look at a run waiting for an outcome (the cron claimed the row as
+ * 'running'): an outcome since the start continues the 'yes' branch, the
+ * deadline passing continues 'no', anything else puts the row back to
+ * 'pending' for the next look.
+ *
+ * Exactly once: the decision is taken by flipping the row from 'running' to
+ * 'done' with a conditional update; only the caller that changed a row goes
+ * on, so two sweeps holding the same row cannot both continue it.
+ */
+async function resumeOutcomeWait(
+  pending: Parameters<typeof resumePendingExecution>[0],
+  automation: Automation,
+  state: WaitOutcomeState,
+): Promise<void> {
+  const { wait_outcome: _state, ...context } = (pending.context ?? {}) as AutomationContext & { wait_outcome?: unknown }
+  void _state
+  const step = await prisma.automationStep.findFirst({
+    where: { id: state.step_id, automation_id: pending.automation_id },
+  })
+  if (!step || step.step_type !== 'wait_outcome' || !pending.contact_id) {
+    console.error('[automations] wait_outcome resume: step or contact missing', pending.id)
+    await markPending(pending.id, 'failed')
+    return
+  }
+
+  const deadline = new Date(state.deadline)
+  const now = new Date()
+  let outcome: Awaited<ReturnType<typeof findOutcome>> = null
+  let checked = true
+  try {
+    outcome = await findOutcome({
+      accountId: pending.account_id,
+      contactId: pending.contact_id,
+      outcomes: state.outcomes,
+      since: new Date(state.started_at),
+      until: deadline,
+    })
+  } catch (err) {
+    // A database blip must not decide the run: look again next time.
+    checked = false
+    console.error('[automations] wait_outcome check failed:', err)
+  }
+
+  if (!outcome && (!checked || now < deadline)) {
+    const total = deadline.getTime() - Date.parse(state.started_at)
+    const next = Math.min(deadline.getTime(), now.getTime() + waitOutcomePollMs(total))
+    await prisma.automationPendingExecution.updateMany({
+      where: { id: pending.id, status: 'running' },
+      data: { status: 'pending', run_at: new Date(Math.max(next, now.getTime() + 1_000)) },
+    })
+    return
+  }
+
+  const decided = await prisma.automationPendingExecution.updateMany({
+    where: { id: pending.id, status: 'running' },
+    data: { status: 'done' },
+  })
+  if (decided.count === 0) return
+
+  const branch: AutomationBranchKey = outcome ? 'yes' : 'no'
+  try {
+    await appendResults(pending.log_id, [{
+      step_id: step.id,
+      step_type: 'wait_outcome',
+      status: 'success',
+      detail: outcome ? `happened: ${outcome} (${WAIT_OUTCOME_LABELS[outcome]})` : 'timed out: nothing happened in time',
+    }], null, null)
+    const common = {
+      automation,
+      contactId: pending.contact_id,
+      context,
+      logId: pending.log_id,
+      triggerEvent: 'resumed_wait',
+    }
+    await executeStepsFrom({ ...common, parentStepId: step.id, branch, startPosition: 0 })
+    await executeStepsFrom({
+      ...common,
+      parentStepId: pending.parent_step_id,
+      branch: pending.branch,
+      startPosition: pending.next_step_position,
+    })
+  } catch (err) {
+    console.error('[automations] wait_outcome continue failed:', err)
     await markPending(pending.id, 'failed')
   }
 }
@@ -257,6 +368,41 @@ async function executeStepsFrom(args: ExecuteArgs): Promise<void> {
         results.push({ step_id: step.id, step_type: 'condition', status: 'success', detail: `branch=${taken ? 'yes' : 'no'}` })
         await executeStepsFrom({ ...args, parentStepId: step.id, branch: taken ? 'yes' : 'no', startPosition: 0, logId: args.logId })
         continue
+      }
+
+      if (step.step_type === 'wait_outcome') {
+        const problem = waitOutcomeProblem(step.step_config)
+        if (problem) throw new Error(`wait_outcome: ${problem}`)
+        if (!args.contactId) throw new Error('wait_outcome needs a contact')
+        const outcomes = readWaitOutcomes(step.step_config)
+        const durationMs = waitOutcomeDurationMs(step.step_config) as number
+        const startedAt = new Date()
+        const deadline = new Date(startedAt.getTime() + durationMs)
+        const state: WaitOutcomeState = {
+          step_id: step.id,
+          started_at: startedAt.toISOString(),
+          deadline: deadline.toISOString(),
+          outcomes,
+        }
+        await prisma.automationPendingExecution.create({
+          data: {
+            automation_id: args.automation.id,
+            account_id: args.automation.account_id,
+            user_id: args.automation.user_id,
+            contact_id: args.contactId,
+            log_id: args.logId,
+            parent_step_id: args.parentStepId,
+            branch: args.branch,
+            next_step_position: step.position + 1,
+            context: { ...args.context, wait_outcome: state } as unknown as Prisma.InputJsonValue,
+            run_at: new Date(Math.min(deadline.getTime(), startedAt.getTime() + waitOutcomePollMs(durationMs))),
+            status: 'pending',
+          },
+        })
+        results.push({ step_id: step.id, step_type: 'wait_outcome', status: 'success', detail: `waiting for ${outcomes.join(' or ')}, until ${deadline.toISOString()}` })
+        status = 'partial'
+        await appendResults(args.logId, results, status, errorMessage)
+        return
       }
 
       if (step.step_type === 'ab_split') {
@@ -668,6 +814,6 @@ async function finalizeLog(
   })
 }
 
-async function markPending(id: string, status: 'done' | 'failed') {
+async function markPending(id: string, status: 'done' | 'failed' | 'cancelled') {
   await prisma.automationPendingExecution.update({ where: { id }, data: { status } })
 }

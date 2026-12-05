@@ -29,7 +29,7 @@ function toSteps(raw: unknown, depth = 0): BuilderStep[] {
         const branches: Record<string, BuilderStep[]> = {}
         for (let k = 0; k < Math.min(Math.max(n, 2), 4); k++) branches[`v${k}`] = toSteps(s.branches?.[`v${k}`], depth + 1)
         step.branches = branches
-      } else if (s.step_type === 'condition' || s.branches) {
+      } else if (s.step_type === 'condition' || s.step_type === 'wait_outcome' || s.branches) {
         step.branches = { yes: toSteps(s.branches?.yes, depth + 1), no: toSteps(s.branches?.no, depth + 1) }
       }
       return step

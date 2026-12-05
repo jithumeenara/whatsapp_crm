@@ -626,7 +626,9 @@ export type AutomationStepType =
   /** Comment trigger only: private-reply card → tap → follow check → one-time content link. */
   | 'follow_gate'
   /** Splits runs by percentage into 2-4 branches (src/lib/automations/ab-split.ts). */
-  | 'ab_split';
+  | 'ab_split'
+  /** Waits for a real outcome (reply, payment, registration, booking) for up to N hours/days; branches yes / no (src/lib/automations/wait-outcome.ts). */
+  | 'wait_outcome';
 
 /** Where a child step hangs under its parent: yes/no for a condition, v0-v3 for an A/B split. */
 export type AutomationBranchKey = 'yes' | 'no' | 'v0' | 'v1' | 'v2' | 'v3';
@@ -708,6 +710,12 @@ export interface UpdateContactFieldStepConfig {
   value: string;
 }
 
+
+export interface WaitOutcomeStepConfig {
+  outcomes: Array<'replied' | 'paid' | 'registered' | 'booked'>;
+  amount: number;
+  unit: 'hours' | 'days';
+}
 
 export interface WaitStepConfig {
   amount: number;
