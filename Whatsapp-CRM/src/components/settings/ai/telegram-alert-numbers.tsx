@@ -104,6 +104,10 @@ export function TelegramAlertNumbers() {
           : 'Add a number, then send its link to that person. They open it on Telegram, tap Start and share their number — it must be the number entered here. Until then the Admin Chat recipients above are used.'}
       </p>
 
+      <p className="mt-1 text-[11.5px] leading-relaxed text-amber-700">
+        These numbers get the customer&apos;s name, number and message. When someone leaves, remove their number here — removing a team member does not unlink it.
+      </p>
+
       {!botConnected && (
         <p className="mt-1.5 text-[11.5px] text-amber-700" role="status">Connect a Telegram bot first (Settings → Channels → Telegram).</p>
       )}

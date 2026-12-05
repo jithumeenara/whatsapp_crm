@@ -38,8 +38,10 @@ export function samePhone(entered: string, reported: string): boolean {
   const a = entered.replace(/\D/g, '')
   const b = reported.replace(/\D/g, '')
   if (!a || !b) return false
-  const n = Math.min(10, a.length, b.length)
-  return n >= 8 && a.slice(-n) === b.slice(-n)
+  // Fewer than 10 digits on either side: only the exact number counts
+  // (8–9 trailing digits could belong to a number in another country).
+  if (a.length < 10 || b.length < 10) return a === b
+  return a.slice(-10) === b.slice(-10)
 }
 
 export function hashCode(code: string): string {
@@ -137,6 +139,7 @@ export async function handleAlertEnrolment(a: {
     const rows = await prisma.$queryRaw<Array<{ id: string; name: string }>>(
       Prisma.sql`UPDATE telegram_alert_numbers SET telegram_user_id = ${a.fromId}, telegram_chat_id = ${a.chatId}, updated_at = now()
                  WHERE account_id = ${a.accountId}::uuid AND code_hash = ${hashCode(code)} AND code_expires_at > now() AND verified_at IS NULL
+                   AND (telegram_user_id IS NULL OR telegram_user_id = ${a.fromId})
                  RETURNING id::text AS id, name`,
     ).catch(() => [] as Array<{ id: string; name: string }>)
     if (rows.length === 0) {

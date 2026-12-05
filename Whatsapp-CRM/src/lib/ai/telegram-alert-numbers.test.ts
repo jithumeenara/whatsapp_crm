@@ -39,6 +39,9 @@ describe('numbers', () => {
     expect(samePhone('9876543210', '+919876543210')).toBe(true)
     expect(samePhone('919876543210', '919876543210')).toBe(true)
     expect(samePhone('9876543210', '+919876543211')).toBe(false)
+    // Review: 8–9 typed digits must not match any number that merely ends in them.
+    expect(samePhone('76543210', '+449876543210')).toBe(false)
+    expect(samePhone('76543210', '76543210')).toBe(true)
   })
   it('only its own start payloads are recognised', () => {
     expect(isAlertStartPayload('al' + 'a'.repeat(24))).toBe(true)
