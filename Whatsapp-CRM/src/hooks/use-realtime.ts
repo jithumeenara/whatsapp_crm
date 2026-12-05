@@ -85,6 +85,8 @@ interface UseRealtimeOptions {
   onCallEvent?: (event: CallRealtimeEvent) => void;
   onPresenceEvent?: (event: PresenceEvent) => void;
   onOfferEvent?: (event: OfferEvent) => void;
+  /** A comment arrived or changed (Instagram/Facebook). Payload: { id }. */
+  onSocialCommentEvent?: (event: { id?: string }) => void;
   enabled?: boolean;
 }
 
@@ -109,6 +111,7 @@ export function useRealtime({
   onCallEvent,
   onPresenceEvent,
   onOfferEvent,
+  onSocialCommentEvent,
   enabled = true,
 }: UseRealtimeOptions) {
   const { accountId } = useAuth();
@@ -121,7 +124,9 @@ export function useRealtime({
   const onCallRef = useRef(onCallEvent);
   const onPresenceRef = useRef(onPresenceEvent);
   const onOfferRef = useRef(onOfferEvent);
+  const onSocialCommentRef = useRef(onSocialCommentEvent);
   useEffect(() => {
+    onSocialCommentRef.current = onSocialCommentEvent;
     onMessageRef.current = onMessageEvent;
     onConversationRef.current = onConversationEvent;
     onLeadRef.current = onLeadEvent;
@@ -171,9 +176,14 @@ export function useRealtime({
       onOfferRef.current?.(event);
     };
 
+    const handleSocialComment = (event: { id?: string }) => {
+      onSocialCommentRef.current?.(event);
+    };
+
     if (socket.connected) {
       handleConnect();
     }
+    socket.on("social_comment", handleSocialComment);
 
     socket.on("connect", handleConnect);
     socket.on("disconnect", handleDisconnect);
@@ -195,6 +205,7 @@ export function useRealtime({
       socket.off("call", handleCall);
       socket.off("presence", handlePresence);
       socket.off("offer", handleOffer);
+      socket.off("social_comment", handleSocialComment);
       // No "leave_account" here. The socket is shared by every component
       // using this hook (the Inbox, the call popup, the alerts); leaving
       // the room when one of them unmounted cut the others off silently —

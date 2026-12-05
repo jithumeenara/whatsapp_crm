@@ -5,7 +5,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/comp
 import { usePathname, useRouter } from "next/navigation";
 import { useMemo, useEffect, useRef, useState } from "react";
 import { useAuth } from "@/hooks/use-auth";
-import { useTotalUnread } from "@/hooks/use-total-unread";
+import { useUnreadBadges } from "@/hooks/use-total-unread";
 import {
   ChevronLeft,
   ChevronRight,
@@ -71,7 +71,13 @@ export function SidebarV2({
 }: SidebarV2Props) {
   const pathname = usePathname();
   const { profile, account, accountRole, signOut } = useAuth();
-  const totalUnread = useTotalUnread();
+  const badges = useUnreadBadges();
+  // "WhatsApp 3 · Instagram 2" for the Inbox tooltip.
+  const CHANNEL_NAMES: Record<string, string> = { whatsapp: "WhatsApp", instagram: "Instagram", facebook: "Messenger", telegram: "Telegram", website: "Website", sms: "SMS", email: "Email", rcs: "RCS" };
+  const inboxBreakdown = Object.entries(badges.byChannel)
+    .sort((a, b) => b[1] - a[1])
+    .map(([k, n]) => `${CHANNEL_NAMES[k] ?? k} ${n}`)
+    .join(" · ");
   // "Restricted" = agent or below. This was `accountRole === "agent"`,
   // which let a viewer — the LOWEST role, read-only — see the full nav
   // plus the Settings entry that agents are deliberately denied. Anything
@@ -208,15 +214,21 @@ export function SidebarV2({
                     const isActive =
                       pathname === item.href ||
                       (item.href !== "/dashboard" && pathname.startsWith(item.href));
-                    const isInbox = item.href === "/inbox";
-                    const showBadge = isInbox && totalUnread > 0;
+                    // Inbox: chats with unread messages; Comments: comments awaiting a reply.
+                    const badgeCount =
+                      item.href === "/inbox" ? badges.total : item.href === "/comments" ? (badges.comments ?? 0) : 0;
+                    const showBadge = badgeCount > 0;
+                    const badgeText =
+                      item.href === "/inbox"
+                        ? `${badgeCount} unread${inboxBreakdown ? ` (${inboxBreakdown})` : ""}`
+                        : `${badgeCount} awaiting reply`;
 
                     return (
                       <li key={item.href}>
-                        <NavTip show={collapsed} label={showBadge ? `${item.label} · ${totalUnread} unread` : item.label}>
+                        <NavTip show={collapsed} label={showBadge ? `${item.label} · ${badgeText}` : item.label}>
                         <Link
                           href={item.href}
-                          aria-label={collapsed ? item.label : undefined}
+                          aria-label={collapsed ? (showBadge ? `${item.label}, ${badgeText}` : item.label) : undefined}
                           className={cn(
                             "flex items-center rounded-lg transition-all duration-100",
                             collapsed
@@ -237,7 +249,7 @@ export function SidebarV2({
                             />
                             {collapsed && showBadge && (
                               <span className="absolute -top-1.5 -right-1.5 flex h-3.5 min-w-[14px] items-center justify-center rounded-full bg-indigo-600 text-[10px] font-bold text-white px-0.5">
-                                {totalUnread > 9 ? "9+" : totalUnread}
+                                {badgeCount > 9 ? "9+" : badgeCount}
                               </span>
                             )}
                           </div>
@@ -246,7 +258,7 @@ export function SidebarV2({
                               <span className="flex-1 truncate">{item.label}</span>
                               {showBadge && (
                                 <span className="flex h-5 min-w-[22px] items-center justify-center rounded-full bg-indigo-600 px-1.5 text-[10px] font-semibold text-white">
-                                  {totalUnread > 99 ? "99+" : totalUnread}
+                                  {badgeCount > 99 ? "99+" : badgeCount}
                                 </span>
                               )}
                             </>

@@ -1,59 +1,86 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { apiFetch } from "@/lib/api-fetch";
 import { everyWhileVisible } from "@/lib/visible-interval";
+import { useRealtime } from "@/hooks/use-realtime";
 
-const POLL_INTERVAL_MS = 30_000;
+/** Slow fallback; the counts normally refresh on socket events. */
+const POLL_INTERVAL_MS = 60_000;
+/** Many messages in a burst cause one request, not one each. */
+const DEBOUNCE_MS = 1_200;
+
+export interface UnreadBadges {
+  /** Chats with unread customer messages that this person can open. */
+  total: number;
+  /** The same, per channel (whatsapp, instagram, facebook, telegram…). */
+  byChannel: Record<string, number>;
+  /** Open Instagram/Facebook comments, or null without Comments access. */
+  comments: number | null;
+}
+
+const EMPTY: UnreadBadges = { total: 0, byChannel: {}, comments: null };
 
 /**
- * Count of conversations with at least one unread inbound message for
- * the current user. Polls /api/conversations/unread every 30 seconds.
- * Never starts a new request while the previous one is still in-flight
- * to avoid request pileup when the server is slow.
+ * The sidebar's live counts (/api/conversations/unread).
+ *
+ * Real time: refreshed shortly after any message, conversation or comment
+ * socket event (debounced), and when the tab becomes visible; a slow poll
+ * covers a dropped socket. Only the newest response is applied.
  */
-export function useTotalUnread(): number {
-  const [total, setTotal] = useState(0);
-  const abortRef = useRef<AbortController | null>(null);
-  const inFlightRef = useRef(false);
+export function useUnreadBadges(): UnreadBadges {
+  const [badges, setBadges] = useState<UnreadBadges>(EMPTY);
+  const loadSeq = useRef(0);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  useEffect(() => {
-    let cancelled = false;
-
-    async function fetchUnread() {
-      // Skip if a request is already in-flight — prevents queue buildup
-      if (cancelled || inFlightRef.current) return;
-      inFlightRef.current = true;
-
-      // Cancel any lingering request (defensive)
-      abortRef.current?.abort();
-      const controller = new AbortController();
-      abortRef.current = controller;
-
-      try {
-        const res = await fetch("/api/conversations/unread", {
-          signal: controller.signal,
-        });
-        if (!res.ok || cancelled) return;
-        const json = await res.json() as { total?: number };
-        if (!cancelled) setTotal(json.total ?? 0);
-      } catch {
-        // Fetch aborted or network error — ignore.
-      } finally {
-        inFlightRef.current = false;
+  const load = useCallback(async () => {
+    const seq = ++loadSeq.current;
+    try {
+      const res = await apiFetch("/api/conversations/unread", { cache: "no-store" });
+      const json = (await res.json()) as { total?: unknown; by_channel?: unknown; comments?: unknown };
+      if (seq !== loadSeq.current) return;
+      const byChannel: Record<string, number> = {};
+      if (json.by_channel && typeof json.by_channel === "object") {
+        for (const [k, v] of Object.entries(json.by_channel as Record<string, unknown>)) {
+          if (typeof v === "number" && v > 0) byChannel[k] = v;
+        }
       }
+      setBadges({
+        total: typeof json.total === "number" ? json.total : 0,
+        byChannel,
+        comments: typeof json.comments === "number" ? json.comments : null,
+      });
+    } catch {
+      // A badge refresh failing is not worth interrupting anyone; the next
+      // event or poll tries again.
     }
-
-    void fetchUnread();
-    // The badge is only seen on screen, so this rests while the tab is
-    // hidden and refreshes the moment it is shown again.
-    const stop = everyWhileVisible(() => void fetchUnread(), POLL_INTERVAL_MS);
-
-    return () => {
-      cancelled = true;
-      abortRef.current?.abort();
-      stop();
-    };
   }, []);
 
-  return total;
+  const soon = useCallback(() => {
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = setTimeout(() => void load(), DEBOUNCE_MS);
+  }, [load]);
+
+  useRealtime({
+    channelName: "unread-badges",
+    onMessageEvent: soon,
+    onConversationEvent: soon,
+    onSocialCommentEvent: soon,
+  });
+
+  useEffect(() => {
+    void load();
+    const stop = everyWhileVisible(() => void load(), POLL_INTERVAL_MS);
+    return () => {
+      stop();
+      if (timer.current) clearTimeout(timer.current);
+    };
+  }, [load]);
+
+  return badges;
+}
+
+/** Kept for callers that only need the chat total. */
+export function useTotalUnread(): number {
+  return useUnreadBadges().total;
 }
