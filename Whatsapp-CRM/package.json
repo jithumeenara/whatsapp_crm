@@ -103,16 +103,16 @@
     "vitest": "^4.1.12"
   },
   "overrides": {
-    "ws": "^8.21.0",
+    "ws": "^8.23.1",
     "image-size": "^2.2.0",
     "esbuild": ">=0.25.0",
     "postcss": ">=8.5.10",
     "exceljs": {
       "uuid": "^11.1.1"
     },
-    "dompurify": "^3.4.17",
+    "dompurify": "^3.5.1",
     "axios": "^1.21.0",
-    "engine.io": "^6.6.11",
+    "engine.io": "^6.6.13",
     "follow-redirects": "^1.16.2",
     "qs": "^6.17.1",
     "source-map-js": "^1.2.2",
