@@ -1,5 +1,6 @@
 import { validateTimeBasedConfig } from '@/lib/automations/time-based-config'
 import type { AutomationTriggerType } from '@/types'
+import { AB_BRANCH_KEYS, abSplitProblem } from '@/lib/automations/ab-split'
 import { CARD_TEXT_MAX, CONTENT_TEXT_MAX, LABEL_MAX, isFileId, safeContentUrl } from '@/lib/meta/follow-gate-logic'
 
 // ------------------------------------------------------------
@@ -25,7 +26,7 @@ export interface ValidationIssue {
 interface StepLike {
   step_type: string
   step_config: Record<string, unknown>
-  branches?: { yes?: StepLike[]; no?: StepLike[] }
+  branches?: Partial<Record<'yes' | 'no' | 'v0' | 'v1' | 'v2' | 'v3', StepLike[]>>
 }
 
 export function validateStepsForActivation(
@@ -52,6 +53,12 @@ function flatten(steps: StepLike[], prefix: string, out: Array<{ step: StepLike;
     if (s.step_type === 'condition' && s.branches) {
       if (s.branches.yes) flatten(s.branches.yes, `${path}.yes.`, out)
       if (s.branches.no) flatten(s.branches.no, `${path}.no.`, out)
+    }
+    if (s.step_type === 'ab_split' && s.branches) {
+      for (const k of AB_BRANCH_KEYS) {
+        const kids = s.branches[k]
+        if (kids) flatten(kids, `${path}.${k}.`, out)
+      }
     }
   })
 }
@@ -85,6 +92,12 @@ function walk(steps: StepLike[], prefix: string, issues: ValidationIssue[]): voi
     if (s.step_type === 'condition' && s.branches) {
       if (s.branches.yes) walk(s.branches.yes, `${path}.yes.`, issues)
       if (s.branches.no) walk(s.branches.no, `${path}.no.`, issues)
+    }
+    if (s.step_type === 'ab_split' && s.branches) {
+      for (const k of AB_BRANCH_KEYS) {
+        const kids = s.branches[k]
+        if (kids) walk(kids, `${path}.${k}.`, issues)
+      }
     }
   })
 }
@@ -149,6 +162,11 @@ function validateOne(step: StepLike, path: string, issues: ValidationIssue[]): v
         issues.push({ path: `${path}.operand`, message: 'condition operand is required' })
       }
       break
+    case 'ab_split': {
+      const problem = abSplitProblem(c)
+      if (problem) issues.push({ path: `${path}.variants`, message: problem })
+      break
+    }
     case 'send_webhook':
       if (!nonEmpty(c.url)) {
         issues.push({ path: `${path}.url`, message: 'webhook URL is required' })

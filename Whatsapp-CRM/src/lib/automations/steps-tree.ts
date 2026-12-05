@@ -1,5 +1,7 @@
 import { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/db'
+import type { AutomationBranchKey } from '@/types'
+import { AB_BRANCH_KEYS, abSeed, readVariantsLenient } from './ab-split'
 
 // ------------------------------------------------------------
 // Builder payload → flat rows for automation_steps.
@@ -13,9 +15,9 @@ export interface BuilderStepInput {
   id?: string
   step_type: string
   step_config: Record<string, unknown>
-  branches?: { yes?: BuilderStepInput[]; no?: BuilderStepInput[] }
+  branches?: Partial<Record<AutomationBranchKey, BuilderStepInput[]>>
   // Legacy flat form (from template seeds):
-  branch?: 'yes' | 'no' | null
+  branch?: AutomationBranchKey | null
   parent_index?: number | null
 }
 
@@ -53,10 +55,14 @@ export async function replaceSteps(
   input: BuilderStepInput[],
 ): Promise<string | null> {
   try {
-    await prisma.automationStep.deleteMany({
-      where: { automation_id: automationId },
+    // Delete and insert together: a failed insert (say, a database not yet
+    // updated) must not leave the automation with no steps at all.
+    await prisma.$transaction(async (tx) => {
+      await tx.automationStep.deleteMany({ where: { automation_id: automationId } })
+      const err = await insertSteps(automationId, input, tx)
+      if (err) throw new Error(err)
     })
-    return insertSteps(automationId, input)
+    return null
   } catch (err) {
     return err instanceof Error ? err.message : String(err)
   }
@@ -65,6 +71,7 @@ export async function replaceSteps(
 export async function insertSteps(
   automationId: string,
   input: BuilderStepInput[],
+  db: Pick<typeof prisma, 'automationStep'> = prisma,
 ): Promise<string | null> {
   if (!input || input.length === 0) return null
 
@@ -77,7 +84,7 @@ export async function insertSteps(
   function walk(
     steps: BuilderStepInput[],
     parentId: string | null,
-    branch: 'yes' | 'no' | null,
+    branch: AutomationBranchKey | null,
   ) {
     steps.forEach((s, idx) => {
       const id = s.id ?? uid()
@@ -87,12 +94,23 @@ export async function insertSteps(
         parent_step_id: parentId,
         branch,
         step_type: s.step_type,
-        step_config: (s.step_config ?? {}) as unknown as Prisma.InputJsonValue,
+        // An A/B split keeps one random seed for life (set on first save), so
+        // a person keeps their variant across edits.
+        step_config: (s.step_type === 'ab_split' && !abSeed(s.step_config)
+          ? { ...((s.step_config ?? {}) as Record<string, unknown>), seed: uid() }
+          : (s.step_config ?? {})) as unknown as Prisma.InputJsonValue,
         position: idx,
       })
       if (s.step_type === 'condition' && s.branches) {
         if (s.branches.yes) walk(s.branches.yes, id, 'yes')
         if (s.branches.no) walk(s.branches.no, id, 'no')
+      }
+      if (s.step_type === 'ab_split' && s.branches) {
+        // Only the branches the split has: steps under a missing variant would never run.
+        for (const key of AB_BRANCH_KEYS.slice(0, readVariantsLenient(s.step_config).length)) {
+          const kids = s.branches[key]
+          if (kids) walk(kids, id, key)
+        }
       }
     })
   }
@@ -101,7 +119,7 @@ export async function insertSteps(
   if (rows.length === 0) return null
 
   try {
-    await prisma.automationStep.createMany({ data: rows })
+    await db.automationStep.createMany({ data: rows })
     return null
   } catch (err) {
     return err instanceof Error ? err.message : String(err)
@@ -121,7 +139,7 @@ function seedsToTree(seeds: BuilderStepInput[]): BuilderStepInput[] {
     } else {
       const parent = nodes[seed.parent_index]
       parent.branches = parent.branches ?? { yes: [], no: [] }
-      const bucket = (seed.branch ?? 'yes') as 'yes' | 'no'
+      const bucket = (seed.branch ?? 'yes') as AutomationBranchKey
       ;(parent.branches[bucket] ??= []).push(n)
     }
   })
@@ -134,7 +152,7 @@ function seedsToTree(seeds: BuilderStepInput[]): BuilderStepInput[] {
  */
 export interface BuilderStepNode extends BuilderStepInput {
   id: string
-  branches: { yes: BuilderStepNode[]; no: BuilderStepNode[] }
+  branches: Partial<Record<AutomationBranchKey, BuilderStepNode[]>> & { yes: BuilderStepNode[]; no: BuilderStepNode[] }
 }
 
 export async function loadStepsTree(automationId: string): Promise<BuilderStepNode[]> {
@@ -159,8 +177,8 @@ export async function loadStepsTree(automationId: string): Promise<BuilderStepNo
     if (row.parent_step_id) {
       const parent = byId.get(row.parent_step_id)
       if (parent) {
-        const bucket = (row.branch ?? 'yes') as 'yes' | 'no'
-        parent.branches[bucket].push(node)
+        const bucket = (row.branch ?? 'yes') as AutomationBranchKey
+        ;(parent.branches[bucket] ??= []).push(node)
       }
     } else {
       roots.push(node)

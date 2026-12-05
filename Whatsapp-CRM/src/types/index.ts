@@ -624,7 +624,12 @@ export type AutomationStepType =
   | 'send_catalog_item'
   | 'create_lead'
   /** Comment trigger only: private-reply card → tap → follow check → one-time content link. */
-  | 'follow_gate';
+  | 'follow_gate'
+  /** Splits runs by percentage into 2-4 branches (src/lib/automations/ab-split.ts). */
+  | 'ab_split';
+
+/** Where a child step hangs under its parent: yes/no for a condition, v0-v3 for an A/B split. */
+export type AutomationBranchKey = 'yes' | 'no' | 'v0' | 'v1' | 'v2' | 'v3';
 
 export type AutomationLogStatus = 'success' | 'partial' | 'failed';
 
@@ -723,6 +728,11 @@ export interface ConditionStepConfig {
   value?: string;
 }
 
+export interface AbSplitStepConfig {
+  /** 2 to 4 variants; weights are whole percentages that total 100. */
+  variants: Array<{ label: string; weight: number }>;
+}
+
 export interface SendWebhookStepConfig {
   url: string;
   headers?: Record<string, string>;
@@ -802,6 +812,7 @@ export type AutomationStepConfig =
   | UpdateContactFieldStepConfig
   | WaitStepConfig
   | ConditionStepConfig
+  | AbSplitStepConfig
   | SendWebhookStepConfig
   | SendCatalogItemStepConfig
   | CreateLeadStepConfig
@@ -832,7 +843,7 @@ export interface AutomationStep {
   id: string;
   automation_id: string;
   parent_step_id?: string | null;
-  branch?: 'yes' | 'no' | null;
+  branch?: AutomationBranchKey | null;
   step_type: AutomationStepType;
   step_config: AutomationStepConfig;
   position: number;

@@ -3,6 +3,7 @@ import { NextResponse } from 'next/server'
 import { prisma } from '@/lib/db'
 import { resumePendingExecution } from '@/lib/automations/engine'
 import type { AutomationContext } from '@/lib/automations/engine'
+import type { AutomationBranchKey } from '@/types'
 
 // See chatbot/cron/route.ts — reading `request.headers` directly doesn't
 // signal Next.js to treat this route as dynamic, so it can get statically
@@ -62,7 +63,7 @@ export async function GET(request: Request) {
         contact_id: row.contact_id ?? null,
         log_id: row.log_id ?? null,
         parent_step_id: row.parent_step_id ?? null,
-        branch: (row.branch as 'yes' | 'no' | null) ?? null,
+        branch: (row.branch as AutomationBranchKey | null) ?? null,
         next_step_position: row.next_step_position,
         context: (row.context as AutomationContext) ?? {},
       })

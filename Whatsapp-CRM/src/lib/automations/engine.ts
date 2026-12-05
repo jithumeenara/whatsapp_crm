@@ -1,5 +1,6 @@
 import type {
   Automation,
+  AutomationBranchKey,
   AutomationLogStepResult,
   AutomationStep,
   AutomationTriggerType,
@@ -24,6 +25,7 @@ import { postAutomationWebhook } from './send-webhook'
 import { agentRecordWritten } from '@/lib/audit/actors'
 import { automatedPrivateReply } from '@/lib/meta/social-comments'
 import { mediaScopeMatches } from '@/lib/meta/follow-gate-logic'
+import { abBranchKey, abLogDetail, abSeed, chooseVariant, readVariants } from './ab-split'
 
 /** The audit log's record of what an automation step wrote: actor
  *  agent:automation, correlation id = this run's log id. */
@@ -123,7 +125,7 @@ export async function resumePendingExecution(pending: {
   contact_id: string | null
   log_id: string | null
   parent_step_id: string | null
-  branch: 'yes' | 'no' | null
+  branch: AutomationBranchKey | null
   next_step_position: number
   context: AutomationContext
 }): Promise<void> {
@@ -196,7 +198,7 @@ interface ExecuteArgs {
   contactId: string | null
   context: AutomationContext
   parentStepId: string | null
-  branch: 'yes' | 'no' | null
+  branch: AutomationBranchKey | null
   startPosition: number
   logId: string | null
   triggerEvent: string
@@ -254,6 +256,21 @@ async function executeStepsFrom(args: ExecuteArgs): Promise<void> {
         const taken = await evaluateCondition(cfg, args)
         results.push({ step_id: step.id, step_type: 'condition', status: 'success', detail: `branch=${taken ? 'yes' : 'no'}` })
         await executeStepsFrom({ ...args, parentStepId: step.id, branch: taken ? 'yes' : 'no', startPosition: 0, logId: args.logId })
+        continue
+      }
+
+      if (step.step_type === 'ab_split') {
+        const variants = readVariants(step.step_config)
+        if (!variants || variants.length < 2) throw new Error('ab_split needs 2 to 4 variants')
+        // The split's seed survives saves (the step id does not), so a person
+        // keeps their variant when the automation is edited.
+        const index = chooseVariant(variants, {
+          automationId: args.automation.id,
+          stepId: abSeed(step.step_config) ?? step.id,
+          contactId: args.contactId,
+        })
+        results.push({ step_id: step.id, step_type: 'ab_split', status: 'success', detail: abLogDetail(variants[index].label, index) })
+        await executeStepsFrom({ ...args, parentStepId: step.id, branch: abBranchKey(index) as AutomationBranchKey, startPosition: 0, logId: args.logId })
         continue
       }
 

@@ -35,6 +35,7 @@ import {
   ShoppingBag,
   UserPlus,
   UserCheck as FollowIcon,
+  Shuffle,
 } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
@@ -62,6 +63,14 @@ import {
   type TimeBasedAudience,
   type TimeBasedSchedule,
 } from "@/lib/automations/time-based-config"
+import {
+  AB_BRANCH_KEYS,
+  AB_LABEL_MAX,
+  AB_MAX_VARIANTS,
+  AB_MIN_VARIANTS,
+  abSplitProblem,
+  readVariantsLenient,
+} from "@/lib/automations/ab-split"
 import { MATCH_MODE_LABELS, type MatchMode } from "@/lib/leads/keyword-match"
 
 // ------------------------------------------------------------
@@ -73,7 +82,8 @@ export interface BuilderStep {
   cid: string
   step_type: AutomationStepType
   step_config: Record<string, unknown>
-  branches?: { yes: BuilderStep[]; no: BuilderStep[] }
+  /** Condition: yes / no. A/B split: v0 .. v3, one per variant. */
+  branches?: Record<string, BuilderStep[]>
 }
 
 export interface BuilderInitial {
@@ -111,6 +121,7 @@ const STEP_META: Record<AutomationStepType, StepMeta> = {
   send_catalog_item: { label: "Send Catalog Item", icon: ShoppingBag, border: "border-l-primary" },
   create_lead: { label: "Create Lead", icon: UserPlus, border: "border-l-violet-500" },
   follow_gate: { label: "Follow gate (comment → follow → link)", icon: FollowIcon, border: "border-l-pink-500" },
+  ab_split: { label: "A/B split", icon: Shuffle, border: "border-l-amber-500" },
 }
 
 const ADDABLE_STEPS: AutomationStepType[] = [
@@ -122,6 +133,7 @@ const ADDABLE_STEPS: AutomationStepType[] = [
   "update_contact_field",
   "wait",
   "condition",
+  "ab_split",
   "send_webhook",
   "close_conversation",
   "send_catalog_item",
@@ -149,6 +161,12 @@ const TRIGGER_OPTIONS: { value: AutomationTriggerType; label: string; hint: stri
   },
 ]
 
+function blankBranches(type: AutomationStepType): Record<string, BuilderStep[]> | undefined {
+  if (type === "condition") return { yes: [], no: [] }
+  if (type === "ab_split") return { v0: [], v1: [] }
+  return undefined
+}
+
 function cid(): string {
   return (
     "c_" +
@@ -175,6 +193,8 @@ function blankConfig(type: AutomationStepType): Record<string, unknown> {
       return { amount: 1, unit: "hours" }
     case "condition":
       return { subject: "tag_presence", operand: "", value: "" }
+    case "ab_split":
+      return { variants: [{ label: "A", weight: 50 }, { label: "B", weight: 50 }], seed: crypto.randomUUID() }
     case "send_webhook":
       return { url: "", headers: {}, body_template: "" }
     case "close_conversation":
@@ -655,7 +675,7 @@ export function AutomationBuilder({ initial }: { initial: BuilderInitial }) {
       cid: cid(),
       step_type: type,
       step_config: blankConfig(type),
-      branches: type === "condition" ? { yes: [], no: [] } : undefined,
+      branches: blankBranches(type),
     }
     setState((s) => ({ ...s, steps: insertAt(s.steps, parent, index, node) }))
     setExpandedId(node.cid)
@@ -1144,11 +1164,11 @@ function KeywordMatchConfig({
 
 type ParentScope =
   | { kind: "root" }
-  | { kind: "branch"; parentCid: string; branch: "yes" | "no" }
+  | { kind: "branch"; parentCid: string; branch: string }
 
 type StepPath = (
   | { kind: "root"; index: number }
-  | { kind: "branch"; parentCid: string; branch: "yes" | "no"; index: number }
+  | { kind: "branch"; parentCid: string; branch: string; index: number }
 )[]
 
 interface StepListProps {
@@ -1215,10 +1235,11 @@ function StepRenderer({
   const Icon = meta.icon
   const expanded = props.expandedId === step.cid
   const isCondition = step.step_type === "condition"
+  const isSplit = step.step_type === "ab_split"
   // Card widths on mobile fill the full canvas column (max-w-2xl px-4
   // still keeps them reasonable). On sm+ the original fixed widths
   // come back so the flow visual stays recognisable.
-  const width = isCondition
+  const width = isCondition || isSplit
     ? "w-full max-w-[400px] sm:w-[400px]"
     : "w-full max-w-[320px] sm:w-80"
 
@@ -1242,7 +1263,7 @@ function StepRenderer({
             </div>
             <div className="min-w-0 flex-1">
               <div className="text-[11px] uppercase tracking-wide text-slate-500">
-                {isCondition ? "Condition" : step.step_type === "wait" ? "Wait" : "Action"}
+                {isCondition ? "Condition" : isSplit ? "Split" : step.step_type === "wait" ? "Wait" : "Action"}
               </div>
               <div className="truncate text-sm font-medium text-slate-800">{meta.label}</div>
               <div className="truncate text-[11px] text-slate-500">{previewFor(step)}</div>
@@ -1294,6 +1315,7 @@ function StepRenderer({
         {isCondition && (
           <ConditionBranches step={step} parentPath={path} {...props} />
         )}
+        {isSplit && <SplitBranches step={step} parentPath={path} {...props} />}
       </div>
 
       <AddButton
@@ -1336,6 +1358,132 @@ function ConditionBranches({
         <StepList {...props} steps={no} parentPath={noPath} />
       </BranchColumn>
     </div>
+  )
+}
+
+function SplitBranches({
+  step,
+  parentPath,
+  ...props
+}: {
+  step: BuilderStep
+  parentPath: StepPath
+} & Omit<StepListProps, "steps" | "parentPath">) {
+  const variants = readVariantsLenient(step.step_config)
+  // One column per variant; the column's key (v0..v3) is the variant's position.
+  return (
+    <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+      {variants.slice(0, AB_MAX_VARIANTS).map((v, i) => {
+        const key = AB_BRANCH_KEYS[i]
+        const childPath: StepPath = [
+          ...parentPath,
+          { kind: "branch", parentCid: step.cid, branch: key, index: 0 },
+        ]
+        return (
+          <BranchColumn key={key} label={`${v.label.trim() || `Variant ${i + 1}`} · ${v.weight}%`} color="text-amber-500">
+            <StepList {...props} steps={step.branches?.[key] ?? []} parentPath={childPath} />
+          </BranchColumn>
+        )
+      })}
+    </div>
+  )
+}
+
+function AbSplitEditor({
+  step,
+  onChange,
+}: {
+  step: BuilderStep
+  onChange: (next: BuilderStep) => void
+}) {
+  const variants = readVariantsLenient(step.step_config)
+  const total = variants.reduce((n, v) => n + (Number.isFinite(v.weight) ? v.weight : 0), 0)
+  const problem = abSplitProblem(step.step_config)
+
+  function setVariants(next: { label: string; weight: number }[], branches?: Record<string, BuilderStep[]>) {
+    onChange({ ...step, step_config: { ...step.step_config, variants: next }, branches: branches ?? step.branches })
+  }
+  function patch(i: number, p: Partial<{ label: string; weight: number }>) {
+    setVariants(variants.map((v, j) => (j === i ? { ...v, ...p } : v)))
+  }
+  function add() {
+    if (variants.length >= AB_MAX_VARIANTS) return
+    const label = String.fromCharCode(65 + variants.length)
+    setVariants([...variants, { label, weight: 1 }], { ...step.branches, [AB_BRANCH_KEYS[variants.length]]: [] })
+  }
+  function remove(i: number) {
+    if (variants.length <= AB_MIN_VARIANTS) return
+    // A variant with steps under it: those steps go too, so ask first.
+    const own = step.branches?.[AB_BRANCH_KEYS[i]] ?? []
+    if (own.length > 0 && !window.confirm(`Remove "${variants[i]?.label || `variant ${i + 1}`}" and the ${own.length} step${own.length === 1 ? "" : "s"} under it?`)) return
+    // Steps under the later variants move up one place with them.
+    const kids = AB_BRANCH_KEYS.map((k) => step.branches?.[k] ?? [])
+    kids.splice(i, 1)
+    const next: Record<string, BuilderStep[]> = {}
+    kids.forEach((list, j) => { next[AB_BRANCH_KEYS[j]] = list })
+    setVariants(variants.filter((_, j) => j !== i), next)
+  }
+  function evenSplit() {
+    const n = variants.length
+    const base = Math.floor(100 / n)
+    setVariants(variants.map((v, j) => ({ ...v, weight: base + (j === 0 ? 100 - base * n : 0) })))
+  }
+
+  return (
+    <>
+      {variants.map((v, i) => (
+        <div key={i} className="mb-2 flex items-end gap-2">
+          <div className="min-w-0 flex-1">
+            <label className="mb-1 block text-xs font-medium text-slate-500" htmlFor={`${step.cid}-label-${i}`}>
+              Name
+            </label>
+            <Input
+              id={`${step.cid}-label-${i}`}
+              maxLength={AB_LABEL_MAX}
+              value={v.label}
+              onChange={(e) => patch(i, { label: e.target.value })}
+              className="bg-slate-100 text-slate-800"
+            />
+          </div>
+          <div className="w-20 flex-shrink-0">
+            <label className="mb-1 block text-xs font-medium text-slate-500" htmlFor={`${step.cid}-weight-${i}`}>
+              Share %
+            </label>
+            <Input
+              id={`${step.cid}-weight-${i}`}
+              type="number"
+              inputMode="numeric"
+              min={1}
+              max={100}
+              value={Number.isFinite(v.weight) ? v.weight : ""}
+              onChange={(e) => patch(i, { weight: e.target.value === "" ? 0 : Math.round(Number(e.target.value)) || 0 })}
+              className="bg-slate-100 text-slate-800"
+            />
+          </div>
+          <Button
+            variant="ghost"
+            size="icon"
+            aria-label={`Remove variant ${v.label || i + 1}`}
+            disabled={variants.length <= AB_MIN_VARIANTS}
+            onClick={() => remove(i)}
+          >
+            <Trash2 className="h-4 w-4" aria-hidden="true" />
+          </Button>
+        </div>
+      ))}
+      <div className="flex flex-wrap items-center gap-2">
+        <Button variant="outline" size="sm" disabled={variants.length >= AB_MAX_VARIANTS} onClick={add}>
+          <Plus className="h-3.5 w-3.5" />
+          Add variant
+        </Button>
+        <Button variant="ghost" size="sm" onClick={evenSplit}>
+          Split evenly
+        </Button>
+      </div>
+      <p className={cn("mt-2 text-xs", problem ? "text-rose-500" : "text-slate-500")} role={problem ? "alert" : undefined}>
+        {problem ?? `Total ${total}%. The same contact always gets the same variant; before someone is a contact, each run is picked at random.`}
+      </p>
+    </>
   )
 }
 
@@ -1552,6 +1700,8 @@ function StepEditor({
           )}
         </>
       )
+    case "ab_split":
+      return <AbSplitEditor step={step} onChange={onChange} />
     case "send_webhook":
       return (
         <>
@@ -1923,6 +2073,10 @@ function previewFor(step: BuilderStep): string {
       return `${step.step_config.amount ?? "?"} ${step.step_config.unit ?? ""}`
     case "condition":
       return `when ${step.step_config.subject ?? "?"}`
+    case "ab_split": {
+      const vs = readVariantsLenient(step.step_config)
+      return vs.map((v) => `${v.label || "?"} ${v.weight}%`).join(" / ") || "set the variants"
+    }
     case "send_webhook":
       return (step.step_config.url as string) || "no url"
     case "send_catalog_item":
@@ -1957,7 +2111,7 @@ function insertAt(
   }
   return steps.map((s) => {
     if (s.cid !== parent.parentCid || !s.branches) return s
-    const list = [...s.branches[parent.branch]]
+    const list = [...(s.branches[parent.branch] ?? [])]
     list.splice(index, 0, node)
     return { ...s, branches: { ...s.branches, [parent.branch]: list } }
   })
@@ -1982,7 +2136,7 @@ function mapAtPath(
   }
   return steps.map((s) => {
     if (s.cid !== head.parentCid || !s.branches) return s
-    const bucket = s.branches[head.branch]
+    const bucket = s.branches[head.branch] ?? []
     const updated = bucket.map((child, i) => {
       if (i !== head.index) return child
       return rest.length === 0
@@ -2001,7 +2155,7 @@ function walkBranches(
   if (!branches) return branches
   const head = path[0]
   if (head.kind !== "branch") return branches
-  const bucket = branches[head.branch]
+  const bucket = branches[head.branch] ?? []
   const rest = path.slice(1)
   const updated = bucket.map((child, i) => {
     if (i !== head.index) return child
@@ -2024,7 +2178,7 @@ function removeAt(steps: BuilderStep[], path: StepPath): BuilderStep[] {
   }
   return steps.map((s) => {
     if (s.cid !== head.parentCid || !s.branches) return s
-    const bucket = s.branches[head.branch]
+    const bucket = s.branches[head.branch] ?? []
     const next =
       rest.length === 0
         ? bucket.filter((_, i) => i !== head.index)
@@ -2045,7 +2199,7 @@ function removeFromBranches(
   const head = path[0]
   if (head.kind !== "branch") return branches
   const rest = path.slice(1)
-  const bucket = branches[head.branch]
+  const bucket = branches[head.branch] ?? []
   const next =
     rest.length === 0
       ? bucket.filter((_, i) => i !== head.index)
@@ -2080,7 +2234,7 @@ function moveAt(
   }
   return steps.map((s) => {
     if (s.cid !== head.parentCid || !s.branches) return s
-    const bucket = s.branches[head.branch]
+    const bucket = s.branches[head.branch] ?? []
     const next = rest.length === 0 ? swap(bucket, head.index) : bucket
     return { ...s, branches: { ...s.branches, [head.branch]: next } }
   })
@@ -2095,7 +2249,7 @@ function moveInBranches(
   const head = path[0]
   if (head.kind !== "branch") return branches
   const rest = path.slice(1)
-  const bucket = branches[head.branch]
+  const bucket = branches[head.branch] ?? []
   const swap = <T,>(arr: T[], i: number) => {
     const j = i + direction
     if (j < 0 || j >= arr.length) return arr
@@ -2114,7 +2268,7 @@ function moveInBranches(
 interface ApiStep {
   step_type: string
   step_config: Record<string, unknown>
-  branches?: { yes?: ApiStep[]; no?: ApiStep[] }
+  branches?: Record<string, ApiStep[]>
 }
 
 export function toApiSteps(steps: BuilderStep[]): ApiStep[] {
@@ -2122,7 +2276,7 @@ export function toApiSteps(steps: BuilderStep[]): ApiStep[] {
     step_type: s.step_type,
     step_config: s.step_config,
     branches: s.branches
-      ? { yes: toApiSteps(s.branches.yes), no: toApiSteps(s.branches.no) }
+      ? Object.fromEntries(Object.entries(s.branches).map(([k, v]) => [k, toApiSteps(v ?? [])]))
       : undefined,
   }))
 }
@@ -2135,7 +2289,7 @@ export interface ServerStepNode {
   id: string
   step_type: string
   step_config: Record<string, unknown>
-  branches: { yes: ServerStepNode[]; no: ServerStepNode[] }
+  branches: Record<string, ServerStepNode[]>
 }
 
 export function fromServerSteps(nodes: ServerStepNode[]): BuilderStep[] {
@@ -2149,6 +2303,8 @@ export function fromServerSteps(nodes: ServerStepNode[]): BuilderStep[] {
             yes: fromServerSteps(n.branches?.yes ?? []),
             no: fromServerSteps(n.branches?.no ?? []),
           }
+        : n.step_type === "ab_split"
+        ? Object.fromEntries(AB_BRANCH_KEYS.map((k) => [k, fromServerSteps(n.branches?.[k] ?? [])]).slice(0, AB_MAX_VARIANTS))
         : undefined,
   }))
 }

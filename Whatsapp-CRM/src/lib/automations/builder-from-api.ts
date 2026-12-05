@@ -10,7 +10,7 @@ import type { AutomationStepType, AutomationTriggerType } from '@/types'
  * The edit page now opens the same builder, seeded from this.
  */
 
-type ApiStep = { id?: unknown; step_type?: unknown; step_config?: unknown; branches?: { yes?: unknown; no?: unknown } | null }
+type ApiStep = { id?: unknown; step_type?: unknown; step_config?: unknown; branches?: Record<string, unknown> | null }
 
 function toSteps(raw: unknown, depth = 0): BuilderStep[] {
   if (!Array.isArray(raw) || depth > 20) return []
@@ -22,7 +22,14 @@ function toSteps(raw: unknown, depth = 0): BuilderStep[] {
         step_type: s.step_type as AutomationStepType,
         step_config: s.step_config && typeof s.step_config === 'object' ? (s.step_config as Record<string, unknown>) : {},
       }
-      if (s.step_type === 'condition' || s.branches) {
+      if (s.step_type === 'ab_split') {
+        const n = Array.isArray((s.step_config as { variants?: unknown } | undefined)?.variants)
+          ? ((s.step_config as { variants: unknown[] }).variants.length)
+          : 0
+        const branches: Record<string, BuilderStep[]> = {}
+        for (let k = 0; k < Math.min(Math.max(n, 2), 4); k++) branches[`v${k}`] = toSteps(s.branches?.[`v${k}`], depth + 1)
+        step.branches = branches
+      } else if (s.step_type === 'condition' || s.branches) {
         step.branches = { yes: toSteps(s.branches?.yes, depth + 1), no: toSteps(s.branches?.no, depth + 1) }
       }
       return step
