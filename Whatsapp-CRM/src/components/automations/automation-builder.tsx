@@ -55,6 +55,12 @@ import type {
   Tag as TagRecord,
 } from "@/types"
 import { cn } from "@/lib/utils"
+import {
+  normalizeTimeBasedConfig,
+  parseCron,
+  type TimeBasedAudience,
+  type TimeBasedSchedule,
+} from "@/lib/automations/time-based-config"
 import { MATCH_MODE_LABELS, type MatchMode } from "@/lib/leads/keyword-match"
 
 // ------------------------------------------------------------
@@ -855,18 +861,195 @@ function TriggerCard({
               </div>
             )}
             {type === "time_based" && (
-              <Input
-                placeholder="Cron expression or HH:mm"
-                value={(config.schedule as string) ?? ""}
-                onChange={(e) =>
-                  onConfigChange({ ...config, schedule: e.target.value })
-                }
-                className="bg-slate-100 text-slate-800"
-              />
+              <TimeBasedConfigFields config={config} onConfigChange={onConfigChange} />
             )}
           </div>
         )}
       </div>
+    </div>
+  )
+}
+
+const WEEKDAY_CHIPS = [
+  { value: 1, label: "Mon" },
+  { value: 2, label: "Tue" },
+  { value: 3, label: "Wed" },
+  { value: 4, label: "Thu" },
+  { value: 5, label: "Fri" },
+  { value: 6, label: "Sat" },
+  { value: 0, label: "Sun" },
+]
+const WEEKDAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+
+/** Plain-words reading of a cron line, or null when it is not a valid one. */
+function describeCron(expr: string): string | null {
+  const c = parseCron(expr)
+  if (!c) return null
+  const f = expr.trim().split(/\s+/)
+  const [min, hour, dom, mon, dow] = f
+  const two = (n: string) => n.padStart(2, "0")
+  let when: string
+  if (/^\d+$/.test(min) && /^\d+$/.test(hour)) when = `at ${two(hour)}:${two(min)}`
+  else if (min.startsWith("*/") && hour === "*") when = `every ${min.slice(2)} minutes`
+  else if (min === "*" && hour === "*") when = "every minute"
+  else when = `at minutes ${min} past hours ${hour}`
+  const days =
+    dow !== "*" ? ` on weekday ${[...c.dow].sort().map((d) => WEEKDAY_NAMES[d]).join(", ")}` : ""
+  const dates = dom !== "*" ? ` on day ${dom} of the month` : ""
+  const months = mon !== "*" ? ` in month ${mon}` : ""
+  return `Runs ${when}${days}${dates}${months}.`
+}
+
+/** Settings of a time-based trigger. Reads the old plain-text schedule too;
+ *  the first change saves the new shape. */
+function TimeBasedConfigFields({
+  config,
+  onConfigChange,
+}: {
+  config: Record<string, unknown>
+  onConfigChange: (c: Record<string, unknown>) => void
+}) {
+  // Read the schedule as it is saved, even half-typed (a cron line being
+  // written, no weekday chosen yet) — never snap back to "every day".
+  const rawSchedule = config.schedule
+  const legacy = typeof rawSchedule === "string" ? normalizeTimeBasedConfig({ schedule: rawSchedule }) : null
+  const rs = rawSchedule && typeof rawSchedule === "object" ? (rawSchedule as { kind?: unknown; time?: unknown; days?: unknown; expr?: unknown }) : null
+  const rsTime = typeof rs?.time === "string" ? rs.time : "09:00"
+  const schedule: TimeBasedSchedule =
+    legacy?.schedule ??
+    (typeof rawSchedule === "string" && rawSchedule.trim() !== ""
+      ? { kind: "cron", expr: rawSchedule.trim() }
+      : rs?.kind === "cron"
+        ? { kind: "cron", expr: typeof rs.expr === "string" ? rs.expr : "" }
+        : rs?.kind === "weekly"
+          ? { kind: "weekly", days: Array.isArray(rs.days) ? rs.days.filter((d): d is number => typeof d === "number") : [], time: rsTime }
+          : { kind: "daily", time: rsTime })
+  const audienceRaw = config.audience as { kind?: unknown; tag_id?: unknown } | undefined
+  const audience: TimeBasedAudience =
+    audienceRaw?.kind === "tag"
+      ? { kind: "tag", tag_id: typeof audienceRaw.tag_id === "string" ? audienceRaw.tag_id : "" }
+      : { kind: "none" }
+
+  const save = (next: { schedule?: TimeBasedSchedule; audience?: TimeBasedAudience }) =>
+    onConfigChange({ ...config, schedule: next.schedule ?? schedule, audience: next.audience ?? audience })
+
+  const time = schedule.kind === "cron" ? "09:00" : schedule.time
+  const cronPreview = schedule.kind === "cron" ? describeCron(schedule.expr) : null
+
+  return (
+    <div className="space-y-3">
+      <div>
+        <label className="mb-1 block text-xs font-medium text-slate-500" htmlFor="tb-kind">
+          Repeat
+        </label>
+        <select
+          id="tb-kind"
+          className={SELECT_CLASS}
+          value={schedule.kind}
+          onChange={(e) => {
+            const kind = e.target.value
+            if (kind === "daily") save({ schedule: { kind: "daily", time } })
+            else if (kind === "weekly") save({ schedule: { kind: "weekly", days: [1], time } })
+            else save({ schedule: { kind: "cron", expr: "0 9 * * *" } })
+          }}
+        >
+          <option value="daily">Every day</option>
+          <option value="weekly">On these days</option>
+          <option value="cron">Advanced (cron)</option>
+        </select>
+      </div>
+      {schedule.kind !== "cron" && (
+        <div>
+          <label className="mb-1 block text-xs font-medium text-slate-500" htmlFor="tb-time">
+            Time
+          </label>
+          <Input
+            id="tb-time"
+            type="time"
+            value={time}
+            onChange={(e) => {
+              if (!e.target.value) return
+              save({ schedule: { ...schedule, time: e.target.value } })
+            }}
+            className="w-32 bg-slate-100 text-slate-800"
+          />
+        </div>
+      )}
+      {schedule.kind === "weekly" && (
+        <div>
+          <span className="mb-1 block text-xs font-medium text-slate-500">Days</span>
+          <div className="flex flex-wrap gap-1.5" role="group" aria-label="Days of the week">
+            {WEEKDAY_CHIPS.map((d) => {
+              const on = schedule.days.includes(d.value)
+              return (
+                <button
+                  key={d.value}
+                  type="button"
+                  aria-pressed={on}
+                  onClick={() =>
+                    save({
+                      schedule: {
+                        ...schedule,
+                        days: on ? schedule.days.filter((x) => x !== d.value) : [...schedule.days, d.value].sort(),
+                      },
+                    })
+                  }
+                  className={cn(
+                    "min-h-9 min-w-11 rounded-md border px-2 text-xs font-medium",
+                    on ? "border-primary bg-primary text-white" : "border-slate-200 bg-slate-100 text-slate-700",
+                  )}
+                >
+                  {d.label}
+                </button>
+              )
+            })}
+          </div>
+          {schedule.days.length === 0 && <p className="mt-1 text-xs text-rose-600">Pick at least one day.</p>}
+        </div>
+      )}
+      {schedule.kind === "cron" && (
+        <div>
+          <label className="mb-1 block text-xs font-medium text-slate-500" htmlFor="tb-cron">
+            Cron line (minute hour day month weekday)
+          </label>
+          <Input
+            id="tb-cron"
+            autoCapitalize="none"
+            spellCheck={false}
+            placeholder="0 9 * * 1"
+            value={schedule.expr}
+            onChange={(e) => save({ schedule: { kind: "cron", expr: e.target.value } })}
+            className="bg-slate-100 font-mono text-slate-800"
+          />
+          <p className={cn("mt-1 text-xs", cronPreview ? "text-slate-500" : "text-rose-600")} aria-live="polite">
+            {cronPreview ?? "Not a valid cron line. Example: 0 9 * * 1 is Mondays at 09:00."}
+          </p>
+        </div>
+      )}
+      <p className="text-xs text-slate-500">Times are in your business time zone.</p>
+      <div>
+        <label className="mb-1 block text-xs font-medium text-slate-500" htmlFor="tb-audience">
+          Run for
+        </label>
+        <select
+          id="tb-audience"
+          className={SELECT_CLASS}
+          value={audience.kind}
+          onChange={(e) =>
+            save({ audience: e.target.value === "tag" ? { kind: "tag", tag_id: "" } : { kind: "none" } })
+          }
+        >
+          <option value="none">Run once</option>
+          <option value="tag">Everyone with a tag</option>
+        </select>
+      </div>
+      {audience.kind === "tag" && (
+        <div>
+          <label className="mb-1 block text-xs font-medium text-slate-500">Tag</label>
+          <TagSelect value={audience.tag_id} onChange={(v) => save({ audience: { kind: "tag", tag_id: v } })} />
+          <p className="mt-1 text-xs text-slate-500">Up to 2000 contacts each time. People who opted out are skipped.</p>
+        </div>
+      )}
     </div>
   )
 }

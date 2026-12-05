@@ -19,7 +19,7 @@
  */
 
 import { prisma } from '@/lib/db'
-import { automatedPrivateReply, channelAuth, cleanText, COMMENT_TEXT_MAX, loadComment, replyPublicly, setHidden } from '@/lib/meta/social-comments'
+import { automatedPrivateReply, channelAuth, PRIVATE_REPLY_MAX, cleanText, COMMENT_TEXT_MAX, loadComment, replyPublicly, setHidden } from '@/lib/meta/social-comments'
 import { cleanPlain, isUuid } from '@/lib/meta/comment-triage'
 import { INTENTS, SENTIMENTS } from '@/lib/meta/comment-ai'
 import { emitToAccount } from '@/lib/socket'
@@ -52,6 +52,10 @@ export interface RuleActions {
   /** Drafted by the AI from the knowledge base (comment-concierge.ts) and
    *  sent only when nothing was blocked and confidence is ≥ 0.7. */
   ai_reply?: { public?: boolean; private?: boolean }
+  /** Offer "continue on WhatsApp" with a one-time code (wa-bridge.ts). Joins
+   *  the rule's own private message when it has one — Meta allows only one
+   *  private reply per comment — otherwise sends its own. */
+  wa_bridge?: boolean
 }
 export interface Rule { id: string; name: string; enabled: boolean; mode: 'observe' | 'act'; conditions: RuleConditions; actions: RuleActions; created_by: string | null }
 
@@ -135,6 +139,7 @@ export function cleanRule(raw: unknown): { ok: true; name: string; mode: 'observ
   const dm = cleanPlain(a.dm, 1000)
   if (dm) actions.dm = dm
   if (a.lead === true) actions.lead = true
+  if (a.wa_bridge === true) actions.wa_bridge = true
   if (a.ai_reply && typeof a.ai_reply === 'object') {
     const r = a.ai_reply as Record<string, unknown>
     const ai: NonNullable<RuleActions['ai_reply']> = {}
@@ -314,7 +319,33 @@ export async function runCommentRules(accountId: string, commentId: string): Pro
         const text = a.reply![Math.floor(Math.random() * a.reply!.length)]
         return (await postRuleReply(accountId, commentId, rule.id, text, { privateToo: Boolean(a.dm || a.ai_reply?.private) })) !== null
       }])
-      if (a.dm && rule.created_by) todo.push(['dm', () => rulePrivateReply(accountId, commentId, a.dm!, rule.created_by!)])
+      // WhatsApp bridge: one private reply per comment, so the line joins the
+      // rule's own private message (fixed or AI) when there is one.
+      let bridgeAttached = false
+      let privateSent = false
+      const joinsOwn = Boolean(rule.created_by && (a.dm || a.ai_reply?.private))
+      const withBridge = async (text: string): Promise<string> => {
+        if (!a.wa_bridge) return text
+        const b = await import('@/lib/meta/wa-bridge')
+        const made = await b.createBridgeCode(accountId, commentId)
+        if (!made) return text
+        bridgeAttached = true
+        const line = b.bridgeMessage(made.link, made.code)
+        // Meta's private-reply length limit: the bridge line always fits,
+        // the message before it is shortened if it must be.
+        const room = PRIVATE_REPLY_MAX[facts.channel] - [...line].length - 2
+        const chars = [...text]
+        const base = chars.length > room ? `${chars.slice(0, Math.max(0, room - 1)).join('').trimEnd()}…` : text
+        return `${base}
+
+${line}`
+      }
+      const sendPrivate = async (text: string): Promise<boolean> => {
+        const ok = await rulePrivateReply(accountId, commentId, await withBridge(text), rule.created_by!)
+        if (ok) privateSent = true
+        return ok
+      }
+      if (a.dm && rule.created_by) todo.push(['dm', () => sendPrivate(a.dm!)])
       // AI replies: after the fixed private message, before the lead (an AI
       // private message can make the contact a lead needs). Drafted once for
       // both, only when acting; each sent only when clean and confident.
@@ -342,8 +373,17 @@ export async function runCommentRules(accountId: string, commentId: string): Pro
           return Boolean(posted)
         }
         if (ai.public) todo.push(['ai_public', aiRun('public', (text) => postRuleReply(accountId, commentId, rule.id, text, { privateToo: Boolean(a.dm || ai.private) }))])
-        if (ai.private && rule.created_by) todo.push(['ai_private', aiRun('private', async (text) => ((await rulePrivateReply(accountId, commentId, text, rule.created_by!)) ? text : null))])
+        if (ai.private && rule.created_by) todo.push(['ai_private', aiRun('private', async (text) => ((await sendPrivate(text)) ? text : null))])
       }
+      if (a.wa_bridge && rule.created_by) todo.push(['wa_bridge', async () => {
+        // Joined the rule's own private message when that went out; when it
+        // did not (AI draft blocked, say), the bridge goes out on its own.
+        if (joinsOwn && privateSent) return bridgeAttached
+        const b = await import('@/lib/meta/wa-bridge')
+        const made = await b.createBridgeCode(accountId, commentId)
+        if (!made) { console.warn('[comment-rules] wa_bridge: no WhatsApp number connected for this workspace'); return false }
+        return rulePrivateReply(accountId, commentId, b.bridgeMessage(made.link, made.code), rule.created_by!)
+      }])
       // After the private messages, which may have made the contact.
       if (a.lead) todo.push(['lead', () => leadFromComment(accountId, commentId, rule, facts)])
       for (const [action, run] of todo) {

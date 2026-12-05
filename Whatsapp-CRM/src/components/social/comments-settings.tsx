@@ -23,7 +23,7 @@ interface RecentRun { at: string; action: string; observed: boolean; ok: boolean
 interface SavedReply { id: string; title: string; body: string; personal: boolean }
 interface Settings { sla_minutes: number; ai_read: boolean; shortcuts: boolean }
 
-const ACTION_WORD: Record<string, string> = { hide: "hide", done: "mark done", label: "label", assign: "assign", reply: "public reply", dm: "private message", lead: "make lead", ai_public: "AI public reply", ai_private: "AI private message" }
+const ACTION_WORD: Record<string, string> = { hide: "hide", done: "mark done", label: "label", assign: "assign", reply: "public reply", dm: "private message", lead: "make lead", ai_public: "AI public reply", ai_private: "AI private message", wa_bridge: "WhatsApp offer" }
 const usesAi = (r: Pick<Rule, "conditions">) => (Array.isArray(r.conditions.intents) && r.conditions.intents.length > 0) || (Array.isArray(r.conditions.sentiments) && r.conditions.sentiments.length > 0)
 const ago = (iso: string) => {
   const m = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 60000))
@@ -35,6 +35,7 @@ const TEMPLATES: Array<{ name: string; conditions: Record<string, unknown>; acti
   { name: "Abuse", conditions: { intents: ["abuse"], min_confidence: 0.75 }, actions: { hide: true, label: "abuse" } },
   { name: "AI answers questions (checked)", conditions: { intents: ["question", "price", "registration"], min_confidence: 0.6 }, actions: { ai_reply: { public: true, private: true } } },
   { name: "Interested comments → lead", conditions: { intents: ["price", "registration"], min_confidence: 0.6 }, actions: { dm: "Hi! Thanks for asking — sharing the details with you here 📩", lead: true, label: "lead" } },
+  { name: "Interested comments → WhatsApp", conditions: { intents: ["price", "registration"], min_confidence: 0.6 }, actions: { dm: "Hi! Thanks for asking — happy to share the details.", wa_bridge: true, lead: true, label: "lead" } },
   { name: "Price question → private message", conditions: { intents: ["price"], min_confidence: 0.6 }, actions: { dm: "Hi! Sending you the fee details here 📩", reply: ["Sent you a message 📩", "ഞങ്ങൾ നിങ്ങൾക്ക് മെസ്സേജ് അയച്ചിട്ടുണ്ട് 📩"] } },
 ]
 
@@ -57,6 +58,7 @@ function describe(r: Rule): string {
   if (a.dm) then.push("private message")
   if (a.assign_to) then.push("assign")
   if (a.lead) then.push("make lead")
+  if (a.wa_bridge) then.push("offer WhatsApp")
   const ai = a.ai_reply as { public?: boolean; private?: boolean } | undefined
   if (ai?.public || ai?.private) then.push(`AI ${[ai.public && "public reply", ai.private && "private message"].filter(Boolean).join(" + ")} (only when nothing was blocked)`)
   return `When ${when.join(" and ") || "—"} → ${then.join(", ") || "—"}`
@@ -79,6 +81,7 @@ export function CommentsSettings({ onClose }: { onClose: () => void }) {
   const [actDm, setActDm] = useState("")
   const [actLabel, setActLabel] = useState("")
   const [actLead, setActLead] = useState(false)
+  const [actWa, setActWa] = useState(false)
   const [actAiPublic, setActAiPublic] = useState(false)
   const [actAiPrivate, setActAiPrivate] = useState(false)
   const [comments7d, setComments7d] = useState(0)
@@ -131,12 +134,13 @@ export function CommentsSettings({ onClose }: { onClose: () => void }) {
         ...(actDm.trim() ? { dm: actDm.trim() } : {}),
         ...(actLabel.trim() ? { label: actLabel.trim() } : {}),
         ...(actLead ? { lead: true } : {}),
+        ...(actWa ? { wa_bridge: true } : {}),
         ...(actAiPublic || actAiPrivate ? { ai_reply: { ...(actAiPublic ? { public: true } : {}), ...(actAiPrivate ? { private: true } : {}) } } : {}),
       },
     }
     void call(async () => {
       await apiFetch("/api/social/comments/rules", body(payload))
-      setName(""); setKeywords(""); setHasLink(false); setIntent(""); setActHide(false); setActReply(""); setActDm(""); setActLabel(""); setActLead(false); setActAiPublic(false); setActAiPrivate(false)
+      setName(""); setKeywords(""); setHasLink(false); setIntent(""); setActHide(false); setActReply(""); setActDm(""); setActLabel(""); setActLead(false); setActWa(false); setActAiPublic(false); setActAiPrivate(false)
     }, "Rule added — it observes first.")
   }
 
@@ -248,6 +252,9 @@ export function CommentsSettings({ onClose }: { onClose: () => void }) {
                 </fieldset>
                 <label className="flex items-start gap-2 text-[12px] text-slate-600"><input type="checkbox" className="mt-0.5" checked={actLead} onChange={(e) => setActLead(e.target.checked)} />
                   <span><UserPlus className="mr-1 inline h-3.5 w-3.5" aria-hidden="true" />Make a lead (one open lead per person; goes to New leads with the reason). Strangers need the private message above first.</span>
+                </label>
+                <label className="flex items-start gap-2 text-[12px] text-slate-600"><input type="checkbox" className="mt-0.5" checked={actWa} onChange={(e) => setActWa(e.target.checked)} />
+                  <span>Offer WhatsApp (continue on WhatsApp with a code). The private message gets a WhatsApp link with a one-time code; when the person writes with it, both chats become one contact. Needs a connected WhatsApp number.</span>
                 </label>
                 <label className="block text-[12px] text-slate-600">Label<input value={actLabel} onChange={(e) => setActLabel(e.target.value)} maxLength={30} className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-2 text-[13px]" /></label>
                 <Button size="sm" disabled={busy || !name.trim()} onClick={() => addRule()}><Plus className="h-3.5 w-3.5" aria-hidden="true" />Add rule</Button>

@@ -1,3 +1,4 @@
+import { validateTimeBasedConfig } from '@/lib/automations/time-based-config'
 import type { AutomationTriggerType } from '@/types'
 
 // ------------------------------------------------------------
@@ -198,8 +199,12 @@ export function validateTriggerForActivation(
       })
     }
   } else if (triggerType === 'time_based') {
-    if (!nonEmpty(cfg.schedule)) {
+    const sched = cfg.schedule
+    if (sched === undefined || sched === null || (typeof sched === 'string' && !sched.trim())) {
       issues.push({ path: 'trigger.schedule', message: 'schedule is required' })
+    } else {
+      // The schedule (daily / weekly / cron, or the old "HH:mm" text) and who it runs for.
+      for (const i of validateTimeBasedConfig(cfg)) issues.push({ path: i.path.replace(/^trigger_config\./, 'trigger.'), message: i.message })
     }
   } else if (triggerType === 'tag_added' || triggerType === 'tag_removed') {
     if (!nonEmpty(cfg.tag_id)) {

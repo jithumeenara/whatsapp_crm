@@ -288,6 +288,15 @@ app.prepare().then(() => {
     });
   }, 5 * 60_000);
 
+  // "Time-based" automations: a due slot is claimed in automation_time_runs,
+  // then run (src/lib/automations/time-based-sweep.ts). Loaded on demand.
+  const timeBasedOnce = singleFlight(() => import("./src/lib/automations/time-based-sweep").then((m) => m.sweepTimeBasedAutomations()));
+  every(() => {
+    timeBasedOnce().catch((err) => {
+      console.error("[time-based] sweep failed:", err);
+    });
+  }, 60_000);
+
   const conversionsOnce = singleFlight(() => sendDueConversions());
   every(() => {
     conversionsOnce().catch((err) => {
