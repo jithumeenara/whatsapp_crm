@@ -14,6 +14,7 @@ import { BellRing, Loader2 } from 'lucide-react'
 import { apiFetch, errorText } from '@/lib/api-fetch'
 import { Switch } from '@/components/ui/switch'
 import { Button } from '@/components/ui/button'
+import { PROFILE_CHANGED } from '@/components/ai-agents/train-agent-section'
 import { ALERT_CHANNELS, ALERT_KINDS, ALERT_KIND_LABEL, type AlertChannel, type AlertKind } from '@/lib/ai-agents/profile'
 
 interface Saved {
@@ -70,6 +71,17 @@ export function AgentAlertsBlock({ agentKey, canEdit }: { agentKey: string; canE
   useEffect(() => { void load() }, [load])
 
   const dirty = saved !== null && (enabled !== saved.alerts_enabled || !sameList(channels, saved.alert_channels) || !sameList(kinds, saved.alert_on))
+  // Training was restored on this agent: re-read, unless there are unsaved alert changes.
+  const dirtyRef = useRef(false)
+  dirtyRef.current = dirty
+  useEffect(() => {
+    const onChanged = (e: Event) => {
+      if ((e as CustomEvent<{ agentKey?: string }>).detail?.agentKey !== agentKey || dirtyRef.current) return
+      void load()
+    }
+    window.addEventListener(PROFILE_CHANGED, onChanged)
+    return () => window.removeEventListener(PROFILE_CHANGED, onChanged)
+  }, [agentKey, load])
   useEffect(() => {
     if (!dirty) return
     const warn = (e: BeforeUnloadEvent) => { e.preventDefault() }

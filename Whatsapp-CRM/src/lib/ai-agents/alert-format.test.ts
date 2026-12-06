@@ -86,3 +86,11 @@ describe('formatAgentAlert', () => {
     expect(r.telegram.replyMarkup!.inline_keyboard[0][0]).toEqual({ text: 'Open chat', url: 'https://crm.example.com/inbox?c=1' })
   })
 })
+
+describe('displayName (emoji)', () => {
+  it('cuts a long name by whole characters', () => {
+    const n = displayName('😀'.repeat(100))
+    expect(Array.from(n ?? '')).toHaveLength(60)
+    expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(n ?? '')).toBe(false)
+  })
+})

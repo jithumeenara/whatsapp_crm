@@ -112,3 +112,16 @@ describe('formatAlert escaping', () => {
     expect(safeHttpsUrl(null)).toBeNull()
   })
 })
+
+describe('cutting long values (emoji)', () => {
+  const lone = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/
+
+  it('never leaves half an emoji when a value is shortened', () => {
+    const long = '😀'.repeat(200)
+    const a = formatAlert(base({ headline: long, title: long, fields: [{ label: long, value: long }], actions: [long], buttons: [{ text: long, url: 'https://crm.example.com/x' }] }))
+    for (const text of [a.telegram.html, a.whatsapp.header, a.whatsapp.body, a.whatsapp.plain, a.telegram.replyMarkup?.inline_keyboard[0][0].text ?? '']) {
+      expect(lone.test(text)).toBe(false)
+    }
+    expect(a.whatsapp.header.endsWith('…')).toBe(true)
+  })
+})

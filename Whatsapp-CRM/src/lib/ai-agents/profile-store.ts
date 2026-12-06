@@ -12,8 +12,8 @@
 import { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/db'
 import {
-  DEFAULT_PROFILE, normalizeProfile, profileFromRow, sameTraining, trainingSnapshot,
-  type AgentKey, type AgentProfile,
+  DEFAULT_PROFILE, TRAINING_FIELDS, normalizeProfile, pickProfileFields, profileFromRow, sameTraining, trainingSnapshot,
+  type AgentKey, type AgentProfile, type NormalizeResult,
 } from './profile'
 
 export interface StoredProfile {
@@ -63,6 +63,78 @@ function dataOf(p: AgentProfile) {
   }
 }
 
+type FieldName = keyof ReturnType<typeof dataOf>
+
+export type SaveResult =
+  | { ok: true; stored: StoredProfile; before: AgentProfile }
+  | { ok: false; reason: 'invalid'; error: string }
+  | { ok: false; reason: 'stale'; currentVersion: number }
+
+const isUniqueViolation = (err: unknown): boolean => (err as { code?: unknown } | null)?.code === 'P2002'
+
+/**
+ * The one place a profile is written.
+ *
+ * The current row is read INSIDE the transaction and `build` makes the new
+ * profile from it, so what another save wrote a moment ago is never lost.
+ * Only the fields in `only` are written on an existing row (a training save
+ * does not touch alerts, an alerts save does not touch training). A first save
+ * that collides with another first save (P2002) is tried once more, when it
+ * becomes an ordinary update.
+ */
+async function persist(args: {
+  accountId: string
+  agentKey: AgentKey
+  userId: string
+  build: (before: AgentProfile) => NormalizeResult
+  only?: readonly FieldName[]
+  /** Refuse (stale) when the stored training version is not this one. */
+  expectedVersion?: number
+}): Promise<SaveResult> {
+  const { accountId, agentKey, userId } = args
+  const run = () =>
+    prisma.$transaction(async (tx): Promise<SaveResult> => {
+      const key = { account_id_agent_key: { account_id: accountId, agent_key: agentKey } }
+      const existing = await tx.aiAgentProfile.findUnique({ where: key })
+      const before = existing ? profileFromRow(existing as unknown as Record<string, unknown>) : DEFAULT_PROFILE
+      const built = args.build(before)
+      if (!built.ok) return { ok: false, reason: 'invalid', error: built.error }
+      const profile = built.profile
+      const changed = !sameTraining(before, profile)
+      const currentVersion = existing?.version ?? 0
+      if (args.expectedVersion !== undefined && changed && args.expectedVersion !== currentVersion) {
+        return { ok: false, reason: 'stale', currentVersion }
+      }
+      const full = dataOf(profile)
+      const data = args.only ? (Object.fromEntries(args.only.map((k) => [k, full[k]])) as Partial<typeof full>) : full
+      const row = await tx.aiAgentProfile.upsert({
+        where: key,
+        create: { account_id: accountId, agent_key: agentKey, ...full, version: changed ? 1 : 0, updated_by: userId },
+        // The increment happens inside the row lock, so two saves at once get
+        // two different version numbers.
+        update: { ...data, ...(changed ? { version: { increment: 1 } } : {}), updated_by: userId },
+      })
+      if (changed) {
+        await tx.aiAgentProfileVersion.create({
+          data: {
+            account_id: accountId,
+            agent_key: agentKey,
+            version: row.version,
+            snapshot: trainingSnapshot(profile) as unknown as Prisma.InputJsonValue,
+            created_by: userId,
+          },
+        })
+      }
+      return { ok: true, before, stored: { profile: profileFromRow(row as unknown as Record<string, unknown>), version: row.version, updatedAt: row.updated_at } }
+    })
+  try {
+    return await run()
+  } catch (err) {
+    if (!isUniqueViolation(err)) throw err
+    return run()
+  }
+}
+
 /**
  * Saves a profile that has already been through normalizeProfile.
  * Returns the stored profile and its version.
@@ -73,32 +145,34 @@ export async function saveProfile(args: {
   userId: string
   profile: AgentProfile
 }): Promise<StoredProfile> {
-  const { accountId, agentKey, userId, profile } = args
-  return prisma.$transaction(async (tx) => {
-    const key = { account_id_agent_key: { account_id: accountId, agent_key: agentKey } }
-    const existing = await tx.aiAgentProfile.findUnique({ where: key })
-    const before = existing ? profileFromRow(existing as unknown as Record<string, unknown>) : DEFAULT_PROFILE
-    const changed = !sameTraining(before, profile)
-    const data = dataOf(profile)
-    const row = await tx.aiAgentProfile.upsert({
-      where: key,
-      create: { account_id: accountId, agent_key: agentKey, ...data, version: changed ? 1 : 0, updated_by: userId },
-      // The increment happens inside the row lock, so two saves at once get
-      // two different version numbers.
-      update: { ...data, ...(changed ? { version: { increment: 1 } } : {}), updated_by: userId },
-    })
-    if (changed) {
-      await tx.aiAgentProfileVersion.create({
-        data: {
-          account_id: accountId,
-          agent_key: agentKey,
-          version: row.version,
-          snapshot: trainingSnapshot(profile) as unknown as Prisma.InputJsonValue,
-          created_by: userId,
-        },
-      })
-    }
-    return { profile: profileFromRow(row as unknown as Record<string, unknown>), version: row.version, updatedAt: row.updated_at }
+  const r = await persist({ accountId: args.accountId, agentKey: args.agentKey, userId: args.userId, build: () => ({ ok: true, profile: args.profile }) })
+  if (!r.ok) throw new Error('Could not save the profile.')
+  return r.stored
+}
+
+/**
+ * Saves what a request sent. `body` holds only profile fields (see
+ * pickProfileFields) and is checked against the row as it is right now, inside
+ * the transaction. A field left out keeps its stored value. When
+ * `expectedVersion` is given and the training would change, the save is
+ * refused if someone else saved training since that version.
+ */
+export async function saveProfileFromBody(args: {
+  accountId: string
+  agentKey: AgentKey
+  userId: string
+  body: unknown
+  expectedVersion?: number
+}): Promise<SaveResult> {
+  const picked = pickProfileFields(args.body)
+  if (!picked) return { ok: false, reason: 'invalid', error: 'Send the profile as JSON.' }
+  return persist({
+    accountId: args.accountId,
+    agentKey: args.agentKey,
+    userId: args.userId,
+    build: (before) => normalizeProfile(picked, before),
+    only: Object.keys(picked) as FieldName[],
+    expectedVersion: args.expectedVersion,
   })
 }
 
@@ -142,9 +216,12 @@ export async function restoreVersion(args: { accountId: string; agentKey: AgentK
     where: { account_id_agent_key_version: { account_id: accountId, agent_key: agentKey, version } },
   })
   if (!snap) return { ok: false, reason: 'not_found' }
-  const current = (await loadProfile(accountId, agentKey)) ?? DEFAULT_PROFILE
-  const merged = normalizeProfile((snap.snapshot ?? {}) as Record<string, unknown>, current)
-  if (!merged.ok) return { ok: false, reason: 'damaged' }
-  const stored = await saveProfile({ accountId, agentKey, userId, profile: merged.profile })
-  return { ok: true, stored }
+  // The current row is read inside the save, and only the training fields are written.
+  const r = await persist({
+    accountId, agentKey, userId,
+    build: (current) => normalizeProfile((snap.snapshot ?? {}) as Record<string, unknown>, current),
+    only: TRAINING_FIELDS,
+  })
+  if (!r.ok) return { ok: false, reason: 'damaged' }
+  return { ok: true, stored: r.stored }
 }

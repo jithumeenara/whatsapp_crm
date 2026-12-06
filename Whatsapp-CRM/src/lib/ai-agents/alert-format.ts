@@ -12,6 +12,7 @@
  * customer's first name-ish text goes in, never a phone number.
  */
 import { formatAlert, safeHttpsUrl, type AlertButton, type AlertInput, type AlertTone, type FormattedAlert } from '@/lib/alerts/format'
+import { cutText } from '@/lib/safe-cut'
 import type { AlertKind } from './profile'
 
 const KIND: Record<AlertKind, { tone: AlertTone; label: string; actions: string[] }> = {
@@ -64,7 +65,7 @@ const PHONEISH = /^[+()\d\s.-]{6,}$/
 export function displayName(name: string | null | undefined): string | null {
   const t = (name ?? '').replace(/\s+/g, ' ').trim()
   if (!t || PHONEISH.test(t)) return null
-  return t.slice(0, 60)
+  return cutText(t, 60)
 }
 
 const CHANNEL_LABEL: Record<string, string> = {

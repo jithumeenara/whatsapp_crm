@@ -5,6 +5,11 @@ const h = vi.hoisted(() => ({
   rows: new Map<string, Row>(),
   versions: [] as Row[],
   wheres: [] as unknown[],
+  upserts: [] as Array<{ create: Row; update: Row }>,
+  /** Throw this many P2002 errors from upsert before it works. */
+  collide: 0,
+  /** Run this once, right before the next read of the row (another save landing in between). */
+  beforeRead: null as null | (() => void),
 }))
 
 const keyOf = (w: { account_id_agent_key: { account_id: string; agent_key: string } }) => `${w.account_id_agent_key.account_id}:${w.account_id_agent_key.agent_key}`
@@ -12,9 +17,20 @@ const keyOf = (w: { account_id_agent_key: { account_id: string; agent_key: strin
 vi.mock('@/lib/db', () => {
   const model = {
     aiAgentProfile: {
-      findUnique: async ({ where }: { where: never }) => { h.wheres.push(where); return h.rows.get(keyOf(where)) ?? null },
+      findUnique: async ({ where }: { where: never }) => {
+        h.wheres.push(where)
+        const f = h.beforeRead
+        h.beforeRead = null
+        f?.()
+        return h.rows.get(keyOf(where)) ?? null
+      },
       upsert: async ({ where, create, update }: { where: never; create: Row; update: Row }) => {
         h.wheres.push(where)
+        h.upserts.push({ create, update })
+        if (h.collide > 0) {
+          h.collide -= 1
+          throw Object.assign(new Error('Unique constraint failed'), { code: 'P2002' })
+        }
         const k = keyOf(where)
         const cur = h.rows.get(k)
         let next: Row
@@ -40,13 +56,13 @@ vi.mock('@/lib/db', () => {
   return { prisma: { ...model, $transaction: async (fn: (tx: typeof model) => unknown) => fn(model) } }
 })
 
-import { listVersions, loadProfile, restoreVersion, saveProfile } from './profile-store'
+import { listVersions, loadProfile, restoreVersion, saveProfile, saveProfileFromBody } from './profile-store'
 import { DEFAULT_PROFILE, type AgentProfile } from './profile'
 
 const make = (over: Partial<AgentProfile> = {}): AgentProfile => ({ ...DEFAULT_PROFILE, ...over })
 const save = (profile: AgentProfile, accountId = 'acc') => saveProfile({ accountId, agentKey: 'lead', userId: 'u1', profile })
 
-beforeEach(() => { h.rows.clear(); h.versions = []; h.wheres = [] })
+beforeEach(() => { h.rows.clear(); h.versions = []; h.wheres = []; h.upserts = []; h.collide = 0; h.beforeRead = null })
 
 describe('profile store', () => {
   it('returns null for a business that never saved one', async () => {
@@ -107,5 +123,102 @@ describe('profile store', () => {
     expect(await restoreVersion({ accountId: 'acc-b', agentKey: 'lead', userId: 'u', version: 1 })).toEqual({ ok: false, reason: 'not_found' })
     expect(await restoreVersion({ accountId: 'acc-a', agentKey: 'lead', userId: 'u', version: 9 })).toEqual({ ok: false, reason: 'not_found' })
     expect(await restoreVersion({ accountId: 'acc-a', agentKey: 'lead', userId: 'u', version: 0 })).toEqual({ ok: false, reason: 'not_found' })
+  })
+})
+
+describe('saveProfileFromBody: training and alert saves do not overwrite each other', () => {
+  const put = (body: unknown, expectedVersion?: number, accountId = 'acc') =>
+    saveProfileFromBody({ accountId, agentKey: 'lead', userId: 'u1', body, expectedVersion })
+
+  it('an alerts-only save leaves training the way another save just left it', async () => {
+    await save(make({ tone: 'formal', hot_rules: ['Asks for a visit'] }))
+    // the training save lands just before this save reads the row
+    h.beforeRead = () => { h.rows.set('acc:lead', { ...h.rows.get('acc:lead')!, tone: 'casual', hot_rules: ['Asks for a demo'], version: 2 }) }
+    const r = await put({ alerts_enabled: true })
+    expect(r.ok).toBe(true)
+    if (!r.ok) return
+    expect(r.stored.profile).toMatchObject({ tone: 'casual', hot_rules: ['Asks for a demo'], alerts_enabled: true })
+    expect(r.stored.version).toBe(2)
+  })
+
+  it('a training save leaves alerts the way another save just left them', async () => {
+    await save(make({ tone: 'formal' }))
+    h.beforeRead = () => { h.rows.set('acc:lead', { ...h.rows.get('acc:lead')!, alerts_enabled: true, alert_on: ['error'] }) }
+    const r = await put({ tone: 'casual' })
+    expect(r.ok && r.stored.profile).toMatchObject({ tone: 'casual', alerts_enabled: true, alert_on: ['error'] })
+  })
+
+  it('writes only the fields that were sent', async () => {
+    await save(make({ tone: 'formal' }))
+    h.upserts = []
+    await put({ alerts_enabled: true })
+    expect(Object.keys(h.upserts[0].update).sort()).toEqual(['alerts_enabled', 'updated_by'])
+    h.upserts = []
+    await put({ instructions: 'hi', hot_rules: ['a'] })
+    expect(Object.keys(h.upserts[0].update).sort()).toEqual(['hot_rules', 'instructions', 'updated_by', 'version'])
+  })
+
+  it('a first save creates the whole row from defaults plus what was sent', async () => {
+    const r = await put({ tone: 'casual' })
+    expect(r.ok && r.stored.version).toBe(1)
+    expect(h.upserts[0].create).toMatchObject({ account_id: 'acc', agent_key: 'lead', tone: 'casual', alerts_enabled: false })
+  })
+
+  it('refuses a bad body and writes nothing', async () => {
+    const r = await put({ tone: 'angry' })
+    expect(r).toMatchObject({ ok: false, reason: 'invalid' })
+    expect(h.upserts).toHaveLength(0)
+    expect(await put(null)).toMatchObject({ ok: false, reason: 'invalid' })
+  })
+
+  it('a training save made on an old version is refused, and writes nothing', async () => {
+    await save(make({ tone: 'formal' }))           // version 1
+    await save(make({ tone: 'casual' }))           // version 2, by someone else
+    h.upserts = []
+    const r = await put({ tone: 'professional' }, 1)
+    expect(r).toMatchObject({ ok: false, reason: 'stale', currentVersion: 2 })
+    expect(h.upserts).toHaveLength(0)
+    expect((await loadProfile('acc', 'lead'))!.tone).toBe('casual')
+  })
+
+  it('a training save on the current version goes through, and so does a first save at version 0', async () => {
+    expect((await put({ tone: 'formal' }, 0)).ok).toBe(true)
+    expect((await put({ tone: 'casual' }, 1)).ok).toBe(true)
+    expect((await put({ tone: 'professional' }, 2)).ok).toBe(true)
+  })
+
+  it('an alerts-only save does not need the training version', async () => {
+    await save(make({ tone: 'formal' }))
+    await save(make({ tone: 'casual' }))
+    expect((await put({ alerts_enabled: true }, 1)).ok).toBe(true)
+  })
+
+  it('the version check also holds when the version moves between the check and the write', async () => {
+    await save(make({ tone: 'formal' }))
+    h.beforeRead = () => { h.rows.set('acc:lead', { ...h.rows.get('acc:lead')!, tone: 'casual', version: 2 }) }
+    expect(await put({ tone: 'professional' }, 1)).toMatchObject({ ok: false, reason: 'stale' })
+  })
+
+  it('retries once when two first saves collide', async () => {
+    h.collide = 1
+    const r = await put({ tone: 'formal' })
+    expect(r.ok && r.stored.profile.tone).toBe('formal')
+    expect(h.upserts).toHaveLength(2)
+    expect(h.versions).toHaveLength(1)
+  })
+
+  it('does not retry a second time', async () => {
+    h.collide = 2
+    await expect(put({ tone: 'formal' })).rejects.toThrow(/Unique constraint/)
+    expect(h.upserts).toHaveLength(2)
+  })
+
+  it('restoring writes only the training fields, never alerts', async () => {
+    await save(make({ tone: 'formal', instructions: 'first' }))
+    await save(make({ tone: 'casual', instructions: 'second' }))
+    h.upserts = []
+    const r = await restoreVersion({ accountId: 'acc', agentKey: 'lead', userId: 'u2', version: 1 })
+    expect(r.ok).toBe(true)
+    expect(Object.keys(h.upserts[0].update).some((k) => k.startsWith('alert'))).toBe(false)
   })
 })

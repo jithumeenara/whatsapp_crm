@@ -5,6 +5,7 @@ const h = vi.hoisted(() => ({
   loads: [] as unknown[],
   saves: [] as Array<Record<string, unknown>>,
   audits: [] as unknown[],
+  stale: false,
   stored: null as null | { profile: Record<string, unknown>; version: number; updatedAt: Date },
 }))
 const rank: Record<string, number> = { viewer: 1, agent: 2, supervisor: 3, admin: 4, owner: 5 }
@@ -18,13 +19,21 @@ vi.mock('@/lib/auth/account', () => ({
 }))
 vi.mock('@/lib/audit', () => ({ auditCtx: () => ({}) }))
 vi.mock('@/lib/audit/config-change', () => ({ auditConfigChange: (...a: unknown[]) => { h.audits.push(a); return Promise.resolve() } }))
-vi.mock('@/lib/ai-agents/profile-store', () => ({
-  loadStoredProfile: (accountId: string, key: string) => { h.loads.push([accountId, key]); return Promise.resolve(h.stored) },
-  saveProfile: (a: Record<string, unknown>) => {
-    h.saves.push(a)
-    return Promise.resolve({ profile: a.profile, version: 1, updatedAt: new Date('2026-12-06T00:00:00Z') })
-  },
-}))
+vi.mock('@/lib/ai-agents/profile-store', async () => {
+  const real = await vi.importActual<typeof import('@/lib/ai-agents/profile')>('@/lib/ai-agents/profile')
+  return {
+    loadStoredProfile: (accountId: string, key: string) => { h.loads.push([accountId, key]); return Promise.resolve(h.stored) },
+    // Like the real store: the body is checked against the stored row.
+    saveProfileFromBody: (a: { body: unknown; expectedVersion?: number }) => {
+      const before = (h.stored?.profile as never) ?? real.DEFAULT_PROFILE
+      const r = real.normalizeProfile(a.body, before)
+      if (!r.ok) return Promise.resolve({ ok: false, reason: 'invalid', error: r.error })
+      if (h.stale) return Promise.resolve({ ok: false, reason: 'stale', currentVersion: 7 })
+      h.saves.push({ ...a, profile: r.profile })
+      return Promise.resolve({ ok: true, before, stored: { profile: r.profile, version: 1, updatedAt: new Date('2026-12-06T00:00:00Z') } })
+    },
+  }
+})
 
 import { GET, PUT } from './route'
 
@@ -32,7 +41,7 @@ const ctx = (key: string) => ({ params: Promise.resolve({ key }) })
 const put = (body: unknown, key = 'lead') => PUT(new Request('http://x', { method: 'PUT', body: JSON.stringify(body) }) as never, ctx(key))
 const get = (key = 'lead') => GET(new Request('http://x') as never, ctx(key))
 
-beforeEach(() => { h.role = 'admin'; h.loads = []; h.saves = []; h.audits = []; h.stored = null })
+beforeEach(() => { h.role = 'admin'; h.loads = []; h.saves = []; h.audits = []; h.stored = null; h.stale = false })
 
 describe('agent profile route', () => {
   it('any signed-in member can read, and the answer says whether they can edit', async () => {
@@ -90,5 +99,26 @@ describe('agent profile route', () => {
     expect((await get('nope')).status).toBe(404)
     expect((await put({ tone: 'formal' }, 'owner-copilot')).status).toBe(404)
     expect(h.loads).toHaveLength(0)
+  })
+  it('refuses a training save made on an old version with 409 and a plain message', async () => {
+    h.stale = true
+    const res = await put({ tone: 'formal', version: 2 })
+    expect(res.status).toBe(409)
+    expect((await res.json()).error).toBe('Someone else saved a newer version — reload to see it.')
+    expect(h.saves).toHaveLength(0)
+    expect(h.audits).toHaveLength(0)
+  })
+
+  it('passes only the allowed fields and the version to the store', async () => {
+    await put({ tone: 'formal', account_id: 'other', version: 4 })
+    expect(h.saves[0].body).toEqual({ tone: 'formal' })
+    expect(h.saves[0].expectedVersion).toBe(4)
+    await put({ alerts_enabled: true })
+    expect(h.saves[1].expectedVersion).toBeUndefined()
+  })
+
+  it('rejects a version that is not a whole number', async () => {
+    for (const version of ['2', -1, 1.5, null]) expect((await put({ tone: 'formal', version })).status).toBe(400)
+    expect(h.saves).toHaveLength(0)
   })
 })

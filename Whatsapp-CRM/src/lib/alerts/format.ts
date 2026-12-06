@@ -29,6 +29,7 @@
  * Generic on purpose: the handover, new-contact, Data Store and brief
  * alerts can use it later; today the AI agents do (src/lib/ai-agents).
  */
+import { cutText } from '@/lib/safe-cut'
 
 export type AlertTone = 'error' | 'warn' | 'info' | 'success'
 
@@ -89,9 +90,9 @@ const MAX_BUTTONS = 2
 const CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g
 
 function squash(v: string, max: number): string {
-  const t = String(v ?? '').replace(CONTROL, '').replace(/\s+/g, ' ').trim()
-  if (t.length <= max) return t
-  return `${t.slice(0, Math.max(1, max - 1)).trimEnd()}…`
+  const t = cutText(String(v ?? '').replace(CONTROL, '').replace(/\s+/g, ' ').trim(), Number.MAX_SAFE_INTEGER)
+  if (Array.from(t).length <= max) return t
+  return `${cutText(t, Math.max(1, max - 1)).trimEnd()}…`
 }
 
 /** Telegram HTML: everything a customer typed is text, never markup. */
@@ -168,7 +169,7 @@ function assemble(sections: string[][]): string {
     used += 1 // the blank line between blocks
   }
   const out = blocks.join('\n\n')
-  return out.length > MAX_BODY ? `${out.slice(0, MAX_BODY - 1).trimEnd()}…` : out
+  return out.length > MAX_BODY ? `${cutText(out, MAX_BODY - 1).trimEnd()}…` : out
 }
 
 export function formatAlert(input: AlertInput): FormattedAlert {

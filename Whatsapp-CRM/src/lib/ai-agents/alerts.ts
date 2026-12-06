@@ -23,7 +23,7 @@
  * Every send goes through fetch, so APP_ENV=development stops it
  * (src/lib/dev/send-guard.ts); there is no other path.
  */
-import { Prisma } from '@prisma/client'
+import { createHash } from 'node:crypto'
 import { prisma } from '@/lib/db'
 import { businessTimezone } from '@/lib/ai/human-date'
 import { dayKey } from '@/lib/audit/zoned'
@@ -31,6 +31,7 @@ import { withinServiceWindow } from '@/lib/admin-chat/brief-rules'
 import { sendTelegramStaffMessage } from '@/lib/ai/staff-telegram'
 import { telegramAlertsOn } from '@/lib/ai/telegram-alert-setting'
 import { cleanNumbers, sendStaffAlert } from '@/lib/whatsapp/staff-alert'
+import { maskForLog, phonesMatch } from '@/lib/whatsapp/phone-utils'
 import { mappingFor } from '@/lib/whatsapp/alert-fields'
 import { resolveWhatsAppConfig } from '@/lib/whatsapp/resolve-config'
 import { decrypt } from '@/lib/whatsapp/encryption'
@@ -49,8 +50,7 @@ export interface AgentAlertInput {
   title: string
   /** Why, in plain words. */
   text: string
-  /** The page to open (absolute https). Defaults to the lead page when leadId is given. */
-  url?: string
+  /** The links are built from leadId / conversationId and the app's configured address only. */
   leadId?: string | null
   conversationId?: string | null
   /** The customer's name; never a phone number. */
@@ -76,7 +76,7 @@ export interface AgentAlertResult {
 
 const none = (skipped: AgentAlertSkip | null, notes: string[] = []): AgentAlertResult => ({ telegram: 0, whatsapp: 0, skipped, notes })
 
-/** Used only when the table is missing (migration 217 not applied yet). */
+/** Used only when the table is missing (migration 217 not applied yet), never for another error. */
 const claimedInMemory = new Set<string>()
 
 function appBase(): string {
@@ -84,25 +84,42 @@ function appBase(): string {
 }
 
 /** The links an alert may carry, built only from the app's configured address. */
-export function alertLinks(args: { leadId?: string | null; conversationId?: string | null; url?: string }) {
+export function alertLinks(args: { leadId?: string | null; conversationId?: string | null }) {
   const base = appBase()
   const id = (v: string | null | undefined) => (typeof v === 'string' && /^[0-9a-f-]{8,40}$/i.test(v) ? v : null)
   const lead = id(args.leadId)
   const chat = id(args.conversationId)
   return {
-    leadUrl: args.url ?? (base && lead ? `${base}/leads/${lead}` : null),
+    leadUrl: base && lead ? `${base}/leads/${lead}` : null,
     chatUrl: base && chat ? `${base}/inbox?c=${chat}` : null,
     settingsUrl: base ? `${base}/settings?tab=ai-agents` : null,
   }
 }
 
-/** "Mine" for this business day, or false when somebody already has it. */
-async function claim(accountId: string, agentKey: string, kind: string, key: string): Promise<{ ok: boolean; id: string | null }> {
+/** The table is not there (migration 217 not applied), as opposed to any other database trouble. */
+function isMissingTable(err: unknown): boolean {
+  if ((err as { code?: unknown } | null)?.code === 'P2021') return true
+  return /relation\b.*does not exist/i.test(err instanceof Error ? err.message : String(err))
+}
+
+/** Part of the day's key that tells lead-less alerts apart: the chat, or a short hash of the title. */
+function subjectOf(input: Pick<AgentAlertInput, 'leadId' | 'conversationId' | 'title'>): string {
+  if (input.leadId) return input.leadId
+  if (input.conversationId) return `c${input.conversationId}`
+  return `t${createHash('sha1').update(String(input.title ?? '').trim().toLowerCase()).digest('hex').slice(0, 10)}`
+}
+
+/** "Mine" for this business day, false when somebody already has it, or failed when the database is in trouble. */
+async function claim(accountId: string, agentKey: string, kind: string, key: string): Promise<{ ok: boolean; id: string | null; failed?: boolean }> {
   try {
     const row = await prisma.aiAgentAlert.create({ data: { account_id: accountId, agent_key: agentKey, kind, dedupe_key: key }, select: { id: true } })
     return { ok: true, id: row.id }
   } catch (err) {
-    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') return { ok: false, id: null }
+    if ((err as { code?: unknown } | null)?.code === 'P2002') return { ok: false, id: null }
+    if (!isMissingTable(err)) {
+      console.error('[agent-alert] could not record the alert, so nothing was sent:', err instanceof Error ? err.message : err)
+      return { ok: false, id: null, failed: true }
+    }
     // No table yet: fall back to this process's memory rather than not alerting.
     const mem = `${accountId}:${key}`
     if (claimedInMemory.has(mem)) return { ok: false, id: null }
@@ -110,6 +127,11 @@ async function claim(accountId: string, agentKey: string, kind: string, key: str
     if (claimedInMemory.size > 5000) claimedInMemory.clear()
     return { ok: true, id: null }
   }
+}
+
+/** A provider's error text for the server log, with any long number cut to its last four digits. */
+function logText(err: unknown): string {
+  return (err instanceof Error ? err.message : String(err)).replace(/\d{8,15}/g, (n) => maskForLog(n))
 }
 
 async function release(accountId: string, id: string | null): Promise<void> {
@@ -153,17 +175,52 @@ async function sendWhatsApp(
 
   // Who wrote to the business in the last 24 hours: they can be sent a
   // message with a button. Everyone else goes through the template path.
+  // A staff number counts when it is a linked Admin Chat member who wrote in,
+  // or an ordinary contact of this workspace with a customer message in the
+  // last 24 hours (numbers are compared the way the rest of the app does).
+  const open = new Set<string>()
   const members = await prisma.adminChatMember
     .findMany({
       where: { account_id: accountId, channel: 'whatsapp', status: 'active', phone_normalized: { in: numbers } },
       select: { phone_normalized: true, last_inbound_at: true },
     })
     .catch(() => [] as Array<{ phone_normalized: string | null; last_inbound_at: Date | null }>)
-  const open = new Set(members.filter((m) => withinServiceWindow(m.last_inbound_at, now)).map((m) => m.phone_normalized).filter((n): n is string => Boolean(n)))
+  for (const m of members) {
+    if (!withinServiceWindow(m.last_inbound_at, now)) continue
+    const n = numbers.find((x) => m.phone_normalized && phonesMatch(x, m.phone_normalized))
+    if (n) open.add(n)
+  }
+  const since = new Date(now.getTime() - 24 * 60 * 60_000)
+  const recent = await prisma.message
+    .findMany({
+      where: {
+        sender_type: 'customer',
+        created_at: { gte: since },
+        conversation: {
+          account_id: accountId,
+          channel: 'whatsapp',
+          contact: { OR: numbers.map((n) => ({ phone_normalized: { endsWith: n.slice(-8) } })) },
+        },
+      },
+      select: { created_at: true, conversation: { select: { contact: { select: { phone_normalized: true } } } } },
+      orderBy: { created_at: 'desc' },
+      take: 200,
+    })
+    .catch((err) => {
+      console.warn('[agent-alert] could not look up staff contacts:', err instanceof Error ? err.message : err)
+      return [] as Array<{ created_at: Date; conversation: { contact: { phone_normalized: string | null } | null } | null }>
+    })
+  for (const msg of recent) {
+    const phone = msg.conversation?.contact?.phone_normalized
+    if (!phone || !withinServiceWindow(msg.created_at, now)) continue
+    const n = numbers.find((x) => phonesMatch(x, phone))
+    if (n) open.add(n)
+  }
   const inside = numbers.filter((n) => open.has(n))
   const outside = numbers.filter((n) => !open.has(n))
 
   let sent = 0
+  let failed = 0
   if (inside.length > 0) {
     try {
       const config = await resolveWhatsAppConfig({ accountId })
@@ -180,8 +237,9 @@ async function sendWhatsApp(
           }
           sent += 1
         } catch (err) {
-          console.error('[agent-alert] could not reach', to, '—', err instanceof Error ? err.message : err)
-          notes.push(`WhatsApp failed for one number: ${err instanceof Error ? err.message : String(err)}`.slice(0, 200))
+          // The provider's words stay in the log; the number is shown by its last four.
+          console.error('[agent-alert] could not reach', maskForLog(to), '—', logText(err))
+          failed += 1
         }
       }
     } catch (err) {
@@ -204,7 +262,16 @@ async function sendWhatsApp(
       text: wa.plain,
     })
     sent += r.sent
-    if (r.failed.length > 0) notes.push(`WhatsApp failed: ${r.failed[0].error}`.slice(0, 200))
+    failed += r.failed.length
+    for (const f of r.failed) console.error('[agent-alert] could not reach', maskForLog(f.to), '—', logText(f.error))
+    if (!cfg.handoff_alert_template) {
+      const who = outside.length === 1 ? '1 number has' : `${outside.length} numbers have`
+      console.warn(`[agent-alert] plain text to ${outside.length} number(s) outside the 24-hour window`)
+      notes.push(`${who} not written to your WhatsApp number in the last 24 hours, so a plain-text alert is outside the 24-hour window and may not arrive. Set an approved template (Settings → AI → Alerts).`)
+    }
+  }
+  if (failed > 0) {
+    notes.push(`WhatsApp could not be sent to ${failed} number${failed === 1 ? '' : 's'}. Check the connected WhatsApp number and the alert template (Settings → AI → Alerts).`)
   }
   return sent
 }
@@ -231,13 +298,14 @@ export async function sendAgentAlert(input: AgentAlertInput): Promise<AgentAlert
 
     let claimId: string | null = null
     if (!input.test) {
-      const key = `${input.agentKey}:${input.kind}:${input.leadId ?? '-'}:${dayKey(now, zone)}`
+      const key = `${input.agentKey}:${input.kind}:${subjectOf(input)}:${dayKey(now, zone)}`
       const c = await claim(input.accountId, input.agentKey, input.kind, key)
+      if (c.failed) return none('error', ['The alert could not be recorded, so nothing was sent.'])
       if (!c.ok) return none('already_alerted')
       claimId = c.id
     }
 
-    const links = alertLinks({ leadId: input.leadId, conversationId: input.conversationId, url: input.url })
+    const links = alertLinks({ leadId: input.leadId, conversationId: input.conversationId })
     const content = (customerName: string | null | undefined): AgentAlertContent => ({
       agentName: AGENT_NAMES[input.agentKey],
       kind: input.kind,
@@ -259,10 +327,11 @@ export async function sendAgentAlert(input: AgentAlertInput): Promise<AgentAlert
 
     if (profile.alert_channels.includes('telegram')) {
       if (await telegramAlertsOn(input.accountId)) {
-        // A "reports" member is promised no personal details: no customer name for them.
+        // A "reports" member is promised no personal details: nothing about the
+        // customer or the case, only the kind, the agent and the button.
         telegram = await sendTelegramStaffMessage(
           input.accountId,
-          (scope) => formatAgentAlert(content(scope === 'reports' ? null : input.customerName)).telegram,
+          (scope) => formatAgentAlert(scope === 'reports' ? { ...content(null), headline: '', why: null, channel: null, since: null, actions: undefined } : content(input.customerName)).telegram,
           now,
         )
         if (telegram === 0) notes.push('Nobody was reachable on Telegram (Settings → AI → Alerts).')

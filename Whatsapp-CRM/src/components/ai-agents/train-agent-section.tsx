@@ -13,7 +13,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { GraduationCap, History, Loader2, Plus, X } from 'lucide-react'
-import { apiFetch, errorText } from '@/lib/api-fetch'
+import { ApiError, apiFetch, errorText } from '@/lib/api-fetch'
 import { useConfirm } from '@/hooks/use-confirm'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
@@ -29,6 +29,9 @@ interface VersionRow {
 }
 
 type Draft = TrainingSnapshot
+
+/** Fired after a restore so the alerts block of the same agent re-reads the profile. */
+export const PROFILE_CHANGED = 'ai-agent-profile-changed'
 
 const FIELD = 'mt-1.5 h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-[13px] text-slate-700 focus:border-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/30 disabled:opacity-60'
 
@@ -181,7 +184,7 @@ export function TrainAgentSection({ agentKey, canEdit }: { agentKey: string; can
     }
     setDraft((d) => ({
       ...d,
-      industry: t.key,
+      industry: t.label,
       tone: t.tone,
       instructions: t.instructions,
       qualification_questions: [...t.qualification_questions],
@@ -199,6 +202,8 @@ export function TrainAgentSection({ agentKey, canEdit }: { agentKey: string; can
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          // The version this screen showed: refused when someone saved newer training since.
+          version,
           industry: draft.industry,
           tone: draft.tone,
           reply_language: draft.reply_language,
@@ -217,6 +222,8 @@ export function TrainAgentSection({ agentKey, canEdit }: { agentKey: string; can
     } catch (err) {
       console.error('[train-agent] save failed', err)
       toast.error(errorText(err, 'Could not save. Nothing was changed.'))
+      // Someone else saved first: show what is stored now.
+      if (err instanceof ApiError && err.status === 409) void load()
     } finally {
       setSaving(false)
     }
@@ -242,6 +249,8 @@ export function TrainAgentSection({ agentKey, canEdit }: { agentKey: string; can
       setJustSaved(true)
       toast.success(`Version ${v} restored as version ${j.version}.`)
       void loadVersions()
+      // The alerts block reads the same stored row: let it re-read.
+      window.dispatchEvent(new CustomEvent(PROFILE_CHANGED, { detail: { agentKey } }))
     } catch (err) {
       console.error('[train-agent] restore failed', err)
       toast.error(errorText(err, 'Could not restore. Nothing was changed.'))

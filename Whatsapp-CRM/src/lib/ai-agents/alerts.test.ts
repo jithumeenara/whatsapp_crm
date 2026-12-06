@@ -13,7 +13,14 @@ const h = vi.hoisted(() => ({
   tgReach: 1,
   aiConfig: { handoff_alert_enabled: true, handoff_alert_numbers: ['919847000001', '919847000002'], handoff_alert_template: null as string | null, handoff_alert_params: null },
   members: [] as Array<{ phone_normalized: string; last_inbound_at: Date | null }>,
+  /** Customer messages from ordinary contacts: when, and the contact's number. */
+  msgs: [] as Array<{ created_at: Date; conversation: { contact: { phone_normalized: string | null } } }>,
+  msgWheres: [] as unknown[],
+  /** What create throws when it is not a duplicate. */
+  createError: null as null | Error,
   cta: [] as Array<Record<string, unknown>>,
+  ctaError: null as null | Error,
+  msgsError: false,
   text: [] as Array<Record<string, unknown>>,
   staff: [] as Array<Record<string, unknown>>,
   staffResult: { sent: 1, failed: [] as Array<{ to: string; error: string }> },
@@ -23,7 +30,8 @@ vi.mock('@/lib/db', () => ({
   prisma: {
     aiAgentAlert: {
       create: async ({ data }: { data: Record<string, unknown> }) => {
-        if (h.dbDown) throw new Error('relation does not exist')
+        if (h.createError) throw h.createError
+        if (h.dbDown) throw new Error('relation "ai_agent_alerts" does not exist')
         const k = `${data.account_id}:${data.dedupe_key}`
         if (h.claims.has(k)) throw new Prisma.PrismaClientKnownRequestError('dup', { code: 'P2002', clientVersion: 'x' })
         h.claims.add(k)
@@ -35,6 +43,7 @@ vi.mock('@/lib/db', () => ({
     },
     aiConfig: { findUnique: async () => h.aiConfig },
     adminChatMember: { findMany: async () => h.members },
+    message: { findMany: async (a: unknown) => { if (h.msgsError) throw new Error('db'); h.msgWheres.push(a); return h.msgs } },
   },
 }))
 vi.mock('./profile-store', () => ({ loadProfile: async () => h.profile }))
@@ -57,7 +66,7 @@ vi.mock('@/lib/whatsapp/alert-fields', () => ({ mappingFor: () => null }))
 vi.mock('@/lib/whatsapp/resolve-config', () => ({ resolveWhatsAppConfig: async () => ({ phone_number_id: 'PN', access_token: 'enc' }) }))
 vi.mock('@/lib/whatsapp/encryption', () => ({ decrypt: () => 'TOKEN' }))
 vi.mock('@/lib/whatsapp/meta-api', () => ({
-  sendCtaUrlButton: async (a: Record<string, unknown>) => { h.cta.push(a); return { messageId: 'm' } },
+  sendCtaUrlButton: async (a: Record<string, unknown>) => { if (h.ctaError) throw h.ctaError; h.cta.push(a); return { messageId: 'm' } },
   sendTextMessage: async (a: Record<string, unknown>) => { h.text.push(a); return { messageId: 'm' } },
 }))
 
@@ -76,7 +85,7 @@ beforeEach(() => {
   h.claims.clear(); h.created = []; h.deleted = []; h.updated = []; h.dbDown = false
   h.tgOn = true; h.tgCalls = []; h.tgReach = 1
   h.aiConfig = { handoff_alert_enabled: true, handoff_alert_numbers: ['919847000001', '919847000002'], handoff_alert_template: null, handoff_alert_params: null }
-  h.members = []; h.cta = []; h.text = []; h.staff = []
+  h.members = []; h.msgs = []; h.msgsError = false; h.ctaError = null; h.msgWheres = []; h.createError = null; h.cta = []; h.text = []; h.staff = []
   h.staffResult = { sent: 2, failed: [] }
   vi.spyOn(console, 'log').mockImplementation(() => {})
   vi.spyOn(console, 'warn').mockImplementation(() => {})
@@ -134,6 +143,16 @@ describe('sendAgentAlert: Telegram', () => {
     expect(reports.html).not.toContain('x&lt;/b')
   })
 
+  it('a member whose scope is reports gets no customer text at all: only the kind, the agent and the button', async () => {
+    await sendAgentAlert(input({ title: 'Anu asked about nursing fees', text: 'Anu wants a call about the GNM course', channel: 'instagram', since: new Date('2026-12-04T10:00:00Z') }))
+    const reports = h.tgCalls.find((c) => c.scope === 'reports')!
+    const actions = h.tgCalls.find((c) => c.scope === 'actions')!
+    expect(actions.html).toContain('Anu wants a call about the GNM course')
+    expect(reports.html.startsWith('🟠 <b>Lead AI — stuck</b>')).toBe(true)
+    expect(reports.html).not.toMatch(/Anu|GNM|nursing|Why:|Waiting:|Channel:|Instagram/)
+    expect(reports.markup).toEqual({ inline_keyboard: [[{ text: 'Open lead', url: `https://crm.example.com/leads/${LEAD}` }]] })
+  })
+
   it('stays off when "Alert staff on Telegram" is off, as the handover alert does', async () => {
     h.tgOn = false
     h.profile = { ...DEFAULT_PROFILE, alerts_enabled: true, alert_channels: ['telegram'] }
@@ -186,7 +205,62 @@ describe('sendAgentAlert: WhatsApp', () => {
   it('reports a failure in plain words and keeps going', async () => {
     h.staffResult = { sent: 0, failed: [{ to: '919847000001', error: 'Template is not approved' }] }
     const r = await sendAgentAlert(input({ kind: 'error' }))
-    expect(r.notes.join(' ')).toMatch(/Template is not approved/)
+    // a fixed plain sentence: the provider's own words stay in the server log
+    expect(r.notes.join(' ')).toMatch(/WhatsApp could not be sent to 1 number/)
+    expect(r.notes.join(' ')).not.toMatch(/Template is not approved|919847000001/)
+    expect(String((console.error as unknown as { mock: { calls: unknown[][] } }).mock.calls.flat().join(' '))).toMatch(/Template is not approved/)
+  })
+
+  it('a send that throws never puts the provider error or a full number in the notes or the logs', async () => {
+    h.members = [{ phone_normalized: '919847000001', last_inbound_at: new Date('2026-12-06T08:00:00Z') }]
+    h.ctaError = new Error('(#131047) Re-engagement message: access_token=EAAB123 to 919847000001')
+    const r = await sendAgentAlert(input())
+    expect(r.notes.join(' ')).not.toMatch(/131047|EAAB|9198470/)
+    expect(r.notes.join(' ')).toMatch(/WhatsApp could not be sent to 1 number/)
+    const logged = (console.error as unknown as { mock: { calls: unknown[][] } }).mock.calls.flat().join(' ')
+    expect(logged).not.toMatch(/919847000001/)
+    expect(logged).toMatch(/…0001/)
+  })
+
+  it('says so when a plain-text message goes to a number outside the 24-hour window', async () => {
+    const r = await sendAgentAlert(input())
+    expect(h.staff[0]).toMatchObject({ template: null })
+    expect(r.notes.join(' ')).toMatch(/outside the 24-hour window.*approved template/)
+  })
+
+  it('stays quiet about the window when a template is set', async () => {
+    h.aiConfig = { ...h.aiConfig, handoff_alert_template: 'handover_alert' }
+    const r = await sendAgentAlert(input())
+    expect(r.notes.join(' ')).not.toMatch(/24-hour/)
+  })
+
+  it('a staff number that is an ordinary contact who wrote in the last 24 hours is inside the window', async () => {
+    h.msgs = [{ created_at: new Date('2026-12-06T08:00:00Z'), conversation: { contact: { phone_normalized: '919847000001' } } }]
+    await sendAgentAlert(input())
+    expect(h.cta).toHaveLength(1)
+    expect(h.cta[0]).toMatchObject({ to: '919847000001' })
+    expect(h.staff[0]).toMatchObject({ numbers: ['919847000002'] })
+  })
+
+  it('matches the contact number the way the rest of the app does (country code or trunk zero)', async () => {
+    h.msgs = [{ created_at: new Date('2026-12-06T08:00:00Z'), conversation: { contact: { phone_normalized: '09847000001' } } }]
+    await sendAgentAlert(input())
+    expect(h.cta.map((c) => c.to)).toEqual(['919847000001'])
+  })
+
+  it('a contact message older than 24 hours does not open the window, and the lookup carries the account', async () => {
+    h.msgs = [{ created_at: new Date('2026-12-05T08:00:00Z'), conversation: { contact: { phone_normalized: '919847000001' } } }]
+    await sendAgentAlert(input())
+    expect(h.cta).toHaveLength(0)
+    expect(JSON.stringify(h.msgWheres[0])).toContain('"account_id":"acc"')
+    expect(JSON.stringify(h.msgWheres[0])).toContain('customer')
+  })
+
+  it('a failing contact lookup only means the number counts as outside the window', async () => {
+    h.msgsError = true
+    const r = await sendAgentAlert(input())
+    expect(r.skipped).toBeNull()
+    expect(h.staff).toHaveLength(1)
   })
 })
 
@@ -197,6 +271,20 @@ describe('sendAgentAlert: once per agent, kind and lead per day', () => {
     expect(again.skipped).toBe('already_alerted')
     expect(h.tgCalls).toHaveLength(2) // the first call only (two scopes rendered)
     expect(h.created[0].dedupe_key).toBe(`lead:stuck:${LEAD}:2026-12-06`)
+  })
+
+  it('alerts with no lead are told apart by chat, and by title when there is no chat', async () => {
+    const CHAT = '77777777-2222-3333-4444-555555555555'
+    const lone = (over: Partial<AgentAlertInput>) => input({ leadId: null, ...over })
+    expect((await sendAgentAlert(lone({ conversationId: CHAT }))).skipped).toBeNull()
+    expect((await sendAgentAlert(lone({ conversationId: CHAT }))).skipped).toBe('already_alerted')
+    expect((await sendAgentAlert(lone({ conversationId: '88888888-2222-3333-4444-555555555555' }))).skipped).toBeNull()
+    expect((await sendAgentAlert(lone({ kind: 'error', title: 'Reading chats failed' }))).skipped).toBeNull()
+    expect((await sendAgentAlert(lone({ kind: 'error', title: 'Sending failed' }))).skipped).toBeNull()
+    expect((await sendAgentAlert(lone({ kind: 'error', title: 'Sending failed' }))).skipped).toBe('already_alerted')
+    const keys = h.created.map((c) => String(c.dedupe_key))
+    expect(new Set(keys).size).toBe(keys.length)
+    expect(keys.every((k) => k.length < 120 && !k.includes(':-:'))).toBe(true)
   })
 
   it('another lead, another kind, or another day is allowed', async () => {
@@ -242,6 +330,23 @@ describe('sendAgentAlert: never throws', () => {
     expect(r.skipped).toBe('error')
   })
 
+  it('another database error is logged and nothing is sent', async () => {
+    h.createError = new Error('connection terminated')
+    const r = await sendAgentAlert(input())
+    expect(r.skipped).toBe('error')
+    expect(h.tgCalls).toHaveLength(0)
+    expect(h.cta).toHaveLength(0)
+    expect(h.staff).toHaveLength(0)
+    expect(String((console.error as unknown as { mock: { calls: unknown[][] } }).mock.calls.flat().join(' '))).toMatch(/connection terminated/)
+  })
+
+  it('a missing table reported by Prisma (P2021) also falls back to this process', async () => {
+    h.createError = new Prisma.PrismaClientKnownRequestError('missing', { code: 'P2021', clientVersion: 'x' })
+    const other = input({ leadId: 'aaaaaaaa-2222-3333-4444-555555555555' })
+    expect((await sendAgentAlert(other)).skipped).toBeNull()
+    expect((await sendAgentAlert(other)).skipped).toBe('already_alerted')
+  })
+
   it('still alerts (once per process) when the table is missing', async () => {
     h.dbDown = true
     expect((await sendAgentAlert(input())).skipped).toBeNull()
@@ -256,6 +361,8 @@ describe('alertLinks', () => {
       chatUrl: 'https://crm.example.com/inbox?c=1234abcd-0000-0000-0000-000000000000',
       settingsUrl: 'https://crm.example.com/settings?tab=ai-agents',
     })
+    // a link given by a caller is not used: only the configured address and real ids make links
+    expect(alertLinks({ leadId: LEAD, url: 'https://evil.example/phish' } as never).leadUrl).toBe(`https://crm.example.com/leads/${LEAD}`)
     expect(alertLinks({ leadId: '../../etc', conversationId: '<x>' })).toMatchObject({ leadUrl: null, chatUrl: null })
   })
 
