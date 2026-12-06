@@ -44,6 +44,8 @@ export function TelegramAlertSetting() {
 
   const [recipients, setRecipients] = useState<Recipients | null>(null);
   const [savingRecipients, setSavingRecipients] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const testLock = useRef(false);
   const loadSeq = useRef(0);
 
   const load = useCallback(async () => {
@@ -86,6 +88,25 @@ export function TelegramAlertSetting() {
       toast.error(errorText(err, 'Could not save.'));
     } finally {
       setSavingRecipients(false);
+    }
+  }
+
+  async function sendTest() {
+    if (testLock.current) return;
+    testLock.current = true;
+    setTesting(true);
+    try {
+      const res = await apiFetch('/api/ai-config/telegram-alerts/test', { method: 'POST' });
+      const body = (await res.json()) as { sent?: unknown; message?: unknown };
+      const msg = typeof body.message === 'string' ? body.message : 'The test alert finished, but the reply was unclear.';
+      if (typeof body.sent === 'number' && body.sent > 0) toast.success(msg);
+      else toast.error(msg);
+    } catch (err) {
+      console.error('[telegram-alert-setting] test alert failed:', err);
+      toast.error(errorText(err, 'Could not send the test alert.'));
+    } finally {
+      testLock.current = false;
+      setTesting(false);
     }
   }
 
@@ -168,6 +189,18 @@ export function TelegramAlertSetting() {
               </fieldset>
             )}
             {state.enabled && <TelegramAlertNumbers />}
+            {state.enabled && (
+              <button
+                type="button"
+                onClick={() => void sendTest()}
+                disabled={testing}
+                aria-busy={testing}
+                className="mt-2.5 inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-white px-3 text-[12.5px] font-medium text-slate-700 ring-1 ring-slate-200 hover:bg-slate-50 disabled:opacity-60"
+              >
+                <Send className="h-3.5 w-3.5" aria-hidden="true" />
+                {testing ? 'Sending…' : 'Send test alert'}
+              </button>
+            )}
           </div>
         </div>
         <Switch
