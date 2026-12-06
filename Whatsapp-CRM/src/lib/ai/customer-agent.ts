@@ -156,7 +156,11 @@ const FOUND_MAX_CHARS = 12_000
 export function withFound(systemPrompt: string, toolOutputs: readonly string[]): string {
   if (toolOutputs.length === 0) return systemPrompt
   const found = toolOutputs.join('\n').slice(0, FOUND_MAX_CHARS)
-  return `${systemPrompt}\n\n## Already looked up for this message\nThese lookups already ran for the customer's latest message. Answer from them; do not say you will check or confirm later. Write [[records]] on its own line where a found list should appear.\n${found}`
+  // Only when a search returned rows: [[records]] is filled from those.
+  const list = toolOutputs.some((o) => o.includes('"kind":"records"') && !o.includes('"records":[]'))
+    ? ' Write [[records]] on its own line where the found list should appear.'
+    : ''
+  return `${systemPrompt}\n\n## Already looked up for this message\nThese lookups already ran for the customer's latest message. Answer from them; do not say you will check or confirm later.${list}\n${found}`
 }
 
 /**
