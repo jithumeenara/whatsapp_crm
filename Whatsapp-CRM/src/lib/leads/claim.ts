@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client'
 import { onConversationAssigned } from '@/lib/automations/assignment-trigger'
 import { prisma } from '@/lib/db'
 import { emitToAccount } from '@/lib/socket'
@@ -28,12 +29,24 @@ export async function claimIfUnassigned(args: {
   userId: string
   /** Shown on the timeline, e.g. "by marking a follow-up done". */
   how: string
+  /**
+   * Leave updated_at alone. For a claim made by a system (the Lead AI agent),
+   * not a person: a lead nobody has worked must not look worked.
+   */
+  keepUpdatedAt?: boolean
 }): Promise<boolean> {
-  const { accountId, leadId, userId, how } = args
-  const { count } = await prisma.lead.updateMany({
-    where: { id: leadId, account_id: accountId, assigned_to: null },
-    data: { assigned_to: userId, claimed_at: new Date() },
-  })
+  const { accountId, leadId, userId, how, keepUpdatedAt } = args
+  const count = keepUpdatedAt
+    ? await prisma.$executeRaw(Prisma.sql`
+        UPDATE leads SET assigned_to = ${userId}::uuid, claimed_at = now()
+        WHERE id = ${leadId}::uuid AND account_id = ${accountId}::uuid AND assigned_to IS NULL
+      `)
+    : (
+        await prisma.lead.updateMany({
+          where: { id: leadId, account_id: accountId, assigned_to: null },
+          data: { assigned_to: userId, claimed_at: new Date() },
+        })
+      ).count
   if (count === 0) return false
 
   const lead = await prisma.lead.findFirst({

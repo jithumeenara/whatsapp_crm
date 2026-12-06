@@ -21,6 +21,9 @@ export interface AgentItem {
   score: string | null
   step: string | null
   held: string | null
+  /** 'template' = outside 24 hours: the approved template is sent exactly as shown. */
+  kind: string | null
+  template: string | null
   created_at: string
 }
 
@@ -48,7 +51,7 @@ export function AgentItemRow({ item, onChanged, showLead }: { item: AgentItem; o
       const res = await apiFetch(`/api/lead-agent/actions/${item.id}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ decision, ...(decision === 'approve' && editing ? { text } : {}) }),
+        body: JSON.stringify({ decision, ...(decision === 'approve' && editing && item.kind !== 'template' ? { text } : {}) }),
       })
       const j = (await res.json().catch(() => ({}))) as { done?: string }
       toast.success(decision === 'approve' ? 'Message sent.' : decision === 'reject' ? 'Dismissed.' : j.done ?? 'Done.')
@@ -63,6 +66,7 @@ export function AgentItemRow({ item, onChanged, showLead }: { item: AgentItem; o
   }
 
   const isDraft = item.action === 'draft_message' && item.status === 'draft'
+  const isTemplate = item.kind === 'template'
   const canApply = item.status === 'suggested' && (item.action === 'qualify' || (item.action === 'next_action' && ['assign', 'follow_up', 'nudge'].includes(item.step ?? '')))
   return (
     <li className="rounded-xl border border-slate-200 p-3">
@@ -73,7 +77,12 @@ export function AgentItemRow({ item, onChanged, showLead }: { item: AgentItem; o
       <p className="mt-0.5 text-[12px] leading-relaxed text-slate-500">Why: {item.reason}</p>
       {isDraft && (
         <div className="mt-2">
-          {editing ? (
+          {isTemplate && (
+            <p className="mb-1 text-[12px] font-medium text-slate-700">
+              Outside 24 hours — the approved template &ldquo;{item.template ?? 'follow-up'}&rdquo; will be sent
+            </p>
+          )}
+          {editing && !isTemplate ? (
             <textarea
               value={text} onChange={(e) => setText(e.target.value)} rows={3} maxLength={1000} aria-label="Edit the message"
               className="w-full rounded-lg border border-slate-200 p-2 text-[13px] text-slate-700 focus:border-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/30"
@@ -87,10 +96,10 @@ export function AgentItemRow({ item, onChanged, showLead }: { item: AgentItem; o
       <div className="mt-2 flex flex-wrap gap-2">
         {isDraft && (
           <>
-            <button type="button" disabled={busy || (editing && !text.trim())} onClick={() => void decide('approve')} className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-primary px-3 text-[12px] font-semibold text-white hover:bg-primary/90 disabled:opacity-60">
-              {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <Check className="h-3.5 w-3.5" aria-hidden="true" />} {editing ? 'Send edited' : 'Approve and send'}
+            <button type="button" disabled={busy || (editing && !isTemplate && !text.trim())} onClick={() => void decide('approve')} className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-primary px-3 text-[12px] font-semibold text-white hover:bg-primary/90 disabled:opacity-60">
+              {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <Check className="h-3.5 w-3.5" aria-hidden="true" />} {editing && !isTemplate ? 'Send edited' : 'Approve and send'}
             </button>
-            {!editing && <button type="button" disabled={busy} onClick={() => setEditing(true)} className="h-8 rounded-lg border border-slate-200 px-3 text-[12px] font-semibold text-slate-600 hover:bg-slate-50">Edit</button>}
+            {!editing && !isTemplate && <button type="button" disabled={busy} onClick={() => setEditing(true)} className="h-8 rounded-lg border border-slate-200 px-3 text-[12px] font-semibold text-slate-600 hover:bg-slate-50">Edit</button>}
           </>
         )}
         {canApply && (

@@ -8,6 +8,7 @@ const emitToAccount = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/db', () => ({ prisma: { lead, conversation, followUp, leadActivity } }))
 vi.mock('@/lib/socket', () => ({ emitToAccount }))
 
+import { prisma } from '@/lib/db'
 import { claimIfUnassigned } from './claim'
 
 const args = { accountId: 'acc', leadId: 'lead-1', userId: 'agent-1', how: 'by marking a follow-up done' }
@@ -43,5 +44,25 @@ describe('claimIfUnassigned', () => {
     expect(conversation.updateMany).not.toHaveBeenCalled()
     expect(followUp.updateMany).not.toHaveBeenCalled()
     expect(leadActivity.create).not.toHaveBeenCalled()
+  })
+})
+
+describe('claimIfUnassigned with keepUpdatedAt (the Lead AI agent)', () => {
+  it('claims with raw SQL scoped by id, account and unassigned, and leaves updated_at alone', async () => {
+    const raw = vi.fn().mockResolvedValue(1)
+    ;(prisma as unknown as { $executeRaw: unknown }).$executeRaw = raw
+    expect(await claimIfUnassigned({ ...args, keepUpdatedAt: true })).toBe(true)
+    expect(lead.updateMany).not.toHaveBeenCalled()
+    const q = raw.mock.calls[0][0] as { strings: string[]; values: unknown[] }
+    const sql = q.strings.join('?')
+    expect(sql).toMatch(/assigned_to IS NULL/)
+    expect(sql).toMatch(/account_id = /)
+    expect(sql).not.toMatch(/updated_at/)
+    expect(q.values).toEqual(['agent-1', 'lead-1', 'acc'])
+  })
+  it('a lead somebody already holds is left alone', async () => {
+    ;(prisma as unknown as { $executeRaw: unknown }).$executeRaw = vi.fn().mockResolvedValue(0)
+    expect(await claimIfUnassigned({ ...args, keepUpdatedAt: true })).toBe(false)
+    expect(conversation.updateMany).not.toHaveBeenCalled()
   })
 })

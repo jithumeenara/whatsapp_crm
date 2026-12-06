@@ -9,6 +9,7 @@ import { canViewAllLeads, type AccountRole } from '@/lib/auth/roles'
 import { buildDeps, gatherFacts, LEAD_SELECT } from './deps'
 import { getAgentSettings } from './store'
 import { normalizeMode } from './modes'
+import { chatBelongsToSomeoneElse } from './scope'
 
 export const MAX_APPROVED_TEXT = 1000
 
@@ -29,23 +30,39 @@ async function loadForAction(accountId: string, actionId: string, who: Who) {
   if (!canViewAllLeads(who.role) && lead.assigned_to && lead.assigned_to !== who.userId) {
     throw new DecideError('This lead belongs to somebody else.', 403)
   }
+  // ...and not one whose chat is a colleague's: the Inbox would not show it to them either.
+  if (!canViewAllLeads(who.role) && (await chatBelongsToSomeoneElse(accountId, lead.contact_id, who.userId))) {
+    throw new DecideError('This lead belongs to somebody else.', 403)
+  }
   return { action, lead }
 }
 
-async function context(accountId: string, lead: Awaited<ReturnType<typeof loadForAction>>['lead']) {
+async function context(accountId: string, lead: Awaited<ReturnType<typeof loadForAction>>['lead'], actorUserId?: string) {
   const now = new Date()
   const tz = await businessTimezone(accountId)
   const settings = await getAgentSettings(accountId)
   const { chat } = await gatherFacts(lead, accountId, now, tz)
-  const deps = await buildDeps({ lead, settings, mode: normalizeMode(settings.mode), now, tz, chat })
+  const deps = await buildDeps({ lead, settings, mode: normalizeMode(settings.mode), now, tz, chat, actorUserId })
   return { deps, settings, chat, now }
 }
 
 export async function approveDraft(accountId: string, actionId: string, who: Who, editedText?: string | null): Promise<{ sent: true }> {
   const { action, lead } = await loadForAction(accountId, actionId, who)
   if (action.action !== 'draft_message') throw new DecideError('That is not a message draft.', 400)
-  const payload = (action.payload ?? {}) as { text?: unknown; kind?: unknown }
-  let text = typeof editedText === 'string' ? editedText.trim() : typeof payload.text === 'string' ? payload.text.trim() : ''
+  const payload = (action.payload ?? {}) as { text?: unknown; kind?: unknown; template?: unknown; params?: unknown; template_language?: unknown }
+  const isTemplate = payload.kind === 'template'
+  const shown = typeof payload.text === 'string' ? payload.text.trim() : ''
+  let text: string
+  if (isTemplate) {
+    // Outside 24 hours the approved template goes out exactly as shown. An edit cannot be honoured, so it is refused, never dropped.
+    if (typeof payload.template !== 'string' || !payload.template) throw new DecideError('This draft has no template, so it cannot be sent.', 400)
+    if (typeof editedText === 'string' && editedText.trim() !== shown) {
+      throw new DecideError('This message is an approved template, so its wording cannot be edited. Approve it as it is, or reject it.', 400)
+    }
+    text = shown
+  } else {
+    text = typeof editedText === 'string' ? editedText.trim() : shown
+  }
   if (!text) throw new DecideError('The message is empty.', 400)
   if (text.length > MAX_APPROVED_TEXT) throw new DecideError(`The message is too long (limit ${MAX_APPROVED_TEXT} characters).`, 400)
 
@@ -62,14 +79,27 @@ export async function approveDraft(accountId: string, actionId: string, who: Who
   let deps: Awaited<ReturnType<typeof context>>['deps']
   let kind: 'text' | 'template'
   try {
-    const c = await context(accountId, lead)
+    const c = await context(accountId, lead, who.userId)
     deps = c.deps
     const facts = await deps.sendFacts('text')
-    kind = facts.windowOpen ? 'text' : 'template'
     // STOP means stop — inside the 24-hour window too.
     if (facts.optInStatus === 'opted_out') throw new DecideError('This person asked to stop messages, so nothing can be sent.', 409)
-    if (kind === 'template' && !c.settings.template) throw new DecideError('The customer last wrote over 24 hours ago, so only an approved template can be sent. Choose a follow-up template in Settings → Leads.', 409)
-    await deps.send(kind, text)
+    if (isTemplate) {
+      kind = 'template'
+      const params = Array.isArray(payload.params) ? payload.params.filter((p): p is string => typeof p === 'string') : []
+      await deps.send('template', text, {
+        name: payload.template as string,
+        params,
+        language: typeof payload.template_language === 'string' ? payload.template_language : null,
+      })
+    } else {
+      kind = 'text'
+      // The window closed since the draft was written: a text can no longer go out, and the text is never swapped for a template.
+      if (!facts.windowOpen) {
+        throw new DecideError('The customer last wrote over 24 hours ago, so this text can no longer be sent. Reject it, and the agent can write a new draft with the approved template.', 409)
+      }
+      await deps.send('text', text)
+    }
   } catch (err) {
     // Nothing went out: it is a draft again and can be approved later.
     await revert(err instanceof Error ? err.message : 'send failed').catch(() => {})
@@ -83,7 +113,7 @@ export async function approveDraft(accountId: string, actionId: string, who: Who
   try {
     await prisma.leadAgentAction.updateMany({
       where: { id: action.id, account_id: accountId },
-      data: { status: 'sent', payload: { ...(payload as object), text, kind, by_human: true, edited: text !== payload.text } },
+      data: { status: 'sent', payload: { ...(payload as object), text, kind, by_human: true, edited: !isTemplate && text !== payload.text } },
     })
     await deps.timeline('Follow-up approved and sent', `Approved by a team member. Why: ${action.reason}`)
   } catch (err) {

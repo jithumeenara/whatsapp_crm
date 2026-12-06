@@ -2,6 +2,7 @@
  * The real side effects behind runLead(). Loaded on demand by the sweep and
  * by the apply/approve routes. Every query is scoped by account_id.
  */
+import { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/db'
 import { businessTimezone } from '@/lib/ai/human-date'
 import { dayKey, dayStartIso } from '@/lib/audit/zoned'
@@ -18,7 +19,7 @@ import { hoursUntouched } from '@/lib/leads/sla'
 import { assessSystemPrompt, assessUserMessage, parseAssessment, type Assessment } from './assess'
 import { claimAction, finishAction } from './store'
 import type { AgentSettings } from './store'
-import type { RunDeps } from './run'
+import type { RunDeps, TemplateChoice } from './run'
 import type { LeadFacts } from './plan'
 import type { AgentMode } from './modes'
 
@@ -110,10 +111,13 @@ export async function gatherFacts(lead: LeadRow, accountId: string, now: Date, t
   return { facts, chat }
 }
 
-function firstNameOf(title: string): string | null {
-  const t = title.trim().split(/\s+/)[0] ?? ''
+/** The first word of a person's name, when it looks like a name. */
+export function firstNameOf(name: string | null | undefined): string | null {
+  const t = (name ?? '').trim().split(/\s+/)[0] ?? ''
   return /^\p{L}[\p{L}.'-]{1,20}$/u.test(t) && !/\d/.test(t) ? t : null
 }
+
+export const NO_TEMPLATE_REASON = 'Outside 24 hours only an approved template can be sent — choose a follow-up template in Settings → Leads'
 
 export async function buildDeps(args: {
   lead: LeadRow
@@ -122,11 +126,35 @@ export async function buildDeps(args: {
   now: Date
   tz: string
   chat: ChatState
+  /** The person who approved the send; messages they approve go out as them. */
+  actorUserId?: string
+  /** The team's hours are open now, when the caller already knows (the sweep reads it once per workspace). */
+  teamOpen?: boolean
 }): Promise<RunDeps> {
   const { lead, settings, now, tz, chat } = args
   const accountId = lead.account_id
   const today = dayKey(now, tz)
   const ownerId = lead.assigned_to ?? lead.user_id
+  const senderId = args.actorUserId ?? ownerId
+
+  // The customer's own first name — never the lead's title ("Website enquiry" is not a name).
+  let nameLoaded = false
+  let cachedName: string | null = null
+  const firstName = async (): Promise<string | null> => {
+    if (!nameLoaded) {
+      nameLoaded = true
+      const c = lead.contact_id
+        ? await prisma.contact.findFirst({ where: { id: lead.contact_id, account_id: accountId }, select: { name: true } })
+        : null
+      cachedName = firstNameOf(c?.name)
+    }
+    return cachedName
+  }
+  const approvedTemplate = (name: string, language?: string | null) =>
+    prisma.messageTemplate.findFirst({
+      where: { account_id: accountId, name, status: 'APPROVED', ...(language ? { language } : {}) },
+      select: { body_text: true },
+    })
 
   return {
     claim: (a) => claimAction({ accountId, leadId: lead.id, dayKey: today, ...a }),
@@ -144,7 +172,7 @@ export async function buildDeps(args: {
       try {
         const res = await generateAiReplyWithFallback(
           { ...aiConfig, temperature: Math.min(aiConfig.temperature, 0.3), max_tokens: Math.min(aiConfig.max_tokens || 500, 500) },
-          assessSystemPrompt({ wantDraft, accuracyBlock: accuracyPromptBlock(rules), firstName: firstNameOf(lead.title) }),
+          assessSystemPrompt({ wantDraft, accuracyBlock: accuracyPromptBlock(rules), firstName: await firstName() }),
           assessUserMessage({
             title: lead.title,
             fields: [`Source: ${lead.source}`, `Status: ${lead.status}`, `Current rating: ${lead.score}`, lead.notes ? `Notes: ${lead.notes.slice(0, 300)}` : ''].filter(Boolean),
@@ -165,7 +193,8 @@ export async function buildDeps(args: {
     async assign() {
       const choice = await chooseAssignee({ accountId, method: 'round_robin', scope: 'lead-agent' })
       if (!choice.userId) return null
-      const ok = await claimIfUnassigned({ accountId, leadId: lead.id, userId: choice.userId, how: 'by the Lead AI agent' })
+      // keepUpdatedAt: the agent's own claim must not make a stale lead look worked.
+      const ok = await claimIfUnassigned({ accountId, leadId: lead.id, userId: choice.userId, how: 'by the Lead AI agent', keepUpdatedAt: true })
       if (!ok) return null
       await recordAssignment({
         accountId, recordType: 'lead', recordId: lead.id, previousUserId: null, newUserId: choice.userId,
@@ -175,7 +204,8 @@ export async function buildDeps(args: {
     },
 
     async setScore(score) {
-      await prisma.lead.updateMany({ where: { id: lead.id, account_id: accountId }, data: { score } })
+      // Raw on purpose: prisma.lead.update would move updated_at, and a lead the agent only re-rated is not a lead somebody worked.
+      await prisma.$executeRaw(Prisma.sql`UPDATE leads SET score = ${score} WHERE id = ${lead.id}::uuid AND account_id = ${accountId}::uuid`)
     },
 
     async createFollowUp({ title, note }) {
@@ -258,21 +288,57 @@ export async function buildDeps(args: {
       }
     },
 
-    async send(kind, text) {
+    async outwardOpen() {
+      return args.teamOpen ?? (await teamHoursNow(accountId, now)).open
+    },
+
+    async followUpTemplate(): Promise<TemplateChoice> {
+      if (!settings.template) return { ok: false, reason: NO_TEMPLATE_REASON }
+      const t = await approvedTemplate(settings.template, settings.templateLanguage)
+      const vars = (t?.body_text.match(/\{\{\d+\}\}/g) ?? []).length
+      if (!t || vars > 1) return { ok: false, reason: 'The follow-up template chosen in Settings → Leads must be approved and use at most one variable.' }
+      const name = (await firstName()) ?? 'there'
+      return {
+        ok: true, name: settings.template, language: settings.templateLanguage,
+        params: vars === 1 ? [name] : [], text: t.body_text.replace(/\{\{\d+\}\}/g, name),
+      }
+    },
+
+    async heldDraft() {
+      const row = await prisma.leadAgentAction.findFirst({
+        where: { account_id: accountId, lead_id: lead.id, action: 'draft_message', status: 'draft', day_key: today },
+        select: { id: true, payload: true },
+      })
+      const p = (row?.payload ?? {}) as Record<string, unknown>
+      if (!row || p.held !== 'outside_hours' || typeof p.text !== 'string') return null
+      return { id: row.id, payload: p }
+    },
+
+    async claimDraft(id) {
+      const r = await prisma.leadAgentAction.updateMany({
+        where: { id, account_id: accountId, status: 'draft' },
+        data: { status: 'approved', decided_at: new Date() },
+      })
+      return r.count > 0
+    },
+
+    async send(kind, text, tpl) {
       if (!chat.conversationId || !lead.contact_id) throw new Error('no WhatsApp chat for this lead')
       const m = await import('@/lib/automations/meta-send')
       if (kind === 'text') {
-        await m.engineSendText({ accountId, userId: ownerId, conversationId: chat.conversationId, contactId: lead.contact_id, text })
+        await m.engineSendText({ accountId, userId: senderId, conversationId: chat.conversationId, contactId: lead.contact_id, text })
         return
       }
-      if (!settings.template) throw new Error('no follow-up template chosen')
-      const name = firstNameOf(lead.title) ?? 'there'
-      const t = await prisma.messageTemplate.findFirst({ where: { account_id: accountId, name: settings.template, status: 'APPROVED' }, select: { body_text: true } })
+      const templateName = tpl?.name ?? settings.template
+      if (!templateName) throw new Error('no follow-up template chosen')
+      const language = tpl ? tpl.language : settings.templateLanguage
+      const t = await approvedTemplate(templateName, language)
       const vars = (t?.body_text.match(/\{\{\d+\}\}/g) ?? []).length
       if (!t || vars > 1) throw new Error('the follow-up template must be approved and use at most one variable')
+      const params = tpl ? tpl.params : vars === 1 ? [(await firstName()) ?? 'there'] : []
       await m.engineSendTemplate({
-        accountId, userId: ownerId, conversationId: chat.conversationId, contactId: lead.contact_id,
-        templateName: settings.template, language: settings.templateLanguage ?? undefined, params: vars === 1 ? [name] : [],
+        accountId, userId: senderId, conversationId: chat.conversationId, contactId: lead.contact_id,
+        templateName, language: language ?? undefined, params,
       })
     },
   }

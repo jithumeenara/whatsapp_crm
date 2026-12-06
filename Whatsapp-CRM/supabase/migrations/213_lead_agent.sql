@@ -9,6 +9,14 @@
 -- "<lead id or ->:<action>:<business day>" and is UNIQUE per workspace, so a
 -- restart or a second server can never act twice on the same lead and day.
 --
+-- leads.lead_agent_checked_at: when the agent last looked at a lead, so each
+-- sweep takes the least recently checked leads first instead of the same
+-- oldest ones forever. Written with raw SQL, never through Prisma's
+-- @updatedAt, so a check does not make a stale lead look worked.
+--
+-- lead_agent_actions.lead_id is ON DELETE SET NULL: deleting a lead must not
+-- delete the record of what was sent to its customer.
+--
 -- Nothing is deleted or rewritten. Safe to run twice: every statement is
 -- guarded with IF NOT EXISTS. Users are referenced ON DELETE RESTRICT, so
 -- removing a person never removes this history (they are switched off
@@ -30,7 +38,7 @@ CREATE TABLE IF NOT EXISTS lead_agent_settings (
 CREATE TABLE IF NOT EXISTS lead_agent_actions (
   id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   account_id  uuid NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
-  lead_id     uuid REFERENCES leads(id) ON DELETE CASCADE,
+  lead_id     uuid REFERENCES leads(id) ON DELETE SET NULL,
   action      text NOT NULL,
   status      text NOT NULL DEFAULT 'suggested',
   reason      text NOT NULL DEFAULT '',
@@ -72,3 +80,7 @@ CREATE INDEX IF NOT EXISTS lead_agent_actions_lead
   ON lead_agent_actions (account_id, lead_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS lead_agent_actions_status
   ON lead_agent_actions (account_id, status, created_at DESC);
+
+ALTER TABLE leads ADD COLUMN IF NOT EXISTS lead_agent_checked_at timestamptz;
+CREATE INDEX IF NOT EXISTS leads_lead_agent_checked
+  ON leads (account_id, lead_agent_checked_at NULLS FIRST);

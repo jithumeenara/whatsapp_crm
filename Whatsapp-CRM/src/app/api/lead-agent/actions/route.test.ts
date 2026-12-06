@@ -31,13 +31,20 @@ describe('lead agent actions list', () => {
     expect(h.leadWhere).toMatchObject({ account_id: 'acc', OR: [{ assigned_to: null }, { assigned_to: 'me' }] })
     expect(h.actionWhere).toMatchObject({ account_id: 'acc' })
   })
+  it('an agent does not see a pool lead whose chat belongs to a colleague (the Inbox would not show it)', async () => {
+    await get()
+    const and = JSON.stringify((h.leadWhere as { AND?: unknown }).AND ?? null)
+    expect(and).toContain('"contact_id":null')
+    expect(and).toContain('"assigned_agent_id"')
+    expect(and).toContain('me')
+  })
   it('a supervisor sees every lead of the account', async () => {
     h.role = 'supervisor'; await get()
     expect(h.leadWhere).toEqual({ account_id: 'acc' })
   })
   it('returns only the fields the screen needs', async () => {
     const body = await (await get()).json()
-    expect(Object.keys(body.items[0]).sort()).toEqual(['action', 'created_at', 'held', 'id', 'lead_id', 'lead_title', 'reason', 'score', 'status', 'step', 'text'])
+    expect(Object.keys(body.items[0]).sort()).toEqual(['action', 'created_at', 'held', 'id', 'kind', 'lead_id', 'lead_title', 'reason', 'score', 'status', 'step', 'template', 'text'])
   })
   it('refuses a malformed lead id', async () => {
     expect((await get('?lead_id=1%27%20OR%201')).status).toBe(400)

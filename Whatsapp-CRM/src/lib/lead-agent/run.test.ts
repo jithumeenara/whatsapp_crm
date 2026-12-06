@@ -25,6 +25,11 @@ function deps(over: Partial<RunDeps> = {}, seen = new Set<string>()): RunDeps & 
     timeline: vi.fn(async () => {}),
     sendFacts: vi.fn(async () => ({ ...sendOk })),
     send: vi.fn(async () => {}),
+    // added with the template-draft / claim-before-send / working-hours fixes
+    outwardOpen: vi.fn(async () => true),
+    heldDraft: vi.fn(async () => null),
+    claimDraft: vi.fn(async () => true),
+    followUpTemplate: vi.fn(async () => ({ ok: true as const, name: 'follow_up', language: 'en', params: ['Anu'], text: 'Hi Anu, we are still here to help with your enquiry.' })),
     ...over,
   }
   return d as never
@@ -114,5 +119,104 @@ describe('lead agent modes', () => {
       expect((await runLead(mode, facts({ lost: true }), d)).logged).toEqual([])
       expect((await runLead(mode, facts({ status: 'closed' }), d)).logged).toEqual([])
     }
+  })
+})
+
+/**
+ * Review 2026-12-06. (1) Outside 24 hours only a template can be sent, but the
+ * agent wrote an AI text, showed that, and sent the template instead; (5)
+ * Autopilot sent while the draft was still 'draft', so a staff Approve at the
+ * same moment could send it twice; (2) nudges/drafts went out at any hour.
+ */
+const closedWindow = { ...sendOk, windowOpen: false }
+describe('outside the 24-hour window the draft IS the template', () => {
+  it('asks the AI for no draft, and stages the template with its name and filled text', async () => {
+    const d = deps({ sendFacts: vi.fn(async () => ({ ...closedWindow })) as never })
+    await runLead('assist', facts(), d)
+    for (const call of (d.assess as unknown as ReturnType<typeof vi.fn>).mock.calls) expect(call[0]).toBe(false)
+    expect(d.finish).toHaveBeenCalledWith('id-draft_message', 'draft', expect.any(String), expect.objectContaining({
+      kind: 'template', template: 'follow_up', text: 'Hi Anu, we are still here to help with your enquiry.',
+    }))
+    expect(d.send).not.toHaveBeenCalled()
+  })
+
+  it('no template chosen: skipped with a plain reason, no AI draft, nothing sent', async () => {
+    const reason = 'Outside 24 hours only an approved template can be sent — choose a follow-up template in Settings → Leads'
+    const d = deps({
+      sendFacts: vi.fn(async () => ({ ...closedWindow })) as never,
+      followUpTemplate: vi.fn(async () => ({ ok: false as const, reason })) as never,
+    })
+    const r = await runLead('autopilot', facts(), d)
+    expect(r.logged).toContainEqual({ action: 'draft_message', status: 'skipped' })
+    expect(d.finish).toHaveBeenCalledWith('id-draft_message', 'skipped', reason)
+    for (const call of (d.assess as unknown as ReturnType<typeof vi.fn>).mock.calls) expect(call[0]).toBe(false)
+    expect(d.send).not.toHaveBeenCalled()
+  })
+
+  it('autopilot sends exactly the template text staff would have seen, never an AI text', async () => {
+    const d = deps({ sendFacts: vi.fn(async () => ({ ...closedWindow })) as never })
+    await runLead('autopilot', facts(), d)
+    expect(d.send).toHaveBeenCalledTimes(1)
+    expect(d.send).toHaveBeenCalledWith('template', 'Hi Anu, we are still here to help with your enquiry.', expect.objectContaining({ name: 'follow_up' }))
+  })
+
+  it('window open: an AI text draft is used, as before', async () => {
+    const d = deps()
+    await runLead('assist', facts(), d)
+    expect(d.finish).toHaveBeenCalledWith('id-draft_message', 'draft', expect.any(String), expect.objectContaining({ kind: 'text', text: 'Hi Anu, just checking in on your enquiry.' }))
+  })
+})
+
+describe('autopilot claims the draft before it sends', () => {
+  it('a staff Approve got there first: nothing is sent', async () => {
+    const d = deps({ claimDraft: vi.fn(async () => false) as never })
+    await runLead('autopilot', facts(), d)
+    expect(d.send).not.toHaveBeenCalled()
+  })
+  it('the claim happens before the send', async () => {
+    const order: string[] = []
+    const d = deps({
+      claimDraft: vi.fn(async () => { order.push('claim'); return true }) as never,
+      send: vi.fn(async () => { order.push('send') }) as never,
+    })
+    await runLead('autopilot', facts(), d)
+    expect(order).toEqual(['claim', 'send'])
+  })
+  it('a failed send hands the draft back to staff', async () => {
+    const d = deps({ send: vi.fn(async () => { throw new Error('no') }) as never })
+    await runLead('autopilot', facts(), d)
+    expect(d.finish).toHaveBeenCalledWith('id-draft_message', 'draft', expect.any(String), expect.any(Object))
+  })
+})
+
+describe('outward work waits for the team working hours', () => {
+  it('hours closed: no nudge, no draft, no send — but internal steps still happen', async () => {
+    const d = deps({ outwardOpen: vi.fn(async () => false) as never })
+    const r = await runLead('autopilot', facts({ lastSender: 'customer', hoursSinceLastMessage: 5 }), d)
+    expect(d.nudge).not.toHaveBeenCalled()
+    expect(d.send).not.toHaveBeenCalled()
+    expect(r.logged.map((l) => l.action)).not.toContain('nudge')
+    expect(r.logged.map((l) => l.action)).not.toContain('draft_message')
+    expect(d.createFollowUp).toHaveBeenCalled()
+    // nothing was claimed for the skipped steps, so they run when hours open
+    expect(d.claim).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'nudge' }))
+    expect(d.claim).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'draft_message' }))
+  })
+  it('a draft held for outside_hours is sent on a later run without another AI call', async () => {
+    const seen = new Set<string>(['draft_message'])
+    const d = deps({
+      heldDraft: vi.fn(async () => ({ id: 'held-1', payload: { kind: 'template', template: 'follow_up', template_language: 'en', params: ['Anu'], text: 'Hi Anu, held text', held: 'outside_hours' } })) as never,
+      sendFacts: vi.fn(async () => ({ ...closedWindow })) as never,
+    }, seen)
+    await runLead('autopilot', facts(), d)
+    expect(d.assess).not.toHaveBeenCalledWith(true)
+    expect(d.send).toHaveBeenCalledWith('template', 'Hi Anu, held text', expect.objectContaining({ name: 'follow_up' }))
+    expect(d.claimDraft).toHaveBeenCalledWith('held-1')
+  })
+  it('a held draft is not sent by Assist', async () => {
+    const seen = new Set<string>(['draft_message'])
+    const d = deps({ heldDraft: vi.fn(async () => ({ id: 'held-1', payload: { text: 'x', held: 'outside_hours' } })) as never }, seen)
+    await runLead('assist', facts(), d)
+    expect(d.send).not.toHaveBeenCalled()
   })
 })

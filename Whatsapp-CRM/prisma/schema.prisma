@@ -3271,6 +3271,10 @@ model Lead {
   /// it, so a wrong or missing value costs at most a score that does
   /// not fade.
   last_customer_at DateTime? @db.Timestamptz(6)
+  /// When the Lead AI agent last looked at this lead (migration 213). Written
+  /// only with raw SQL so updated_at is not touched; the sweep takes the
+  /// least recently checked leads first (null = never).
+  lead_agent_checked_at DateTime? @db.Timestamptz(6)
 
   created_at DateTime @default(now()) @db.Timestamptz(6)
   updated_at DateTime @updatedAt @db.Timestamptz(6)

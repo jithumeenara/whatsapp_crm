@@ -3,14 +3,16 @@ import { prisma } from '@/lib/db'
 import { assertPageAccess, requireRole, toErrorResponse } from '@/lib/auth/account'
 import { canViewAllLeads } from '@/lib/auth/roles'
 import { getAgentSettings } from '@/lib/lead-agent/store'
+import { agentLeadScope } from '@/lib/lead-agent/scope'
 
 /**
  * GET /api/lead-agent/actions
  *   ?lead_id=<id>      the agent's recent proposals and actions on one lead
  *   ?status=draft      message drafts waiting for approval (default view)
  *
- * Agents see only leads that are theirs or still in the pool; supervisors
- * and above see all. Returns nothing while the agent is off.
+ * Agents see only leads that are theirs or still in the pool, and never one
+ * whose chat is assigned to a colleague (the Inbox would not show it);
+ * supervisors and above see all. Returns nothing while the agent is off.
  */
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const VISIBLE_ACTIONS = ['qualify', 'assign', 'follow_up', 'nudge', 'draft_message', 'send_message', 'next_action']
@@ -25,7 +27,7 @@ export async function GET(req: NextRequest) {
     const leadId = req.nextUrl.searchParams.get('lead_id')
     if (leadId !== null && !UUID.test(leadId)) return NextResponse.json({ error: 'That lead id is not valid.' }, { status: 400 })
 
-    const leadScope = canViewAllLeads(ctx.role) ? {} : { OR: [{ assigned_to: null }, { assigned_to: ctx.userId }] }
+    const leadScope = canViewAllLeads(ctx.role) ? {} : agentLeadScope(ctx.userId)
     const visible = await prisma.lead.findMany({
       where: { account_id: ctx.accountId, ...(leadId ? { id: leadId } : {}), ...leadScope },
       select: { id: true, title: true },
@@ -62,6 +64,9 @@ export async function GET(req: NextRequest) {
           score: typeof p.score === 'string' ? p.score : null,
           step: typeof p.step === 'string' ? p.step : null,
           held: typeof p.held === 'string' ? p.held : null,
+          // 'template' = outside 24 hours: the approved template is sent as shown, and cannot be edited.
+          kind: p.kind === 'template' ? 'template' : p.kind === 'text' ? 'text' : null,
+          template: typeof p.template === 'string' ? p.template : null,
           created_at: r.created_at.toISOString(),
         }
       }),

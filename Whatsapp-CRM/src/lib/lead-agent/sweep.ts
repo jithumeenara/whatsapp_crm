@@ -3,15 +3,24 @@
  * (loaded on demand — no next/server in anything reachable from here).
  *
  * Only workspaces whose mode is not 'off' are looked at. Each run takes a
- * bounded batch of the leads that have waited longest since the agent last
- * touched them; every action is claimed in lead_agent_actions first, so a
- * restart or a second server never acts twice on the same lead and day.
+ * bounded batch of the leads the agent has looked at least recently
+ * (leads.lead_agent_checked_at, never-checked first), and stamps every lead it
+ * takes, so the same few leads can never starve the rest. Every action is
+ * claimed in lead_agent_actions first, so a restart or a second server never
+ * acts twice on the same lead and day.
+ *
+ * Work that reaches people — pushes to staff, the Telegram nudge, the morning
+ * brief, drafting and sending to customers — happens only while the team's
+ * working hours are open (no hours set = always open). Rating, assigning and
+ * planning a follow-up are internal and go on at any hour.
  */
+import { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/db'
 import { withJobAudit } from '@/lib/audit/actors'
 import { businessTimezone } from '@/lib/ai/human-date'
 import { dayKey } from '@/lib/audit/zoned'
 import { minutesNowIn } from '@/lib/agents/working-hours'
+import { teamHoursNow } from '@/lib/ai/team-hours'
 import { capabilitiesOf, normalizeMode } from './modes'
 import { buildDeps, gatherFacts, LEAD_SELECT } from './deps'
 import { runLead } from './run'
@@ -63,13 +72,8 @@ export async function sweepAccount(accountId: string, now: Date, started = Date.
   if (mode === 'off') return { leads: 0, actions: 0 }
   const tz = await businessTimezone(accountId)
 
-  const recent = await prisma.leadAgentAction.findMany({
-    where: { account_id: accountId, lead_id: { not: null }, created_at: { gte: new Date(now.getTime() - COOLDOWN_HOURS * 3_600_000) } },
-    select: { lead_id: true },
-    distinct: ['lead_id'],
-    take: 5000,
-  })
-  const skipIds = recent.map((r) => r.lead_id!).filter(Boolean)
+  const teamOpen = (await teamHoursNow(accountId, now)).open
+  const cutoff = new Date(now.getTime() - COOLDOWN_HOURS * 3_600_000)
 
   const leads = await prisma.lead.findMany({
     where: {
@@ -79,9 +83,9 @@ export async function sweepAccount(accountId: string, now: Date, started = Date.
       lost_at: null,
       is_hidden: false,
       ai_suggested: false,
-      ...(skipIds.length ? { id: { notIn: skipIds } } : {}),
+      OR: [{ lead_agent_checked_at: null }, { lead_agent_checked_at: { lt: cutoff } }],
     },
-    orderBy: { updated_at: 'asc' },
+    orderBy: [{ lead_agent_checked_at: { sort: 'asc', nulls: 'first' } }, { updated_at: 'asc' }],
     take: LEADS_PER_ACCOUNT,
     select: LEAD_SELECT,
   })
@@ -93,21 +97,32 @@ export async function sweepAccount(accountId: string, now: Date, started = Date.
     if (Date.now() - started > RUN_BUDGET_MS) break
     try {
       const { facts, chat } = await gatherFacts(lead, accountId, now, tz)
-      const deps = await buildDeps({ lead, settings, mode, now, tz, chat })
+      const deps = await buildDeps({ lead, settings, mode, now, tz, chat, teamOpen })
       const r = await runLead(mode, facts, deps)
       processed++
       actions += r.logged.length
       nudges += r.logged.filter((l) => l.action === 'nudge').length
     } catch (err) {
       console.error(`[lead-agent] lead ${lead.id} failed:`, err instanceof Error ? err.message : err)
+    } finally {
+      // Looked at, whatever came of it: it goes to the back of the queue. Raw SQL so updated_at stays put.
+      await markChecked(accountId, lead.id, now).catch((err) => console.error('[lead-agent] could not stamp the check:', err instanceof Error ? err.message : err))
     }
   }
 
-  if (capabilitiesOf(mode).writesInternally) {
+  // Staff-facing messages wait for the team's working hours.
+  if (capabilitiesOf(mode).writesInternally && teamOpen) {
     if (nudges > 0) await tellAdminsOnTelegram(accountId, now, `Lead AI agent: ${nudges} lead${nudges === 1 ? '' : 's'} need${nudges === 1 ? 's' : ''} attention. Open Leads in the CRM.`, 'tg_nudge', `${dayKey(now, tz)}-${Math.floor(minutesNowIn(tz, now) / 180)}`)
     actions += await dailyBrief(accountId, now, tz)
   }
   return { leads: processed, actions }
+}
+
+async function markChecked(accountId: string, leadId: string, now: Date): Promise<void> {
+  await prisma.$executeRaw(Prisma.sql`
+    UPDATE leads SET lead_agent_checked_at = ${now.toISOString()}::timestamptz
+    WHERE id = ${leadId}::uuid AND account_id = ${accountId}::uuid
+  `)
 }
 
 async function tellAdminsOnTelegram(accountId: string, now: Date, text: string, action: string, slot: string): Promise<void> {
