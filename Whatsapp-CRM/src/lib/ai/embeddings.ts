@@ -22,6 +22,8 @@ import { createHash, randomUUID } from 'node:crypto'
 import { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/db'
 import { recordAiUsage, estimateTokensFromText } from './usage'
+import { normalizeMalayalam } from './term-bridge'
+import { aiBudgetOver, contextualText, deterministicContext, generateChunkContext, needsModelContext } from './chunk-context'
 import type { QaPair, KnowledgeDocument } from './knowledge'
 
 /** GA/stable — deliberately not gemini-embedding-2-preview, whose name
@@ -165,6 +167,13 @@ export interface KnowledgeItem {
   contentHash: string
   kind: 'qa' | 'chunk'
   text: string
+  /** The entry's title, for a chunk — what the one-line context is written
+   *  from (chunk-context.ts). Not part of the hash. */
+  title?: string
+  /** The passage text alone (without the title in front), for a chunk — what
+   *  the context model reads and what decides whether a model call is worth
+   *  it. Not part of the hash. Falls back to `text`. */
+  body?: string
 }
 
 /** Builds the flat item list syncKnowledgeEmbeddings/hasEmbeddings expect,
@@ -179,7 +188,7 @@ export function toKnowledgeItems(qaPairs: QaPair[], documentChunks: Array<{ titl
     items.push({ contentHash: qaPairContentHash(p), kind: 'qa', text: qaPairEmbeddingText(p) })
   }
   for (const c of documentChunks) {
-    items.push({ contentHash: chunkContentHash(c), kind: 'chunk', text: chunkEmbeddingText(c) })
+    items.push({ contentHash: chunkContentHash(c), kind: 'chunk', text: chunkEmbeddingText(c), title: c.title, body: c.text })
   }
   return items
 }
@@ -220,16 +229,25 @@ export async function hasEmbeddings(aiConfigId: string): Promise<boolean> {
   const cached = hasEmbeddingsCache.get(aiConfigId)
   if (cached && Date.now() - cached.at < HAS_EMBEDDINGS_TTL_MS) return cached.value
 
-  const model = await embeddingModelFor(aiConfigId)
-  const rows = await prisma.$queryRaw<Array<{ exists: boolean }>>(
-    Prisma.sql`SELECT EXISTS(
-      SELECT 1 FROM ai_knowledge_embeddings
-      WHERE ai_config_id = ${aiConfigId}::uuid AND embedding_model = ${model}
-    ) AS exists`,
-  )
-  const value = rows[0]?.exists ?? false
-  hasEmbeddingsCache.set(aiConfigId, { value, at: Date.now() })
-  return value
+  try {
+    const model = await embeddingModelFor(aiConfigId)
+    const rows = await prisma.$queryRaw<Array<{ exists: boolean }>>(
+      Prisma.sql`SELECT EXISTS(
+        SELECT 1 FROM ai_knowledge_embeddings
+        WHERE ai_config_id = ${aiConfigId}::uuid AND embedding_model = ${model}
+      ) AS exists`,
+    )
+    const value = rows[0]?.exists ?? false
+    hasEmbeddingsCache.set(aiConfigId, { value, at: Date.now() })
+    return value
+  } catch (err) {
+    // No table or no vector extension on this server: meaning search cannot
+    // run here, which callers treat exactly like "nothing embedded yet".
+    // Not cached, so a passing database error does not switch it off for
+    // minutes.
+    console.warn('[embeddings] cannot tell whether knowledge is embedded:', err instanceof Error ? err.message : err)
+    return false
+  }
 }
 
 export interface EmbeddingMatch {
@@ -260,6 +278,212 @@ export async function findSimilarKnowledge(args: {
     `,
   )
   return rows.map((r) => ({ contentHash: r.content_hash, kind: r.kind as 'qa' | 'chunk', similarity: r.similarity }))
+}
+
+/**
+ * Search by words, in Postgres (migration 214).
+ *
+ * The text of every passage is stored beside its vector (content_text:
+ * context + passage). Two lists come back, each best first:
+ *   - full-text, the 'simple' configuration — no stemmer, so it is safe for
+ *     Malayalam and Manglish, which no English stemmer understands;
+ *   - trigram word similarity (pg_trgm) for short tokens, codes and names
+ *     ("STP-M", "Jithin") that a full-text match on whole words can miss.
+ * Both are scoped to this AI config and its embedding model first.
+ *
+ * Returns null when the words index cannot be used — the column or the
+ * index is missing (migration 214 not run), no passage has stored text yet
+ * (the knowledge base was trained before this existed), some passage still
+ * lacks its text (the next sync fills it in), or the query failed — and the
+ * caller uses the in-app word overlap instead. The caller always adds the
+ * in-app overlap as well (it understands Malayalam and Manglish endings,
+ * which a whole-word match does not). pg_trgm is optional: without it only
+ * the full-text list is returned.
+ */
+export interface KeywordMatches {
+  fts: EmbeddingMatch[]
+  trigram: EmbeddingMatch[]
+}
+
+const KEYWORD_CANDIDATES = 80
+const KEYWORD_INDEX_TTL_MS = 5 * 60_000
+const keywordIndexCache = new Map<string, { value: boolean; at: number }>()
+let trigramAvailable: boolean | null = null
+
+export function invalidateKeywordIndex(aiConfigId: string): void {
+  keywordIndexCache.delete(aiConfigId)
+}
+
+/** Test hook: forget what was learned about this server (pg_trgm, readiness). */
+export function resetKeywordSearchState(): void {
+  keywordIndexCache.clear()
+  trigramAvailable = null
+}
+
+/**
+ * True when a query failed because the server lacks the function, operator
+ * or extension (Postgres 42883 undefined_function, 42704 undefined_object,
+ * 0A000/58P01 extension files) — a permanent property of this database.
+ * Anything else (a timeout, a dropped connection, a deadlock) is transient
+ * and the next call tries again.
+ */
+export function isMissingFeatureError(err: unknown): boolean {
+  const codes = new Set<string>()
+  if (err && typeof err === 'object') {
+    const e = err as { code?: unknown; meta?: { code?: unknown } }
+    if (typeof e.code === 'string') codes.add(e.code)
+    if (typeof e.meta?.code === 'string') codes.add(e.meta.code)
+  }
+  const message = err instanceof Error ? err.message : String(err ?? '')
+  // Prisma words it "Raw query failed. Code: `42883`. Message: ..."; node-postgres
+  // and Postgres itself say "SQLSTATE 42883".
+  const fromMessage = /(?:code|sqlstate)[:= ]*[`"']?([0-9A-Z]{5})/i.exec(message)
+  if (fromMessage) codes.add(fromMessage[1])
+  if ([...codes].some((c) => c === '42883' || c === '42704')) return true
+  return /(function|operator) [^\n]*does not exist|extension "?pg_trgm"? (is not|does not)|type "?[\w.]*"? does not exist/i.test(message)
+}
+
+/** A word-search query that cannot be a syntax error: plain words joined by
+ *  "or" for websearch_to_tsquery. Letters, marks and digits only. */
+export function ftsQueryText(terms: string[]): string {
+  const clean = [...new Set(terms.map((t) => normalizeMalayalam(t).toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, '')).filter((t) => t.length > 1))]
+  return clean.slice(0, 16).join(' or ')
+}
+
+/**
+ * Ready only when at least one passage has its text AND none of this
+ * model's passages lacks it. A knowledge base trained before the words index
+ * existed has rows with no text; until the next sync backfills them, the
+ * index would silently leave those passages out of word search.
+ */
+async function hasKeywordIndex(aiConfigId: string, model: string): Promise<boolean> {
+  const cached = keywordIndexCache.get(aiConfigId)
+  if (cached && Date.now() - cached.at < KEYWORD_INDEX_TTL_MS) return cached.value
+  const rows = await prisma.$queryRaw<Array<{ exists: boolean; missing: boolean }>>(
+    Prisma.sql`SELECT EXISTS(
+      SELECT 1 FROM ai_knowledge_embeddings
+      WHERE ai_config_id = ${aiConfigId}::uuid AND embedding_model = ${model} AND content_text IS NOT NULL
+    ) AS exists,
+    EXISTS(
+      SELECT 1 FROM ai_knowledge_embeddings
+      WHERE ai_config_id = ${aiConfigId}::uuid AND embedding_model = ${model} AND content_text IS NULL
+    ) AS missing`,
+  )
+  const value = (rows[0]?.exists ?? false) && !(rows[0]?.missing ?? false)
+  keywordIndexCache.set(aiConfigId, { value, at: Date.now() })
+  return value
+}
+
+export async function findKeywordKnowledge(args: {
+  aiConfigId: string
+  terms: string[]
+  limit?: number
+}): Promise<KeywordMatches | null> {
+  const query = ftsQueryText(args.terms)
+  if (!query) return { fts: [], trigram: [] }
+  const limit = args.limit ?? KEYWORD_CANDIDATES
+  try {
+    const model = await embeddingModelFor(args.aiConfigId)
+    if (!(await hasKeywordIndex(args.aiConfigId, model))) return null
+    // ts_rank_cd with normalisation 2 (divide by the passage's length, so a
+    // short exact passage beats a long one that merely mentions the words)
+    // and 32 (rank / (rank + 1), a 0-1 score).
+    const rows = await prisma.$queryRaw<Array<{ content_hash: string; kind: string; rank: number }>>(
+      Prisma.sql`
+        SELECT content_hash, kind,
+               ts_rank_cd(to_tsvector('simple', coalesce(content_text, '')), q.query, 34)::float8 AS rank
+        FROM ai_knowledge_embeddings, (SELECT websearch_to_tsquery('simple', ${query}) AS query) AS q
+        WHERE ai_config_id = ${args.aiConfigId}::uuid
+          AND embedding_model = ${model}
+          AND to_tsvector('simple', coalesce(content_text, '')) @@ q.query
+        ORDER BY rank DESC
+        LIMIT ${limit}::int
+      `,
+    )
+    const toMatch = (r: { content_hash: string; kind: string; rank: number }): EmbeddingMatch => ({
+      contentHash: r.content_hash,
+      kind: r.kind as 'qa' | 'chunk',
+      similarity: Number(r.rank),
+    })
+    const fts = rows.map(toMatch)
+
+    let trigram: EmbeddingMatch[] = []
+    // Short tokens, codes and names: three or more characters, one word each.
+    const shortTerms = [...new Set(args.terms.map((t) => normalizeMalayalam(t).toLowerCase()).filter((t) => t.length >= 3 && t.length <= 12 && !/\s/.test(t)))].slice(0, 6)
+    if (shortTerms.length > 0 && trigramAvailable !== false) {
+      try {
+        const trows = await prisma.$queryRaw<Array<{ content_hash: string; kind: string; rank: number }>>(
+          Prisma.sql`
+            SELECT content_hash, kind,
+                   (SELECT max(word_similarity(t, content_text)) FROM unnest(${shortTerms}::text[]) AS t)::float8 AS rank
+            FROM ai_knowledge_embeddings
+            WHERE ai_config_id = ${args.aiConfigId}::uuid
+              AND embedding_model = ${model}
+              AND content_text IS NOT NULL
+              AND EXISTS (SELECT 1 FROM unnest(${shortTerms}::text[]) AS t WHERE t <% content_text)
+            ORDER BY rank DESC
+            LIMIT ${limit}::int
+          `,
+        )
+        trigram = trows.map(toMatch)
+        trigramAvailable = true
+      } catch (err) {
+        // Only "this server has no pg_trgm" switches it off for good; a
+        // timeout or a dropped connection is tried again on the next message.
+        if (isMissingFeatureError(err)) trigramAvailable = false
+        console.warn('[embeddings] trigram search unavailable:', err instanceof Error ? err.message : err)
+      }
+    }
+    return { fts, trigram }
+  } catch (err) {
+    console.error('[embeddings] word search unavailable, using in-app overlap:', err instanceof Error ? err.message : err)
+    return null
+  }
+}
+
+/**
+ * Gives passages trained before migration 214 their searchable text.
+ *
+ * A sync only embeds hashes it has not seen, so a row embedded earlier never
+ * got content_text and would vanish from word search after one edit made
+ * the index "ready". This fills content_text (and context, when empty) for
+ * this model's rows whose hash is still current — from the plain
+ * "<title> — <heading>" context, no model call and no re-embedding. Never
+ * throws: a database without the columns simply skips it.
+ */
+async function backfillSearchText(aiConfigId: string, model: string, items: KnowledgeItem[]): Promise<number> {
+  try {
+    const rows = await prisma.$queryRaw<Array<{ content_hash: string }>>(
+      Prisma.sql`
+        SELECT content_hash FROM ai_knowledge_embeddings
+        WHERE ai_config_id = ${aiConfigId}::uuid AND embedding_model = ${model} AND content_text IS NULL
+      `,
+    )
+    if (rows.length === 0) return 0
+    const byHash = new Map(items.map((i) => [i.contentHash, i]))
+    const todo = rows.map((r) => byHash.get(r.content_hash)).filter((i): i is KnowledgeItem => !!i)
+    let done = 0
+    for (let i = 0; i < todo.length; i += 200) {
+      const batch = todo.slice(i, i + 200)
+      const contexts = batch.map((it) => (it.kind === 'chunk' && it.title ? deterministicContext(it.title, it.body ?? it.text) : ''))
+      const texts = batch.map((it, n) => normalizeMalayalam(contextualText(contexts[n], it.text)))
+      done += await prisma.$executeRaw(
+        Prisma.sql`
+          UPDATE ai_knowledge_embeddings e
+          SET content_text = v.t, context = COALESCE(e.context, NULLIF(v.c, ''))
+          FROM unnest(${batch.map((it) => it.contentHash)}::text[], ${texts}::text[], ${contexts}::text[]) AS v(h, t, c)
+          WHERE e.ai_config_id = ${aiConfigId}::uuid
+            AND e.embedding_model = ${model}
+            AND e.content_hash = v.h
+            AND e.content_text IS NULL
+        `,
+      )
+    }
+    return done
+  } catch (err) {
+    console.warn('[embeddings] could not fill in search text for older passages:', err instanceof Error ? err.message : err)
+    return 0
+  }
 }
 
 /**
@@ -316,6 +540,10 @@ export async function syncKnowledgeEmbeddings(args: {
     )
   }
 
+  // Rows embedded before the words index existed: give them their text now.
+  // The word index is only treated as ready once none is left without it.
+  await backfillSearchText(aiConfigId, model, items)
+
   const missing = items.filter((i) => !existingHashes.has(i.contentHash))
   let embedded = 0
   let failed = 0
@@ -328,17 +556,51 @@ export async function syncKnowledgeEmbeddings(args: {
   // timeout each made "Train now" on a large knowledge base outlast the
   // HTTP request. Small enough to stay inside the provider's rate limits.
   let next = 0
+  let budgetRead: Promise<boolean> | null = null
+  const budgetOverOnce = () => (budgetRead ??= aiBudgetOver(accountId!))
   const embedOne = async (item: (typeof missing)[number]) => {
     try {
-      const vector = await embedDocument(apiKey, item.text, model)
-      estimatedTokens += estimateTokensFromText(item.text)
-      embedded += await prisma.$executeRaw(
-        Prisma.sql`
-          INSERT INTO ai_knowledge_embeddings (id, ai_config_id, content_hash, kind, embedding_model, embedding)
-          VALUES (${randomUUID()}::uuid, ${aiConfigId}::uuid, ${item.contentHash}, ${item.kind}, ${model}, ${vectorLiteral(vector)}::vector)
-          ON CONFLICT (ai_config_id, content_hash, embedding_model) DO NOTHING
-        `,
-      )
+      // A passage new to the index gets a one-line context first (only
+      // here: unchanged passages are already in `existingHashes`).
+      let context: string | null = null
+      if (item.kind === 'chunk' && item.title) {
+        const body = item.body ?? item.text
+        // The budget is read once per run, and only when a model call is
+        // really going to be made (a long passage, a key, an account).
+        const over = apiKey && accountId && needsModelContext(body) ? await budgetOverOnce() : undefined
+        const made = await generateChunkContext({ apiKey, accountId, title: item.title, text: body, budgetOver: over })
+        context = made.context || null
+      }
+      const embeddedText = contextualText(context, item.text)
+      const vector = await embedDocument(apiKey, embeddedText, model)
+      estimatedTokens += estimateTokensFromText(embeddedText)
+      const searchText = normalizeMalayalam(embeddedText)
+      // Read the count first, then add it: `embedded += await …` reads
+      // `embedded` before the await, so workers running side by side
+      // overwrote each other's additions and the screen under-counted.
+      let added = 0
+      try {
+        added = await prisma.$executeRaw(
+          Prisma.sql`
+            INSERT INTO ai_knowledge_embeddings (id, ai_config_id, content_hash, kind, embedding_model, embedding, context, content_text)
+            VALUES (${randomUUID()}::uuid, ${aiConfigId}::uuid, ${item.contentHash}, ${item.kind}, ${model}, ${vectorLiteral(vector)}::vector, ${context}, ${searchText})
+            ON CONFLICT (ai_config_id, content_hash, embedding_model) DO NOTHING
+          `,
+        )
+        embedded += added
+      } catch (insertErr) {
+        // Migration 214 not run on this server yet: store the vector alone,
+        // as before. Anything else is a real failure.
+        if (!/content_text|context|column/i.test(insertErr instanceof Error ? insertErr.message : String(insertErr))) throw insertErr
+        added = await prisma.$executeRaw(
+          Prisma.sql`
+            INSERT INTO ai_knowledge_embeddings (id, ai_config_id, content_hash, kind, embedding_model, embedding)
+            VALUES (${randomUUID()}::uuid, ${aiConfigId}::uuid, ${item.contentHash}, ${item.kind}, ${model}, ${vectorLiteral(vector)}::vector)
+            ON CONFLICT (ai_config_id, content_hash, embedding_model) DO NOTHING
+          `,
+        )
+        embedded += added
+      }
     } catch (err) {
       failed++
       firstError ??= err instanceof Error ? err.message : String(err)
@@ -376,6 +638,7 @@ export async function syncKnowledgeEmbeddings(args: {
   // embeddings" may no longer be true. Cheaper to drop it than to reason
   // about which of the four counts above could have changed it.
   invalidateHasEmbeddings(aiConfigId)
+  invalidateKeywordIndex(aiConfigId)
 
   return { embedded, deleted, failed, firstError }
 }

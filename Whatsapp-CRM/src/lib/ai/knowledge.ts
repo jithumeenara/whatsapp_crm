@@ -28,12 +28,13 @@ import {
   embedQuery,
   embeddingModelFor,
   findSimilarKnowledge,
+  findKeywordKnowledge,
   qaPairContentHash,
   chunkContentHash,
 } from './embeddings'
 import { englishFor, normalizeMalayalam, wordStarts } from './term-bridge'
 import { recordAiUsage, estimateTokensFromText } from './usage'
-import type { Reranker } from './rerank'
+import { asRerankResult, LOW_RERANK_SCORE, type Reranker } from './rerank'
 
 export interface QaPair {
   question: string
@@ -69,6 +70,11 @@ export interface SelectedContext {
    *  reply, and the one part of retrieval that is not this app's own
    *  database. Absent on the keyword path, which makes no such call. */
   embeddingMs?: number
+  /** The best 0-1 relevance score the re-ranking model gave any candidate,
+   *  when re-ranking ran and returned scores. When it is under
+   *  LOW_RERANK_SCORE, `confidence` has been lowered to it: what was found
+   *  is about the topic but does not answer the question. */
+  rerankTopScore?: number
 }
 
 interface SelectOptions {
@@ -100,6 +106,14 @@ interface SelectOptions {
   /** Optional re-ordering of the fused candidates by a small model
    *  (rerank.ts, opt-in per account). Semantic path only. */
   rerank?: Reranker
+  /** "Semantic only" mode: use the search by meaning and nothing else —
+   *  no word search is fused into the meaning results. When the embedding
+   *  call itself fails the result is empty with confidence 0 (it does not
+   *  quietly switch to word matching). When meaning search cannot run at
+   *  all — nothing embedded yet, or the vector table/extension is missing —
+   *  there is nothing to be "only" about, and words are used as in Auto.
+   *  Only applies when `semantic` is given. */
+  semanticOnly?: boolean
 }
 
 /** How many extra candidates to pull from the vector search relative to
@@ -119,7 +133,7 @@ const WHOLE_SOURCE_MAX_CHARS = 12_000
 /** Ceiling on the text added by giving sources whole, per reply. */
 const WHOLE_SOURCE_BUDGET_CHARS = 24_000
 
-const STOPWORDS = new Set([
+const STOPWORDS = new Set<string>([
   'a', 'an', 'the', 'is', 'are', 'was', 'were', 'be', 'been', 'being',
   'to', 'of', 'in', 'on', 'at', 'for', 'with', 'about', 'as', 'by', 'and',
   'or', 'but', 'if', 'so', 'not', 'do', 'does', 'did', 'can', 'could',
@@ -138,7 +152,18 @@ const STOPWORDS = new Set([
   'enthokke', 'ethokke', 'entha', 'enthanu', 'ethanu', 'undo', 'undu', 'aanu', 'ano',
   'ulla', 'ullathu', 'enikku', 'ente', 'ningal', 'ningalude', 'evide', 'eppol', 'engane',
   'onnu', 'parayamo', 'venam', 'ariyan', 'sir', 'madam',
-])
+  // More Manglish question and filler words ("fee etra aanu", "undo", "ennu").
+  'etra', 'ethra', 'ethrayanu', 'etrayanu', 'aano', 'aanoo', 'undoo', 'ennu', 'entho', 'enthu',
+  'enthinu', 'evideyanu', 'evidanu', 'eppozhanu', 'epozhanu', 'enganeyanu', 'ethaanu', 'ethaa', 'entha',
+  'alle', 'allo', 'okke', 'kurich', 'kurichu', 'patti', 'parayu', 'parayumo', 'cheyyam', 'cheyyan',
+  'ariyanam', 'ariyam', 'venamo', 'vende', 'illa', 'ille', 'pole', 'ellam', 'ellaam', 'oru', 'ee', 'aa',
+  'njan', 'njangal', 'ningalkku', 'ningale', 'ivide', 'avide', 'ithu', 'athu', 'ith', 'ath',
+  // More Malayalam particles.
+  'എത്ര', 'എത്രയാണ്', 'എത്രയാ', 'എന്തു', 'എന്തിന്', 'എന്താ', 'ഏതാ', 'ആണല്ലോ', 'ആണെന്ന്', 'ആകുമോ',
+  'ഉണ്ടാകുമോ', 'ഉണ്ടെന്ന്', 'എവിടെയാണ്', 'എപ്പോഴാണ്', 'എങ്ങനെയാണ്', 'എന്നാണ്', 'എന്ന', 'ആയി', 'ആയിരിക്കും',
+  'ചെയ്യാം', 'ചെയ്യണം', 'ചെയ്യാൻ', 'അറിയണം', 'വേണ്ടി', 'വേണോ', 'ഇല്ലേ', 'അല്ലേ', 'അല്ല', 'പോലെ',
+  'എല്ലാം', 'ഒന്ന്', 'ഒന്നു', 'ദയവായി', 'ഹായ്', 'ഹലോ',
+].map(normalizeMalayalam))
 
 /**
  * Words in any script, lower-cased.
@@ -389,21 +414,24 @@ function selectByKeyword(
   }
 }
 
-/** Returns null to signal "fall back to keyword search" — either this
- *  account has never synced an embedding (hasEmbeddings is the gate that
+/** `result` null signals "fall back to keyword search" — either this
+ *  account has no usable embeddings (hasEmbeddings is the gate that
  *  distinguishes that from "synced, but nothing scored well enough",
  *  which must NOT fall back, since that's a legitimate low-confidence
- *  result in its own right) or the live embedding call itself failed. */
+ *  result in its own right) or a live call failed. `embedFailed` is true
+ *  only when the query-embedding call itself failed — the one case where
+ *  "Semantic only" answers with nothing instead of switching to words. */
 async function selectBySemantic(
   userMessage: string,
   allPairs: CachedKnowledge['pairs'],
   allChunks: CachedKnowledge['chunks'],
   semantic: { aiConfigId: string; geminiApiKey: string; accountId?: string },
   limits: { maxQaPairs: number; maxDocChunks: number },
-): Promise<SelectedContext | null> {
+): Promise<{ result: SelectedContext | null; embedFailed: boolean }> {
   const synced = await hasEmbeddings(semantic.aiConfigId)
-  if (!synced) return null
+  if (!synced) return { result: null, embedFailed: false }
 
+  let embedFailed = false
   try {
     const embedStartedAt = Date.now()
     const embeddingModel = await embeddingModelFor(semantic.aiConfigId)
@@ -421,6 +449,7 @@ async function selectBySemantic(
           latencyMs: Date.now() - embedStartedAt,
         })
       }
+      embedFailed = true
       throw err
     }
     const embeddingMs = Date.now() - embedStartedAt
@@ -488,14 +517,72 @@ async function selectBySemantic(
     // low-confidence handoff stayed quiet and the model answered with
     // nothing to answer from. Empty context is now honestly 0.
     const confidence = Math.max(0, usableTopScore)
-    return { qaPairs, documentChunks, confidence, embeddingMs }
+    return { result: { qaPairs, documentChunks, confidence, embeddingMs }, embedFailed: false }
   } catch (err) {
     console.error('[knowledge] semantic retrieval failed, falling back to keyword search:', err instanceof Error ? err.message : err)
-    return null
+    return { result: null, embedFailed }
   }
 }
 
 type Chunk = { title: string; text: string; sourceId?: string }
+
+/**
+ * The search by words, from Postgres (embeddings.ts findKeywordKnowledge),
+ * mapped back to this caller's own pairs and passages by content hash — so
+ * anything outside the caller's scope (staff-only entries on the customer
+ * path) or stale is dropped exactly as for the meaning results.
+ *
+ * Full-text hits are kept only when they hold at least `minWords` of the
+ * question's words (the same bar the in-app search used), so one common
+ * word cannot push a loose match above a meaning match. The words counted
+ * are the passage's own plus its entry title, which the index also holds.
+ * Trigram hits (short codes and names) are kept as they are, the few best.
+ * Full-text first, then trigram, as ONE list (a passage both found counts
+ * once).
+ *
+ * Null means "not available here" — the caller uses the in-app overlap alone.
+ */
+async function selectByIndexedWords(
+  queryTokens: string[][],
+  aiConfigId: string,
+  allPairs: CachedKnowledge['pairs'],
+  allChunks: CachedKnowledge['chunks'],
+  minWords: number,
+): Promise<{ pairs: QaPair[]; chunks: Chunk[] } | null> {
+  const found = await findKeywordKnowledge({ aiConfigId, terms: queryTokens.flat() })
+  if (!found) return null
+  const pairsByHash = new Map(allPairs.map((p) => [qaPairContentHash(p.pair), p]))
+  const chunksByHash = new Map(allChunks.map((c) => [chunkContentHash(c), c]))
+  const pairs: QaPair[] = []
+  const chunks: Chunk[] = []
+  const add = (matches: typeof found.fts, strict: boolean) => {
+    for (const m of matches) {
+      if (m.kind === 'qa') {
+        const p = pairsByHash.get(m.contentHash)
+        if (p && (!strict || overlapScore(queryTokens, p.tokens) >= minWords)) pairs.push(p.pair)
+      } else {
+        const c = chunksByHash.get(m.contentHash)
+        if (c && (!strict || overlapScore(queryTokens, [...c.tokens, ...tokenize(c.title)]) >= minWords)) {
+          chunks.push({ title: c.title, text: c.text, sourceId: c.sourceId })
+        }
+      }
+    }
+  }
+  add(found.fts, true)
+  add(found.trigram.slice(0, 5), false)
+  return { pairs, chunks }
+}
+
+/** First occurrence of each item, in order. */
+function dedupe<T>(items: readonly T[], keyOf: (item: T) => string): T[] {
+  const seen = new Set<string>()
+  return items.filter((item) => {
+    const key = keyOf(item)
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+}
 
 /**
  * Gives a matched source whole when it is short, instead of the few
@@ -576,6 +663,7 @@ export async function selectRelevantContext(
   const { chunks: allChunks, pairs: allPairs } = getOrBuildKnowledge(qaPairs, documents, cacheKey)
 
   let result: SelectedContext | null = null
+  let embedFailed = false
   const queryTokens = queryTerms(userMessage)
   if (semantic) {
     // With re-ranking on, the search hands over a wider pool for the model
@@ -583,23 +671,42 @@ export async function selectRelevantContext(
     const pool = opts.rerank
       ? { maxQaPairs: Math.min(maxQaPairs * 3, 10), maxDocChunks: Math.min(maxDocChunks * 3, 10) }
       : { maxQaPairs, maxDocChunks }
-    result = await selectBySemantic(userMessage, allPairs, allChunks, semantic, pool)
+    const semanticRun = await selectBySemantic(userMessage, allPairs, allChunks, semantic, pool)
+    result = semanticRun.result
+    embedFailed = semanticRun.embedFailed
     if (result) {
       // Hybrid: the search by meaning, fused with the strong word matches
       // — at least half the question's words. Meaning finds "what does
       // it cost" in "fee details"; words find "STP (M)" and an invoice
       // number, which meaning blurs. Confidence stays the meaning score,
       // which the hand-over threshold is calibrated on.
+      // The words: Postgres full-text and trigram when the index holds this
+      // account's text (migration 214), always together with the in-app
+      // overlap — which understands Malayalam and Manglish endings
+      // (ഫീസ്/ഫീസിൽ, fee/fees) that a whole-word match does not, so this path
+      // never finds less than the old one did. All of it is ONE list for the
+      // fusion (full-text, then trigram, then in-app; a passage found twice
+      // counts once), so meaning and words get one vote each and a passage
+      // that merely matched several word searches does not outvote the top
+      // meaning match. "Semantic only" skips all of it.
       const strong = Math.max(minScore, Math.ceil(queryTokens.length * 0.5))
-      const words = keywordRanked(queryTokens, allPairs, allChunks, strong)
-      const fusePairs = (sem: QaPair[]) =>
-        reciprocalRankFusion([sem, words.scoredPairs.map((s) => s.pair)], (p) => `${p.question}\n${p.answer}`)
-      const fuseChunks = (sem: Chunk[]) =>
-        reciprocalRankFusion([sem, words.scoredChunks.map((s) => s.chunk)], (c) => `${c.title}\n${c.text}`)
+      let pairWords: QaPair[] = []
+      let chunkWords: Chunk[] = []
+      if (!opts.semanticOnly) {
+        const indexed = await selectByIndexedWords(queryTokens, semantic.aiConfigId, allPairs, allChunks, strong)
+        const inApp = keywordRanked(queryTokens, allPairs, allChunks, strong)
+        pairWords = dedupe([...(indexed?.pairs ?? []), ...inApp.scoredPairs.map((s) => s.pair)], (p) => `${p.question}\n${p.answer}`)
+        chunkWords = dedupe([...(indexed?.chunks ?? []), ...inApp.scoredChunks.map((s) => s.chunk)], (c) => `${c.title}\n${c.text}`)
+      }
+      const pairLists: QaPair[][] = pairWords.length > 0 ? [pairWords] : []
+      const chunkLists: Chunk[][] = chunkWords.length > 0 ? [chunkWords] : []
+      const fusePairs = (sem: QaPair[]) => reciprocalRankFusion([sem, ...pairLists], (p) => `${p.question}\n${p.answer}`)
+      const fuseChunks = (sem: Chunk[]) => reciprocalRankFusion([sem, ...chunkLists], (c) => `${c.title}\n${c.text}`)
       // The normal result, from the meaning results cut to size exactly as
       // without re-ranking — so a failed re-rank changes nothing.
       let fusedPairs = fusePairs(result.qaPairs.slice(0, maxQaPairs))
       let fusedChunks = fuseChunks(result.documentChunks.slice(0, maxDocChunks))
+      let rerankTopScore: number | undefined
       // Optional: a small model re-orders a wider pool of candidates by how
       // well they answer this exact question (rerank.ts).
       if (opts.rerank) {
@@ -611,8 +718,10 @@ export async function selectRelevantContext(
             ...pairPool.map((p) => `Q: ${p.question} A: ${p.answer}`),
             ...chunkPool.map((c) => `${c.title}: ${c.text}`),
           ]
-          const order = await opts.rerank(userMessage, texts)
+          const reranked = asRerankResult(await opts.rerank(userMessage, texts))
+          const order = reranked?.order
           if (order) {
+            if (reranked?.scores && reranked.scores.length > 0) rerankTopScore = Math.max(...reranked.scores)
             const rank = new Map(order.map((idx, pos) => [idx, pos]))
             const at = (i: number) => rank.get(i) ?? Number.MAX_SAFE_INTEGER
             fusedPairs = pairPool.map((p, i) => ({ p, r: at(i) })).sort((a, b) => a.r - b.r).map((x) => x.p)
@@ -624,8 +733,25 @@ export async function selectRelevantContext(
         ...result,
         qaPairs: fusedPairs.slice(0, maxQaPairs),
         documentChunks: fusedChunks.slice(0, maxDocChunks),
+        // The re-ranking model's own verdict on how well the best passage
+        // answers: a low one caps the confidence, so the hand-over line
+        // sees "found something on the topic, not the answer".
+        ...(rerankTopScore !== undefined
+          ? {
+              rerankTopScore,
+              confidence: rerankTopScore < LOW_RERANK_SCORE ? Math.min(result.confidence, rerankTopScore) : result.confidence,
+            }
+          : {}),
       }
     }
+  }
+  if (!result && semantic && opts.semanticOnly && embedFailed) {
+    // Asked for meaning only and the embedding call itself failed: nothing
+    // found, said plainly, instead of a keyword answer the account switched
+    // off. (When meaning search cannot run at all — nothing is embedded yet,
+    // or the vector table or extension is missing — words are used, as in
+    // Auto: an account that has not trained yet must still get answers.)
+    result = { qaPairs: [], documentChunks: [], confidence: 0 }
   }
   if (!result) {
     result = selectByKeyword(queryTokens, allPairs, allChunks, { maxQaPairs, maxDocChunks, minScore })

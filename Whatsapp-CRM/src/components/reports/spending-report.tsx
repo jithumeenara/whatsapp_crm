@@ -61,6 +61,7 @@ const FEATURE: Record<string, string> = {
   file_reading: "Reading files",
   pdf_ocr: "Scanned PDFs",
   sheet_rule: "Sheet rules",
+  knowledge_suggest: "Q&A suggestions",
   live_voice: "Live voice",
 }
 

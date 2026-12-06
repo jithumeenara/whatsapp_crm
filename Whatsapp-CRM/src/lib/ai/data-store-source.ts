@@ -31,17 +31,9 @@ export interface SerializedTable {
   text: string
 }
 
-const NEVER_KNOWLEDGE_TYPES = new Set(['password', 'hidden', 'signature'])
-/** Identity documents and secrets. Deliberately narrower than the alert
- *  masking: a fee table's bank account and IFSC are published on purpose
- *  and are exactly what a customer asks for. */
-const IDENTITY_OR_SECRET =
-  /aadh?aa?r|\bpan\b|pan[\s_-]*(no|num|number|card)|passport|password|passcode|\botp\b|\bm?pin\b(?!\s*code)|cvv|voter[\s_-]*id/i
-
-export function isNeverKnowledge(field: { field_key: string; label: string; field_type: string }): boolean {
-  if (NEVER_KNOWLEDGE_TYPES.has(field.field_type)) return true
-  return IDENTITY_OR_SECRET.test(`${field.label} ${field.field_key.replace(/[_-]+/g, ' ')}`)
-}
+// One rule for both readers (Data Store tables and Google Sheets): never-knowledge.ts.
+import { isNeverKnowledge } from './never-knowledge'
+export { isNeverKnowledge }
 
 function formatValue(value: unknown): string | null {
   if (value === null || value === undefined) return null

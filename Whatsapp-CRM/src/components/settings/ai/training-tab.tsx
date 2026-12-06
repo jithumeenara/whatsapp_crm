@@ -14,6 +14,9 @@ import { SearchModelSetting } from './search-model-setting';
 import { GoogleSheetChooser } from '@/components/shared/google-sheet-chooser';
 import { GoogleSheetsIcon } from '@/components/shared/google-icons';
 import { pickGoogleSpreadsheet } from '@/lib/google/picker-client';
+import { apiFetch, errorText } from '@/lib/api-fetch';
+import { UPLOAD_ACCEPT, UPLOAD_HINT, MAX_UPLOAD_BYTES, MAX_IMAGE_BYTES, MB, uploadSizeProblem } from '@/lib/ai/knowledge-insights/upload-limits';
+import { EntryChunks, EntryVersions, VERSIONED_KINDS } from './entry-chunks-versions';
 import {
   AiButton, AiCard, AiCardHeader, AiIconTile, AiBadge, AiInput, AiTextarea, AiLabel, AiHint, AiNotice,
   AiMenu, AiMenuTrigger, AiMenuContent, AiMenuItem, AiMenuSeparator,
@@ -668,7 +671,7 @@ export function TrainingTab(props: TrainingTabProps) {
             label="Retrieval mode"
             hint={
               props.semanticSearchAvailable
-                ? 'Finds information by meaning, not just shared words.'
+                ? 'Semantic Search also matches exact words and codes. "Meaning only" never does: if nothing is found by meaning, the AI says so instead of guessing from words.'
                 : 'Semantic search needs a Gemini key — keyword matching is used until one is saved.'
             }
           >
@@ -678,7 +681,7 @@ export function TrainingTab(props: TrainingTabProps) {
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="auto">Semantic Search (Recommended)</SelectItem>
-                <SelectItem value="semantic">Semantic only</SelectItem>
+                <SelectItem value="semantic">Meaning only (no word matching)</SelectItem>
                 <SelectItem value="keyword">Keyword matching</SelectItem>
               </SelectContent>
             </Select>
@@ -833,6 +836,15 @@ function EditContentDialog({
     setBusy('save');
     setError('');
     try {
+      // Keep what is stored now as an earlier version, so Restore can bring
+      // it back. A failure here must not block the save itself.
+      if (VERSIONED_KINDS.has(item.kind)) {
+        await apiFetch('/api/ai-knowledge/versions', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ item_id: item.id }),
+        }).catch((err) => console.error('[training] version not kept:', err));
+      }
       const res = await fetch(`/api/ai-knowledge/${item.id}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
@@ -957,6 +969,11 @@ function EditContentDialog({
             effectiveUntil={effectiveUntil}
             onEffectiveUntil={setEffectiveUntil}
           />
+
+          <div className="space-y-2 border-t border-slate-100 pt-4">
+            <EntryChunks itemId={item.id} />
+            {VERSIONED_KINDS.has(item.kind) && <EntryVersions itemId={item.id} kind={item.kind} onRestored={onSaved} />}
+          </div>
 
           {error && <AiNotice tone="error" icon={<AlertTriangle className="h-4 w-4" />}>{error}</AiNotice>}
         </AiModalBody>
@@ -1121,6 +1138,8 @@ function AddContentDialog({ kind, onClose, onAdded }: { kind: AddKind; onClose: 
       if (kind === 'document') {
         const file = fileRef.current?.files?.[0];
         if (!file) throw new Error('Choose a file first.');
+        const tooBig = uploadSizeProblem(file.name, file.type, file.size);
+        if (tooBig) throw new Error(tooBig);
         const form = new FormData();
         form.append('file', file);
         if (name.trim()) form.append('name', name.trim());
@@ -1128,9 +1147,9 @@ function AddContentDialog({ kind, onClose, onAdded }: { kind: AddKind; onClose: 
         form.append('audience', audience);
         if (effectiveFrom) form.append('effective_from', effectiveFrom);
         if (effectiveUntil) form.append('effective_until', effectiveUntil);
-        const res = await fetch('/api/ai-knowledge/upload', { method: 'POST', body: form });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error ?? 'Upload failed.');
+        // apiFetch throws the server's own message on a 4xx/5xx, so a refused
+        // file is never reported as uploaded.
+        await apiFetch('/api/ai-knowledge/upload', { method: 'POST', body: form });
       } else {
         const res = await fetch('/api/ai-knowledge', {
           method: 'POST',
@@ -1155,7 +1174,8 @@ function AddContentDialog({ kind, onClose, onAdded }: { kind: AddKind; onClose: 
       }
       onAdded();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not add that.');
+      console.error('[training] add entry failed:', err);
+      setError(errorText(err, 'Could not add that.'));
     } finally {
       setBusy(false);
     }
@@ -1178,7 +1198,7 @@ function AddContentDialog({ kind, onClose, onAdded }: { kind: AddKind; onClose: 
           }
           title={title}
           subtitle={
-            kind === 'document' ? 'Upload a PDF or text file — its text is extracted and stored.'
+            kind === 'document' ? 'Upload a PDF, Word file, picture or text file — its text is extracted and stored.'
             : kind === 'qa' ? 'A question a customer might ask, and the answer the bot should give.'
             : kind === 'chatbot' ? 'What the bot says becomes something the assistant can answer from too.'
             : kind === 'website' ? 'The page is fetched once now, and can be re-synced any time.'
@@ -1220,10 +1240,10 @@ function AddContentDialog({ kind, onClose, onAdded }: { kind: AddKind; onClose: 
                   autoComplete="off"
                   ref={fileRef}
                   type="file"
-                  accept=".pdf,.txt,.md,.csv,.json,.html"
+                  accept={UPLOAD_ACCEPT}
                   className="w-full cursor-pointer rounded-xl px-3 py-2.5 text-[12.5px] text-slate-600 ring-1 ring-slate-200/90 transition-shadow hover:ring-slate-300 file:mr-3 file:cursor-pointer file:rounded-lg file:border-0 file:bg-[#EEF0FF] file:px-3 file:py-1.5 file:text-[12px] file:font-semibold file:text-[#4A5CE8]"
                 />
-                <AiHint>PDF, TXT, MD, CSV, JSON or HTML, up to 10MB. Scanned PDFs have no readable text.</AiHint>
+                <AiHint>{UPLOAD_HINT}. Up to {MAX_UPLOAD_BYTES / MB} MB, pictures up to {MAX_IMAGE_BYTES / MB} MB. Scanned PDFs and pictures are read by the AI, which needs a Gemini key in Settings.</AiHint>
               </div>
               <div className="space-y-1.5">
                 <AiLabel>Name (optional)</AiLabel>

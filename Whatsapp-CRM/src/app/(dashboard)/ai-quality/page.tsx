@@ -20,6 +20,7 @@ import {
   ShieldCheck, Smile, UserRoundSearch,
   MessageCircleQuestion, Loader2, AlertTriangle, Unplug,
 } from "lucide-react"
+import { KnowledgeSections } from "./knowledge-sections"
 
 function cn(...c: (string | boolean | undefined | null)[]) {
   return c.filter(Boolean).join(" ")
@@ -323,6 +324,8 @@ export default function AiQualityPage() {
               way every time, and without spending tokens.
             </p>
           </section>
+
+          <KnowledgeSections days={days} />
 
           <p className="mt-8 flex items-start gap-2 rounded-xl bg-slate-50 px-4 py-3 text-[12px] leading-relaxed text-slate-500">
             <span>

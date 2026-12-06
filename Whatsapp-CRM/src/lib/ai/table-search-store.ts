@@ -18,6 +18,7 @@
 import { prisma } from '@/lib/db'
 import { localDate } from '@/lib/agents/zoned-time'
 import { loadKnowledge } from './knowledge-store'
+import { loadSearchableSheets } from './sheet-rows'
 import { isNeverKnowledge } from './data-store-source'
 import { loadCompanyProfile } from './company-profile'
 import { choicesOf, searchTable, type LoadedTable, type SearchArgs, type SearchOutcome } from './table-search'
@@ -97,6 +98,9 @@ export async function loadSearchableTables(accountId: string): Promise<LoadedTab
     const oldest = cache.keys().next().value
     if (oldest !== undefined) cache.delete(oldest)
   }
+  // Google Sheets connected as knowledge are searched row by row too
+  // (exact filters and counts), behind the same people-data guards.
+  value = [...value, ...(await loadSearchableSheets(accountId).catch(() => []))]
   cache.set(accountId, { at: Date.now(), value })
   return value
 }

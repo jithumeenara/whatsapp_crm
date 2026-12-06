@@ -6,6 +6,7 @@ import { audit, auditCtx } from '@/lib/audit'
 import { fetchPageText } from '@/lib/ai/web-extract'
 import { geminiCredentials } from '@/lib/ai/providers/registry'
 import { fetchSheetForAccount, serializeSheet } from '@/lib/ai/google-sheet'
+import { saveSheetSync, summarizeTextChange } from '@/lib/ai/sheet-rows'
 import { serializeDataTable } from '@/lib/ai/data-store-source'
 import { serializeChatbot } from '@/lib/ai/chatbot-source'
 import { invalidateKnowledge } from '@/lib/ai/knowledge-store'
@@ -17,6 +18,17 @@ import { invalidateKnowledge } from '@/lib/ai/knowledge-store'
 const REMOTE_KINDS = new Set(['website', 'sheet', 'database', 'chatbot'])
 /** The same ceiling the file and page extractors use. */
 const MAX_CONTENT = 200_000
+
+function changeRecord(summary: string | null) {
+  return { at: new Date().toISOString(), summary: summary ?? 'Content changed.' }
+}
+
+/** The stored rows are an extra: a server that has not run migration 215 yet
+ *  still re-reads and saves the text. */
+function warnRowsNotStored(err: unknown): { summary: string | null } {
+  console.warn('[ai-knowledge] sheet rows not stored:', err instanceof Error ? err.message : err)
+  return { summary: null }
+}
 
 async function loadOwned(accountId: string, id: string) {
   return prisma.aiKnowledgeItem.findFirst({ where: { id, account_id: accountId } })
@@ -81,6 +93,34 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
 
   const data: Record<string, unknown> = {}
 
+  // What the entry is for is the header of the text the model reads, so a
+  // changed purpose on a connected entry rewrites that text in this save —
+  // not at the next Re-sync or hourly sweep.
+  const newDescription = typeof body.description === 'string' ? body.description.trim().slice(0, 2000) || null : undefined
+  const descriptionChanged = newDescription !== undefined && newDescription !== existing.description
+  if (!body.resync && descriptionChanged) {
+    try {
+      if (existing.kind === 'database' && existing.source_ref) {
+        data.content = (await serializeDataTable(accountId, existing.source_ref, newDescription)).text
+        data.last_synced_at = new Date()
+      } else if (existing.kind === 'chatbot' && existing.source_ref) {
+        data.content = (await serializeChatbot(accountId, existing.source_ref, newDescription)).text
+        data.last_synced_at = new Date()
+      } else if (existing.kind === 'sheet' && existing.source_url) {
+        const sheet = await fetchSheetForAccount(existing.source_url, accountId)
+        data.content = serializeSheet(sheet, newDescription)
+        data.last_synced_at = new Date()
+        // The sheet was read again, so its rows are kept as well (exact
+        // search), and a change in them since the last read is noted.
+        const sync = await saveSheetSync({ accountId, itemId: id, sheet }).catch(warnRowsNotStored)
+        if (sync.summary && data.content !== existing.content) data.last_change = changeRecord(sync.summary)
+      }
+    } catch (err) {
+      // The purpose is still saved; the next sweep re-reads the source.
+      console.warn('[ai-knowledge] purpose saved, text not re-read:', err instanceof Error ? err.message : err)
+    }
+  }
+
   if (body.resync) {
     try {
       if (existing.kind === 'sheet' && existing.source_url) {
@@ -92,6 +132,9 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
           sheet,
           typeof body.description === 'string' ? body.description : existing.description,
         )
+        // Keep the parsed rows for exact search and note what changed.
+        const sync = await saveSheetSync({ accountId, itemId: id, sheet }).catch(warnRowsNotStored)
+        if (data.content !== existing.content) data.last_change = changeRecord(sync.summary)
         data.last_synced_at = new Date()
         data.status = 'pending'
         data.last_error = null
@@ -118,6 +161,7 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
           accountId,
         })
         data.content = page.text
+        if (page.text !== existing.content) data.last_change = changeRecord(summarizeTextChange(existing.content, page.text))
         data.last_synced_at = new Date()
         // Content changed, so whatever was embedded for it is stale —
         // back to 'pending' until a sync run re-embeds it.
@@ -178,9 +222,7 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
     data.content = content
   }
   if (body.status === 'disabled' || body.status === 'pending') data.status = body.status
-  const descriptionChanged =
-    typeof body.description === 'string' && (body.description.trim() || null) !== existing.description
-  if (typeof body.description === 'string') data.description = body.description.trim().slice(0, 2000) || null
+  if (newDescription !== undefined) data.description = newDescription
   if (body.audience && ['customer', 'internal', 'both'].includes(body.audience)) {
     // Note this does NOT invalidate the embedding: the vector is the
     // same text either way, and the audience is applied when

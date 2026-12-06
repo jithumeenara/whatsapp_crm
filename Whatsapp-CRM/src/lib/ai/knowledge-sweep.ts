@@ -44,6 +44,7 @@ import { fetchPageText } from './web-extract'
 import { fetchSheetForAccount, serializeSheet } from './google-sheet'
 import { serializeDataTable } from './data-store-source'
 import { serializeChatbot } from './chatbot-source'
+import { saveSheetSync, summarizeTextChange } from './sheet-rows'
 import { invalidateKnowledge } from './knowledge-store'
 import { geminiCredentials } from './providers/registry'
 
@@ -170,6 +171,8 @@ async function sweepWebsiteKnowledgeRun(): Promise<KnowledgeSweepResult> {
   for (const item of picked) {
     try {
       let fresh: string
+      /** What changed, for a sheet (rows) or a website (characters). */
+      let summary: string | null = null
       if (item.kind === 'database') {
         if (!item.source_ref) continue
         // Re-serialised with whatever purpose the entry carries now, so
@@ -180,7 +183,17 @@ async function sweepWebsiteKnowledgeRun(): Promise<KnowledgeSweepResult> {
         fresh = (await serializeChatbot(item.account_id, item.source_ref, item.description)).text
       } else if (item.kind === 'sheet') {
         if (!item.source_url) continue
-        fresh = serializeSheet(await fetchSheetForAccount(item.source_url, item.account_id), item.description)
+        const sheet = await fetchSheetForAccount(item.source_url, item.account_id)
+        fresh = serializeSheet(sheet, item.description)
+        // Rows are kept for exact search and compared with the last read.
+        // A server whose database has not run migration 215 yet still syncs
+        // the text; only the stored rows and the change summary wait.
+        summary = (
+          await saveSheetSync({ accountId: item.account_id, itemId: item.id, sheet }).catch((err) => {
+            console.warn('[knowledge-sweep] sheet rows not stored:', err instanceof Error ? err.message : err)
+            return { summary: null }
+          })
+        ).summary
       } else {
         if (!item.source_url) continue
         const aiRow = await prisma.aiConfig.findUnique({
@@ -195,6 +208,7 @@ async function sweepWebsiteKnowledgeRun(): Promise<KnowledgeSweepResult> {
             accountId: item.account_id,
           })
         ).text
+        summary = summarizeTextChange(item.content, fresh)
       }
 
       if (fresh === item.content) {
@@ -211,7 +225,15 @@ async function sweepWebsiteKnowledgeRun(): Promise<KnowledgeSweepResult> {
 
       await prisma.aiKnowledgeItem.update({
         where: { id: item.id },
-        data: { content: fresh, last_synced_at: new Date(), status: 'pending', last_error: null },
+        data: {
+          content: fresh,
+          last_synced_at: new Date(),
+          status: 'pending',
+          last_error: null,
+          ...(item.kind === 'sheet' || item.kind === 'website'
+            ? { last_change: { at: new Date().toISOString(), summary: summary ?? 'Content changed.' } }
+            : {}),
+        },
       })
       // Content actually changed, so the copy the reply path is holding
       // is now wrong rather than merely old.

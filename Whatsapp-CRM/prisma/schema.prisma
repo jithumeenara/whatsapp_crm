@@ -223,6 +223,7 @@ model Account {
   whatsapp_configs              WhatsAppConfig[]
   ai_config                     AiConfig?
   ai_knowledge_items            AiKnowledgeItem[]
+  ai_knowledge_sheet_rows       AiKnowledgeSheetRows[]
   ai_usage_events               AiUsageEvent[]
   whatsapp_message_costs        WhatsAppMessageCost[]
   report_profile                AccountReportProfile?
@@ -1851,15 +1852,42 @@ model AiKnowledgeItem {
   /// Tie-breaker when two entries match a question equally well.
   priority   Int     @default(0)
 
+  /// What the last sync that changed this entry changed:
+  /// { at: ISO time, summary: "3 rows added, 1 changed" } for a sheet,
+  /// "120 characters added, 40 removed" for a website. Null until a sync
+  /// has changed something.
+  last_change Json?
+
   created_at DateTime @default(now()) @db.Timestamptz(6)
   updated_at DateTime @updatedAt @db.Timestamptz(6)
 
-  ai_config AiConfig @relation(fields: [ai_config_id], references: [id], onDelete: Cascade)
-  account   Account  @relation(fields: [account_id], references: [id], onDelete: Cascade)
+  ai_config  AiConfig               @relation(fields: [ai_config_id], references: [id], onDelete: Cascade)
+  account    Account                @relation(fields: [account_id], references: [id], onDelete: Cascade)
+  sheet_rows AiKnowledgeSheetRows?
 
   @@index([ai_config_id, status, audience])
   @@index([account_id, kind])
   @@map("ai_knowledge_items")
+}
+
+/// The parsed rows of a Google Sheet knowledge entry (headers + rows,
+/// capped), kept at sync time so the customer assistant can search them
+/// exactly — counts, fees, seats — instead of reading them from prose.
+/// One row per entry, written by saveSheetSync (sheet-rows.ts).
+model AiKnowledgeSheetRows {
+  knowledge_id String   @id @db.Uuid
+  account_id   String   @db.Uuid
+  headers      Json     @default("[]")
+  rows         Json     @default("[]")
+  row_count    Int      @default(0)
+  truncated    Boolean  @default(false)
+  updated_at   DateTime @default(now()) @db.Timestamptz(6)
+
+  knowledge AiKnowledgeItem @relation(fields: [knowledge_id], references: [id], onDelete: Cascade)
+  account   Account         @relation(fields: [account_id], references: [id], onDelete: Cascade)
+
+  @@index([account_id])
+  @@map("ai_knowledge_sheet_rows")
 }
 
 /// The business itself, in structured form.

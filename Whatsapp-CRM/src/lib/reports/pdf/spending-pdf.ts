@@ -91,7 +91,7 @@ const FEATURE_KEY: Record<string, Key> = {
   embedding: 'featKnowledge', retrieval: 'featKnowledge',
   transcription: 'featVoice', tts: 'featVoice', tts_cloud: 'featVoice', live_voice: 'featVoice',
   image_reading: 'featFiles', file_reading: 'featFiles', pdf_ocr: 'featFiles',
-  template_kit: 'featTemplates', sheet_rule: 'featTemplates',
+  template_kit: 'featTemplates', sheet_rule: 'featTemplates', knowledge_suggest: 'featTemplates',
 }
 
 type Col = { label: string; frac: number; align: 'left' | 'right' }

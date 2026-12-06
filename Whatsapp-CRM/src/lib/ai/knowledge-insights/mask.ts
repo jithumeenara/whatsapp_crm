@@ -1,0 +1,199 @@
+/**
+ * Personal data never leaves the CRM in a "draft a Q&A from this chat"
+ * call. Everything below runs in code BEFORE the model sees a word, and
+ * the model's answer is checked again afterwards.
+ *
+ * Masked: phone numbers (also several in a row, and written in Malayalam
+ * or Devanagari digits), e-mail addresses, links, long id numbers (cards,
+ * bank, Aadhaar), dates such as 12/01/1990, one-time codes next to words
+ * like OTP / code / PIN, the customer's and the staff member's own names
+ * (also with a Malayalam ending), names that follow a title or a
+ * relation ("Dr. Rahul", "my son Rahul", "ശ്രീ ..."), and money amounts in
+ * sentences that are about one person (their payment, balance, refund,
+ * order). A price in a general sentence ("The course fee is 10,400")
+ * stays, because that is the knowledge.
+ *
+ * This is written for any business, but it is strict on purpose: a
+ * hospital's chats hold dates of birth and patients' names, and a draft
+ * that loses a date costs far less than one that leaks it.
+ */
+import { maskSensitiveNumbers } from '@/lib/ai/image-reading'
+
+/** Words that make a sentence about one person (English and Manglish). */
+const PERSONAL_EN = /(?<![\p{L}\p{M}])(?:your|yours|you|u|ur|paid|payment|received|balance|due|owe|owed|pending|refund|refunded|invoice|order|booking|transaction|txn|ref|ningalude|ningalkku|ninte|adachu|adachath|baaki|baki)(?![\p{L}\p{M}])/iu
+/** The same in Malayalam. No trailing boundary: Malayalam words carry endings. */
+const PERSONAL_ML = /നിങ്ങളുടെ|നിങ്ങൾ|താങ്കളുടെ|താങ്കൾ|നിന്റെ|അടച്ച|അടയ്ക്ക|പണമടച്ച|പേയ്മെന്റ്|പേയ്‌മെന്റ്|ലഭിച്ച|ബാക്കി|കുടിശ്ശിക|കുടിശിക|റീഫണ്ട്|തിരികെ|ഇൻവോയ്സ്|ബിൽ|ഓർഡർ|ബുക്കിംഗ്|ബുക്കിങ്/u
+
+const AMOUNT = /(?:₹|rs\.?|inr|\$|usd|eur|€|£|aed|sar)\s?\d[\d,]*(?:\.\d+)?|\b\d[\d,]*(?:\.\d+)?\s?(?:rs|inr|rupees|usd|aed|sar|dollars?)\b|\d[\d,]*(?:\.\d+)?\s?രൂപ/gi
+
+/** 12/01/1990, 3-4-90, 05.06.2027. Not part of a longer digit run. */
+const DATE = /(?<!\d)\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}(?!\d)/g
+
+/** A one-time code or PIN: 4 to 6 digits next to one of these words, either order. */
+const CODE_WORDS = String.raw`(?:otp|one[\s-]?time|code|pin|passcode|password|cvv|verification|ഒടിപി|കോഡ്|പിൻ|പാസ്‌വേഡ്|പാസ്വേഡ്)`
+const CODE_AFTER = new RegExp(String.raw`(${CODE_WORDS}[^\d\n]{0,25}?)(?<!\d)\d{4,6}(?!\d)`, 'giu')
+const CODE_BEFORE = new RegExp(String.raw`(?<!\d)\d{4,6}(?!\d)([^\d\n]{0,25}?${CODE_WORDS})`, 'giu')
+
+/** A name after a title or a relation word. The word itself stays, the name goes. */
+const TITLE_WORDS = String.raw`(?:[Mm]r|[Mm]rs|[Mm]s|[Mm]iss|[Dd]r|[Ss]hri|[Ss]mt|[Ss]ri|[Pp]atient|[Ss]on|[Dd]aughter|[Ww]ife|[Hh]usband|[Mm]other|[Ff]ather|[Bb]rother|[Ss]ister|MR|MRS|DR|PATIENT)`
+const TITLED_NAME_EN = new RegExp(
+  String.raw`(?<![\p{L}\p{M}])(${TITLE_WORDS}\.?\s+(?:(?:of|named|name\s+is|is)\s+)?)\p{Lu}[\p{L}\p{M}]+(?:\s+\p{Lu}[\p{L}\p{M}]+){0,2}`,
+  'gu',
+)
+/** Malayalam has no capital letters, so the one word after the title is taken. */
+const TITLED_NAME_ML = /(?<![\p{L}\p{M}])(ശ്രീമതി|ശ്രീ|ഡോക്ടർ|ഡോ|മകൻ|മകൾ|ഭാര്യ|ഭർത്താവ്|രോഗി)\.?\s+[\p{L}\p{M}‌‍]+/gu
+/** Title-case words glued to a [name] the lists already found ("Rahul" known, "Menon" not). */
+const NAME_TAIL = /\[name\](?:\s+\p{Lu}[\p{L}\p{M}]+){1,2}/gu
+
+/** Manglish endings that follow a Latin-spelt name: Rahulinte, Ashayude, Anilodu. */
+const LATIN_ENDINGS = '(?:yeyum|yodu|yude|inte|inu|ilum|ode|odu|ude|nte|ine|ye|ku|kku|nu|ne|il|um|yum)'
+/** Letters of the Malayalam script (and the joiners inside its words), for an ending. */
+const ML_ENDING = String.raw`[\p{Script=Malayalam}‌‍]*`
+
+/** Malayalam chillu letters and the consonant they turn into before a vowel ending. */
+const CHILLU: Record<string, string> = { 'ൽ': 'ല', 'ൾ': 'ള', 'ൻ': 'ന', 'ർ': 'ര', 'ൺ': 'ണ' }
+
+const DIGIT_BLOCKS: Array<[number, number]> = [[0x0966, 0x096f], [0x0d66, 0x0d6f], [0x09e6, 0x09ef], [0x0be6, 0x0bef], [0x0c66, 0x0c6f], [0x0ce6, 0x0cef], [0x0ae6, 0x0aef], [0x0a66, 0x0a6f]]
+
+/** Devanagari, Malayalam, Bengali, Tamil, Telugu, Kannada, Gujarati, Gurmukhi digits to 0-9. */
+export function asciiDigits(s: string): string {
+  return s.replace(/[०-९০-৯੦-੯૦-૯௦-௯౦-౯೦-೯൦-൯]/g, (c) => {
+    const code = c.charCodeAt(0)
+    for (const [from, to] of DIGIT_BLOCKS) if (code >= from && code <= to) return String(code - from)
+    return c
+  })
+}
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+/** Name words worth masking: 3+ letters, so "Al" does not eat words. */
+export function nameWords(...names: Array<string | null | undefined>): string[] {
+  const out = new Set<string>()
+  for (const n of names) {
+    for (const w of (n ?? '').split(/\s+/)) {
+      const clean = w.replace(/[^\p{L}\p{M}]/gu, '')
+      if (clean.length >= 3) out.add(clean)
+    }
+  }
+  return [...out]
+}
+
+/** Starts a phone: an optional +, then a digit, then digits and the usual joiners. */
+const PHONE_RUN = /(?<![\w.])\+?\d[\d\s().-]{6,}\d(?![\w])/g
+
+/**
+ * A run of digits and separators, split into the phone numbers inside it.
+ * "98765 43210" is one number; "9876543210 9123456789" and
+ * "+91 98765 43210 +91 91234 56789" are two. Returns the run with each
+ * number replaced (or the run itself when there is none).
+ */
+function maskPhoneRun(run: string): string {
+  const digits = run.replace(/\D/g, '').length
+  if (digits >= 8 && digits <= 15) return '[phone]'
+  if (digits < 8) return run
+  // Too long to be one number: cut it at spaces; a "+" always starts a new one.
+  const pieces = run.split(/(\s+)/) // words at even places, the spaces between them at odd places
+  let out = ''
+  let words: string[] = []
+  let seps: string[] = []
+  let count = 0
+  const close = (after: string) => {
+    if (words.length === 0) return
+    let text = words[0]
+    for (let i = 1; i < words.length; i++) text += seps[i - 1] + words[i]
+    out += (count >= 8 ? '[phone]' : text) + after
+    words = []
+    seps = []
+    count = 0
+  }
+  for (let i = 0; i < pieces.length; i += 2) {
+    const word = pieces[i]
+    const sep = pieces[i + 1] ?? ''
+    if (word.startsWith('+') && words.length > 0) close(seps.pop() ?? ' ')
+    words.push(word)
+    count += word.replace(/\D/g, '').length
+    if (count >= 10) close(sep)
+    else seps.push(sep)
+  }
+  close('')
+  return out
+}
+
+function maskPhones(text: string): string {
+  return text.replace(PHONE_RUN, maskPhoneRun)
+}
+
+function nameRegexes(names: string[]): RegExp[] {
+  const out: RegExp[] = []
+  for (const w of names) {
+    if (w.length < 3) continue
+    // A longer name may carry an ending ("Rahulinte", "രാഹുലിന്റെ"); a short one never does,
+    // and "Menonwood" is not "Menon".
+    const ending = w.length >= 4 ? `(?:${LATIN_ENDINGS}|${ML_ENDING})` : ''
+    // A name that ends in a chillu letter changes before an ending: രാഹുൽ becomes രാഹുലിന്റെ.
+    const plain = CHILLU[w[w.length - 1]]
+    const stem = plain && w.length >= 4 ? `(?:${escapeRegExp(w)}|${escapeRegExp(w.slice(0, -1) + plain)})` : escapeRegExp(w)
+    out.push(new RegExp(`(?<![\\p{L}\\p{M}\\p{N}])${stem}${ending}(?![\\p{L}\\p{M}\\p{N}])`, 'giu'))
+  }
+  return out
+}
+
+export function maskPersonalData(input: string, names: string[] = []): string {
+  let out = asciiDigits(input)
+  // Links and e-mail first: they contain digits and dots the later rules would half-eat.
+  out = out.replace(/https?:\/\/\S+|www\.\S+/gi, '[link]')
+  out = out.replace(/[^\s@]+@[^\s@]+\.[^\s@]+/g, '[email]')
+  out = maskSensitiveNumbers(out)
+  // Dates and codes before phones: "12-01-1990" is eight digits and would pass for a number.
+  out = out.replace(DATE, '[date]')
+  out = out.replace(CODE_AFTER, '$1[code]')
+  out = out.replace(CODE_BEFORE, '[code]$1')
+  out = maskPhones(out)
+  // Money in sentences about one person.
+  out = out.replace(/[^.!?\n]+[.!?]*/g, (s) => (PERSONAL_EN.test(s) || PERSONAL_ML.test(s) ? s.replace(AMOUNT, '[amount]') : s))
+  // Names after a title or relation, then the names we know (this chat's customer and staff).
+  out = out.replace(TITLED_NAME_EN, '$1[name]').replace(TITLED_NAME_ML, '$1 [name]')
+  for (const re of nameRegexes(names)) out = out.replace(re, '[name]')
+  out = out.replace(NAME_TAIL, '[name]')
+  return out
+}
+
+const TOKEN = String.raw`\[(?:name|phone|email|amount|date|code)\]`
+const PAIR = String.raw`\p{Lu}[\p{L}\p{M}]+\s+\p{Lu}[\p{L}\p{M}]+`
+const PAIR_BY_TOKEN = new RegExp(String.raw`(?:${PAIR}[\s,:-]{1,3}${TOKEN}|${TOKEN}[\s,:-]{1,3}${PAIR})`, 'u')
+
+/**
+ * True when text still holds something that looks like personal data:
+ * an e-mail or phone number, a placeholder the masking left behind, a name
+ * after a title, two Title-case words next to a masked token, or (when the
+ * chat's own names are passed) one of those names.
+ */
+export function looksPersonal(text: string, names: string[] = []): boolean {
+  const plain = asciiDigits(text)
+  if (/[^\s@]+@[^\s@]+\.[^\s@]+/.test(plain)) return true
+  if (maskPhones(plain) !== plain) return true
+  // The model was shown "[date]", so a real date in what it wrote did not come from the chat.
+  if (/(?<!\d)\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}(?!\d)/.test(plain)) return true
+  if (/\[(?:name|phone|email|amount|date|code)\]/.test(plain)) return true
+  if (PAIR_BY_TOKEN.test(plain)) return true
+  TITLED_NAME_EN.lastIndex = 0
+  if (TITLED_NAME_EN.test(plain)) { TITLED_NAME_EN.lastIndex = 0; return true }
+  TITLED_NAME_ML.lastIndex = 0
+  if (TITLED_NAME_ML.test(plain)) { TITLED_NAME_ML.lastIndex = 0; return true }
+  for (const re of nameRegexes(names)) {
+    if (re.test(plain)) { re.lastIndex = 0; return true }
+    re.lastIndex = 0
+  }
+  return false
+}
+
+/**
+ * For text a person will read or that pre-fills a form (cluster labels,
+ * example questions): everything the masking knows, and a length cap.
+ */
+export function maskForDisplay(text: string, max = 200): string {
+  const masked = maskPersonalData(text).replace(/\s+/g, ' ').trim()
+  return masked.length > max ? `${masked.slice(0, max - 1)}…` : masked
+}

@@ -514,7 +514,9 @@ export async function retrieveForMessage(args: {
     cacheKey: `${aiConfig.id}:${version}${withheld ? `:w:${[...withheld].sort().join(',')}` : ''}`,
     maxQaPairs: contextLimit,
     maxDocChunks: contextLimit,
-    ...(useSemantic ? { semantic: { aiConfigId: aiConfig.id, geminiApiKey: geminiApiKey!, accountId: args.accountId } } : {}),
+    // "Meaning only": no word matching at all (it used to fall back to it,
+    // so it behaved exactly like Auto). Without a Gemini key, words still work.
+    ...(useSemantic ? { semantic: { aiConfigId: aiConfig.id, geminiApiKey: geminiApiKey!, accountId: args.accountId }, semanticOnly: aiConfig.retrieval_mode === 'semantic' } : {}),
     // Opt-in per account (retrieval-settings.ts): a small model re-orders
     // the best candidates for this exact question.
     ...(useSemantic && args.accountId && (await retrievalSettingsFor(args.accountId)).rerank

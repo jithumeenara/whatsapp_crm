@@ -1922,7 +1922,11 @@ async function advanceFromNodeKey(
           // than two independent caps the user can't see or reason about.
           maxQaPairs: contextLimit,
           maxDocChunks: contextLimit,
-          ...(useSemantic ? { semantic: { aiConfigId: aiConfig.id, geminiApiKey: geminiApiKey! } } : {}),
+          // "Meaning only" (retrieval_mode 'semantic') means no word matching
+          // here either, the same as the auto-reply path (customer-pipeline.ts).
+          ...(useSemantic
+            ? { semantic: { aiConfigId: aiConfig.id, geminiApiKey: geminiApiKey! }, semanticOnly: aiConfig.retrieval_mode === "semantic" }
+            : {}),
         });
 
         // Hands the conversation to a person, with a note they can act

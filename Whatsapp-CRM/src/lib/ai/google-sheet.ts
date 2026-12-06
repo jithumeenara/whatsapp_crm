@@ -23,6 +23,8 @@
  * Detecting that case is most of what this file does.
  */
 
+import { isNeverKnowledge } from './never-knowledge'
+
 /** Google will happily stream a very large sheet. This is knowledge-base
  *  material meant to fit in a prompt, so a cap that protects both the
  *  server and the context window is the honest place to stop. */
@@ -319,10 +321,14 @@ export function serializeSheet(sheet: SheetContent, description?: string | null)
   if (description?.trim()) lines.push(description.trim(), '')
 
   const headers = sheet.headers.map((h, i) => h || `Column ${i + 1}`)
+  // Identity numbers and secrets (Aadhaar, PAN, passwords, OTPs…) are never
+  // written into the text the customer assistant reads — the same column
+  // rule the Data Store tables and the stored-row search use.
+  const hidden = headers.map((h, i) => isNeverKnowledge({ field_key: `c${i}`, label: h, field_type: 'text' }))
 
   for (const row of sheet.rows) {
     const pairs = headers
-      .map((h, i) => ({ h, v: (row[i] ?? '').trim() }))
+      .map((h, i) => ({ h, v: hidden[i] ? '' : (row[i] ?? '').trim() }))
       .filter((p) => p.v !== '')
     if (pairs.length === 0) continue
     lines.push(pairs.map((p) => `${p.h}: ${p.v}`).join(' | '))

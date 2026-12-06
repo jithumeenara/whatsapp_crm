@@ -290,6 +290,15 @@ app.prepare().then(() => {
 
   // "Time-based" automations: a due slot is claimed in automation_time_runs,
   // then run (src/lib/automations/time-based-sweep.ts). Loaded on demand.
+  // Knowledge entries ending within 7 days: one push to owners/admins per
+  // entry and end date (src/lib/ai/knowledge-insights/expiry.ts). Loaded on demand.
+  const knowledgeExpiryOnce = singleFlight(() => import("./src/lib/ai/knowledge-insights/expiry").then((m) => m.runKnowledgeExpiryNotices()));
+  every(() => {
+    knowledgeExpiryOnce().catch((err) => {
+      console.error("[knowledge-expiry] sweep failed:", err);
+    });
+  }, 6 * 3_600_000);
+
   // Automation runs waiting on a "wait" or "wait for outcome" step: resumed
   // here every minute (src/lib/automations/resume-due.ts), so no outside
   // pinger is needed. Claimed row by row, so never run twice.

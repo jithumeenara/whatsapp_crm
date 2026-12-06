@@ -8,6 +8,7 @@ import { audit, auditCtx } from '@/lib/audit'
 import { fetchPageText } from '@/lib/ai/web-extract'
 import { geminiCredentials } from '@/lib/ai/providers/registry'
 import { fetchSheetForAccount, serializeSheet } from '@/lib/ai/google-sheet'
+import { saveSheetSync } from '@/lib/ai/sheet-rows'
 import { serializeDataTable } from '@/lib/ai/data-store-source'
 import { serializeChatbot } from '@/lib/ai/chatbot-source'
 import { invalidateKnowledge } from '@/lib/ai/knowledge-store'
@@ -71,23 +72,35 @@ export async function GET(req: Request) {
     ]
   }
 
-  const [items, total, counts] = await Promise.all([
+  // What the list shows. last_change (migration 215) is selected on its own
+  // and dropped if the database has no such column yet, so the list still
+  // loads on a server where the code was deployed before the migration.
+  const listSelect = {
+    id: true, kind: true, name: true, source: true, audience: true, description: true,
+    question: true, answer: true,
+    effective_from: true, effective_until: true, language: true, department: true, priority: true,
+    source_url: true, source_ref: true, status: true, last_error: true,
+    last_synced_at: true, created_at: true, updated_at: true,
+    // Length only, never the body — a synced page can be hundreds of
+    // KB and the table only needs to show how much text there is.
+    content: false,
+  } as const
+  const loadItems = (withLastChange: boolean) =>
     prisma.aiKnowledgeItem.findMany({
       where,
       orderBy: { updated_at: 'desc' },
       skip: (page - 1) * limit,
       take: limit,
-      select: {
-        id: true, kind: true, name: true, source: true, audience: true, description: true,
-        question: true, answer: true,
-        effective_from: true, effective_until: true, language: true, department: true, priority: true,
-        source_url: true, source_ref: true, status: true, last_error: true,
-        last_synced_at: true, created_at: true, updated_at: true,
-        // Length only, never the body — a synced page can be hundreds of
-        // KB and the table only needs to show how much text there is.
-        content: false,
-      },
-    }),
+      select: withLastChange ? { ...listSelect, last_change: true } : listSelect,
+    })
+  const itemsWithChange = () =>
+    loadItems(true).catch((err) => {
+      console.warn('[ai-knowledge] list without last_change (run migration 215):', err instanceof Error ? err.message : err)
+      return loadItems(false) as unknown as ReturnType<typeof loadItems>
+    })
+
+  const [items, total, counts] = await Promise.all([
+    itemsWithChange(),
     prisma.aiKnowledgeItem.count({ where }),
     prisma.aiKnowledgeItem.groupBy({
       by: ['status'],
@@ -250,10 +263,13 @@ export async function POST(req: Request) {
       return NextResponse.json({ item }, { status: 201 })
     }
 
+    // Kept so its rows can be stored for exact row search right after the create.
+    let createdSheet: Awaited<ReturnType<typeof fetchSheetForAccount>> | null = null
     if (kind === 'sheet') {
       const rawUrl = body?.source_url?.trim()
       if (!rawUrl) return NextResponse.json({ error: 'A sheet entry needs a Google Sheets link.' }, { status: 400 })
       const sheet = await fetchSheetForAccount(rawUrl, ctx.accountId)
+      createdSheet = sheet
       content = serializeSheet(sheet, resolvedDescription)
       name = name || sheet.title || 'Google Sheet'
       source = 'google_sheet'
@@ -337,6 +353,9 @@ export async function POST(req: Request) {
       // PATCH): its size, not its words.
       meta: { kind, source, audience: resolvedAudience, chars: typeof content === 'string' ? content.length : 0 },
     })
+    if (createdSheet) {
+      await saveSheetSync({ accountId: ctx.accountId, itemId: item.id, sheet: createdSheet }).catch((err) => console.warn('[ai-knowledge] sheet rows not stored yet:', err instanceof Error ? err.message : err))
+    }
     return NextResponse.json({ item }, { status: 201 })
   } catch (err) {
     // Fetch/extract failures are the user's problem to fix (bad URL,

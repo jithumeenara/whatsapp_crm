@@ -30,6 +30,8 @@ export type UsageFeature =
   | 'message_polish'
   /// Sheet routing: a rule drafted from a sentence (Data Store → Sheet routing).
   | 'sheet_rule'
+  /// Q&A drafted from staff chats for the owner to approve (AI quality → Knowledge).
+  | 'knowledge_suggest'
   /// The lead page's "Summarise this chat" (2–3 sentences, on request).
   /// Its translations are recorded as 'translation'.
   | 'lead_summary'

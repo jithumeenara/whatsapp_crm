@@ -9,12 +9,14 @@
  * because it is what to check — any line found in none of them.
  */
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
-  AlertTriangle, BookOpen, Building2, ChevronDown, Database, ExternalLink, FileText, Globe, Loader2,
+  AlertTriangle, BookOpen, Flag, Check, Building2, ChevronDown, Database, ExternalLink, FileText, Globe, Loader2,
   MessageSquareQuote, MessagesSquare, ScrollText, Search, Sheet, ShieldCheck, Workflow, X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { apiFetch, errorText } from "@/lib/api-fetch";
+import { useAuth } from "@/hooks/use-auth";
 
 interface Source {
   id: string | null;
@@ -113,19 +115,21 @@ export function AiSourcesCard({ messageId, onClose }: { messageId: string; onClo
       meta={state.data?.meta ?? null}
       loaded={!!state.data}
       botSource={state.data?.bot_source ?? null}
+      messageId={messageId}
       onClose={onClose}
     />
   );
 }
 
 function SourcesCard({
-  loading, failed, meta, loaded, botSource, onClose,
+  loading, failed, meta, loaded, botSource, messageId, onClose,
 }: {
   loading: boolean;
   failed: boolean;
   meta: Meta | null;
   loaded: boolean;
   botSource: string | null;
+  messageId: string;
   onClose: () => void;
 }) {
   return (
@@ -151,6 +155,13 @@ function SourcesCard({
       ) : meta ? (
         <MetaView meta={meta} />
       ) : null}
+
+      {loaded && (meta || botSource === "ai_auto_reply") && (
+        <WrongAnswer
+          messageId={messageId}
+          qaSources={(meta?.sources ?? []).filter((s) => s.kind === "qa" && s.id).map((s) => ({ id: s.id as string, name: s.name }))}
+        />
+      )}
     </div>
   );
 }
@@ -288,5 +299,167 @@ function SourceRow({ source }: { source: Source }) {
         </div>
       )}
     </li>
+  );
+}
+
+/**
+ * "This answer is wrong": flag the reply, say what it should have been,
+ * and optionally turn that into a new Q&A or replace one of the Q&A
+ * entries the reply used. The server reads the customer's question and
+ * the AI's words from the stored messages.
+ */
+function WrongAnswer({ messageId, qaSources }: { messageId: string; qaSources: Array<{ id: string; name: string }> }) {
+  const [open, setOpen] = useState(false);
+  const [correct, setCorrect] = useState("");
+  const [mode, setMode] = useState<"none" | "create" | "update">("none");
+  const [itemId, setItemId] = useState(qaSources[0]?.id ?? "");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [done, setDone] = useState("");
+  const inFlight = useRef(false);
+  // useAuth()'s isSupervisor and isAdmin are exact matches (false for an owner), so the
+  // "supervisor or above" rule is written out. Making or replacing a Q&A needs it on the server too.
+  const { accountRole } = useAuth();
+  const canWriteKnowledge = accountRole === "owner" || accountRole === "admin" || accountRole === "supervisor";
+  const [question, setQuestion] = useState("");
+
+  async function submit() {
+    if (inFlight.current) return;
+    if (!canWriteKnowledge && mode !== "none") {
+      setMode("none");
+      return;
+    }
+    if (mode !== "none" && !correct.trim()) {
+      setError("Write the right answer first.");
+      return;
+    }
+    if (mode === "update" && !itemId) {
+      setError("Pick the Q&A entry to update.");
+      return;
+    }
+    inFlight.current = true;
+    setBusy(true);
+    setError("");
+    try {
+      const res = await apiFetch("/api/ai-knowledge/feedback", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          message_id: messageId,
+          correct_answer: correct.trim() || undefined,
+          action: mode,
+          item_id: mode === "update" ? itemId : undefined,
+          question: mode !== "none" && question.trim() ? question.trim() : undefined,
+        }),
+      });
+      const data = (await res.json()) as { action?: string };
+      setDone(
+        data.action === "created" ? "Flagged, and added as a new Q&A. The assistant learns it within a minute."
+          : data.action === "updated" ? "Flagged, and the Q&A was updated. The assistant learns it within a minute."
+          : "Flagged. It is counted on the AI Quality page.",
+      );
+      setOpen(false);
+    } catch (err) {
+      console.error("[ai-sources] flag failed:", err);
+      setError(errorText(err, "Could not save that. Try again."));
+    } finally {
+      inFlight.current = false;
+      setBusy(false);
+    }
+  }
+
+  if (done) {
+    return (
+      <p className="mt-3 flex items-start gap-1.5 rounded-lg bg-emerald-50 px-3 py-2 text-[11.5px] text-emerald-800" role="status">
+        <Check className="mt-0.5 h-3.5 w-3.5 shrink-0" /> {done}
+      </p>
+    );
+  }
+
+  return (
+    <div className="mt-3 border-t border-slate-100 pt-2.5">
+      {!open ? (
+        <button
+          type="button"
+          onClick={() => setOpen(true)}
+          className="flex min-h-9 items-center gap-1.5 rounded-lg px-2 text-[12px] font-medium text-rose-700 hover:bg-rose-50"
+        >
+          <Flag className="h-3.5 w-3.5" /> This answer is wrong
+        </button>
+      ) : (
+        <div className="flex flex-col gap-2">
+          <label className="text-[11.5px] font-medium text-slate-600" htmlFor={`wrong-${messageId}`}>
+            What should it have said? (optional)
+          </label>
+          <textarea
+            id={`wrong-${messageId}`}
+            autoComplete="off"
+            rows={3}
+            maxLength={5000}
+            value={correct}
+            onChange={(e) => setCorrect(e.target.value)}
+            className="w-full resize-y rounded-lg border border-slate-200 px-2.5 py-2 text-[16px] leading-snug text-slate-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 sm:text-[12.5px]"
+            placeholder="The right answer, in your own words"
+          />
+          {canWriteKnowledge && (
+          <fieldset className="flex flex-col gap-1 text-[12px] text-slate-700">
+            <legend className="sr-only">What to do with it</legend>
+            {([
+              ["none", "Only flag it"],
+              ["create", "Add the right answer as a new Q&A"],
+              ...(qaSources.length > 0 ? [["update", "Replace the answer of a Q&A it used"]] : []),
+            ] as Array<["none" | "create" | "update", string]>).map(([v, label]) => (
+              <label key={v} className="flex min-h-9 items-center gap-2">
+                <input type="radio" name={`wrong-mode-${messageId}`} checked={mode === v} onChange={() => setMode(v)} />
+                {label}
+              </label>
+            ))}
+          </fieldset>
+          )}
+          {canWriteKnowledge && mode !== "none" && (
+            <div className="flex flex-col gap-1">
+              <label className="text-[11.5px] font-medium text-slate-600" htmlFor={`wrong-q-${messageId}`}>
+                Question (optional)
+              </label>
+              <input
+                id={`wrong-q-${messageId}`}
+                type="text"
+                autoComplete="off"
+                maxLength={1000}
+                value={question}
+                onChange={(e) => setQuestion(e.target.value)}
+                className="w-full rounded-lg border border-slate-200 px-2.5 py-2 text-[16px] text-slate-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 sm:text-[12.5px]"
+                placeholder={mode === "update" ? "Empty keeps the entry's own question" : "Empty uses what the customer asked"}
+              />
+              <p className="text-[11px] text-slate-400">No names, phone numbers or dates in it: it becomes knowledge for every customer.</p>
+            </div>
+          )}
+          {mode === "update" && canWriteKnowledge && (
+            <select
+              aria-label="Q&A entry to update"
+              value={itemId}
+              onChange={(e) => setItemId(e.target.value)}
+              className="w-full rounded-lg border border-slate-200 px-2 py-2 text-[16px] text-slate-800 sm:text-[12.5px]"
+            >
+              {qaSources.map((q) => <option key={q.id} value={q.id}>{q.name}</option>)}
+            </select>
+          )}
+          {error && <p className="text-[11.5px] text-rose-700" role="alert">{error}</p>}
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={submit}
+              disabled={busy}
+              className="flex min-h-9 items-center gap-1.5 rounded-lg bg-slate-900 px-3 text-[12px] font-semibold text-white disabled:opacity-60"
+            >
+              {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />} Save
+            </button>
+            <button type="button" onClick={() => setOpen(false)} disabled={busy} className="min-h-9 rounded-lg px-3 text-[12px] text-slate-500 hover:bg-slate-100">
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
   );
 }
