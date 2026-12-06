@@ -181,8 +181,9 @@ export async function sendStaffAlert(input: StaffAlertInput): Promise<StaffAlert
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
       result.failed.push({ to, error: message })
-      // A customer's number (a form confirmation) is logged by its last four only.
-      console.error(`[${input.label}] could not reach`, `…${to.slice(-4)}`, '—', message)
+      // Numbers are logged by their last four only — also any number inside the provider's error text.
+      const safe = message.replace(/\d{8,15}/g, (d) => `…${d.slice(-4)}`)
+      console.error(`[${input.label}] could not reach`, `…${to.slice(-4)}`, '—', safe)
     }
   }
 
