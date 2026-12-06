@@ -153,8 +153,14 @@ async function alertMembers(accountId: string, now: Date, chosen: string[] = [])
   return { all: [], allowed: [] }
 }
 
-/** Sends one alert text to the given chats on the account's bot. Never throws. */
-async function sendToChats(accountId: string, chats: string[], text: string): Promise<number> {
+/** One Telegram message: HTML text, and optionally an inline keyboard of URL buttons. */
+export interface TelegramStaffPayload {
+  html: string
+  replyMarkup?: { inline_keyboard: Array<Array<{ text: string; url: string }>> }
+}
+
+/** Sends one message to the given chats on the account's bot. Never throws. */
+async function sendToChats(accountId: string, chats: string[], payload: TelegramStaffPayload): Promise<number> {
   const { botForAccount } = await import('@/lib/telegram/store')
   const bot = await botForAccount(accountId)
   if (!bot) {
@@ -162,11 +168,13 @@ async function sendToChats(accountId: string, chats: string[], text: string): Pr
     return 0
   }
   const { tgCall } = await import('@/lib/telegram/api')
-  const { toTelegramHtml } = await import('@/lib/telegram/format')
   let sent = 0
   for (const chat of chats) {
     try {
-      await tgCall(bot.token, 'sendMessage', { chat_id: chat, text: toTelegramHtml(text), parse_mode: 'HTML', protect_content: true })
+      await tgCall(bot.token, 'sendMessage', {
+        chat_id: chat, text: payload.html, parse_mode: 'HTML', protect_content: true,
+        ...(payload.replyMarkup ? { reply_markup: payload.replyMarkup } : {}),
+      })
       sent++
     } catch (err) {
       console.error('[staff-telegram] send to alert number failed:', err instanceof Error ? err.message : err)
@@ -177,13 +185,34 @@ async function sendToChats(accountId: string, chats: string[], text: string): Pr
 
 export async function sendTelegramStaffAlert(accountId: string, alert: StaffAlert, now: Date = new Date()): Promise<number> {
   try {
+    const { toTelegramHtml } = await import('@/lib/telegram/format')
+    return await sendTelegramStaffMessage(accountId, (scope) => ({ html: toTelegramHtml(alertTextFor(scope, alert)) }), now)
+  } catch (err) {
+    console.error('[staff-telegram] failed:', err instanceof Error ? err.message : err)
+    return 0
+  }
+}
+
+/**
+ * The recipient rules of the handover alert, for any message: the numbers set
+ * in Settings → AI when verified, otherwise Admin Chat members (owner/admin,
+ * active, inside their days and hours, alerts on, or the ones picked).
+ * `render` builds the message for a member's scope, so a "reports" member
+ * can be sent a version without personal details. Never throws.
+ */
+export async function sendTelegramStaffMessage(
+  accountId: string,
+  render: (scope: string) => TelegramStaffPayload,
+  now: Date = new Date(),
+): Promise<number> {
+  try {
     // Every "nothing sent" says why in the log — an alert that silently
     // never arrives is the failure this exists to prevent.
     // Numbers set in Settings → AI: when any is verified, ONLY they get it
     // (owner's rule) — independent of Admin Chat.
     const { verifiedAlertChats } = await import('./telegram-alert-numbers')
     const numberChats = await verifiedAlertChats(accountId).catch(() => [] as string[])
-    if (numberChats.length > 0) return sendToChats(accountId, numberChats, alertTextFor('actions', alert))
+    if (numberChats.length > 0) return sendToChats(accountId, numberChats, render('actions'))
 
     const settings = await prisma.adminChatSettings.findUnique({ where: { account_id: accountId }, select: { enabled: true } })
     if (!settings?.enabled) {
@@ -206,11 +235,14 @@ export async function sendTelegramStaffAlert(accountId: string, alert: StaffAler
       return 0
     }
     const { tgCall } = await import('@/lib/telegram/api')
-    const { toTelegramHtml } = await import('@/lib/telegram/format')
     let sent = 0
     for (const m of allowed) {
       try {
-        await tgCall(bot.token, 'sendMessage', { chat_id: m.telegram_id, text: toTelegramHtml(alertTextFor(m.scope, alert)), parse_mode: 'HTML', protect_content: true })
+        const payload = render(m.scope)
+        await tgCall(bot.token, 'sendMessage', {
+          chat_id: m.telegram_id, text: payload.html, parse_mode: 'HTML', protect_content: true,
+          ...(payload.replyMarkup ? { reply_markup: payload.replyMarkup } : {}),
+        })
         sent++
       } catch (err) {
         console.error('[staff-telegram] send failed:', err instanceof Error ? err.message : err)

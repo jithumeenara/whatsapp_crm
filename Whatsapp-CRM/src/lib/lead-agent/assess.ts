@@ -26,7 +26,13 @@ export interface Assessment {
 
 export const MAX_DRAFT = 400
 
-export function assessSystemPrompt(args: { wantDraft: boolean; accuracyBlock: string; firstName: string | null }): string {
+export function assessSystemPrompt(args: {
+  wantDraft: boolean
+  accuracyBlock: string
+  firstName: string | null
+  /** The business's own preferences (layer 2, src/lib/ai-agents/profile.ts). Comes after every locked rule above it. */
+  businessBlock?: string
+}): string {
   return [
     'You are a sharp, warm sales coordinator at a business, reading one customer chat to help your team.',
     'Reply with ONE JSON object and nothing else: {"score":"hot|warm|cold","reason":"...","language":"...","draft":"..."}',
@@ -36,6 +42,7 @@ export function assessSystemPrompt(args: { wantDraft: boolean; accuracyBlock: st
     args.wantDraft
       ? `draft: a short follow-up message to the customer (at most 2 sentences) in THAT language and script, like a thoughtful person would write. ${args.firstName ? `Address them as ${args.firstName}.` : ''} Refer to what they actually asked. No emojis spam, no "Dear valued customer", no robotic phrases. NEVER write a price, fee, amount, date or time, and never promise a discount or availability.`
       : 'draft: always an empty string.',
+    args.businessBlock ?? '',
     args.accuracyBlock,
     'Use only facts in the chat. Never invent details.',
   ].filter(Boolean).join('\n')
