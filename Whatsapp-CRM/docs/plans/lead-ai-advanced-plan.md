@@ -112,3 +112,10 @@ tone, ഭാഷ, qualification ചോദ്യങ്ങൾ, Hot നിയമങ�
    ഗൾഫ്/ഉത്സവ സമയം, ഓരോരുത്തരുടെ മറുപടി സമയം
 7. തീരുമാന കാർഡ്, നഷ്ട കാരണം → offer വരുമ്പോൾ തിരിച്ചുപിടിക്കൽ, വ്യാജ lead, സമ്മത രേഖ (DPDP),
    voice note, ആഴ്ച "ഞാൻ പഠിച്ചത്" റിപ്പോർട്ട്, booking + പണം link
+
+### 1b. സ്റ്റക്ക് ആകുമ്പോൾ മാത്രം ചോദിക്കൽ (owner അംഗീകരിച്ചു 2026-12-06)
+- "ഇത് lead ആക്കണോ?" — ഉറപ്പില്ലാത്തപ്പോൾ മാത്രം; ബട്ടൺ: Lead ആക്കുക / വേണ്ട / മറുപടി എഴുതുക (അയയ്ക്കും മുൻപ് സ്ഥിരീകരണം).
+- "ആർക്ക് കൈമാറണം?" — routing വ്യക്തമല്ലാത്തപ്പോൾ; ലൈവ് ഏജന്റുമാർ (presence) + കയ്യിലുള്ള lead എണ്ണം + ഭാഷ; Pool-ൽ ഇടുക.
+- Telegram inline ബട്ടൺ, WhatsApp 24h-നുള്ളിൽ reply buttons/list, app-ൽ draft പട്ടിക.
+- സുരക്ഷ: ലിങ്ക് ചെയ്ത active owner/admin മാത്രം, ഒപ്പിട്ട ഒറ്റത്തവണ ടോക്കൺ, കാലാവധി (2 മ.) കഴിഞ്ഞാൽ സുരക്ഷിത default, conditional updateMany, timeline + audit.
+- **എല്ലാ AI ഏജന്റിനും** Settings → AI Agents-ൽ ഒരേ ഘടന: Mode & limits · Train your agent · Alerts · Decisions when stuck.
