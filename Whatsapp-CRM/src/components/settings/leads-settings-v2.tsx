@@ -7,7 +7,7 @@ import { AiLeadSettings, type AiLeadValues } from "./ai-lead-settings"
 import { ServiceCategoriesPanel } from "./service-categories-panel"
 import { OutOfScopePanel } from "./out-of-scope-panel"
 import { JudgementModePanel } from "./judgement-mode-panel"
-import { LeadAgentPanel } from "./lead-agent-panel"
+import Link from "next/link"
 import { OfferSettingsPanel } from "./offer-settings-panel"
 import { DEFAULT_SIGNALS, sanitizeSignals } from "@/lib/leads/ai-signals"
 
@@ -464,8 +464,11 @@ export function LeadsSettingsV2() {
       <ServiceCategoriesPanel />
       <OutOfScopePanel />
 
-      {/* ── The Lead AI agent: off until switched on; saves on its own ── */}
-      <LeadAgentPanel />
+      {/* ── The Lead AI agent moved to Settings → AI Agents ── */}
+      <p className="rounded-2xl border border-slate-200/80 bg-white px-4 py-3 text-[12.5px] text-slate-600">
+        The Lead AI agent is now in{" "}
+        <Link href="/settings?tab=ai-agents" className="font-medium text-indigo-600 underline underline-offset-2">Settings → AI Agents</Link>.
+      </p>
 
       {/* ── Whether the assistant may act on what it works out ──
           Placed after the two lists it judges against, because its

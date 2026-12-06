@@ -141,7 +141,7 @@ describe('outside the 24-hour window the draft IS the template', () => {
   })
 
   it('no template chosen: skipped with a plain reason, no AI draft, nothing sent', async () => {
-    const reason = 'Outside 24 hours only an approved template can be sent — choose a follow-up template in Settings → Leads'
+    const reason = 'Outside 24 hours only an approved template can be sent — choose a follow-up template in Settings → AI Agents'
     const d = deps({
       sendFacts: vi.fn(async () => ({ ...closedWindow })) as never,
       followUpTemplate: vi.fn(async () => ({ ok: false as const, reason })) as never,

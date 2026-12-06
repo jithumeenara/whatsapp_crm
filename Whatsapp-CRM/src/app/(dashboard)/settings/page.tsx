@@ -5,7 +5,7 @@ import { useSearchParams, useRouter } from "next/navigation"
 import { motion, AnimatePresence, useReducedMotion } from "motion/react"
 import {
   User, Contact, MessageSquare,
-  Users, Bot, Database, Bell, Key, Webhook, Settings,
+  Users, Bot, Workflow, Database, Bell, Key, Webhook, Settings,
   Search, ShieldCheck, X, ChevronLeft, ChevronRight, Megaphone, ShoppingBag, IndianRupee,
   Phone,
   Layers,
@@ -28,6 +28,7 @@ const ContactSettingsTab = dynamic(() => import("@/components/settings/contact-s
 const LeadsSettingsV2 = dynamic(() => import("@/components/settings/leads-settings-v2").then((m) => m.LeadsSettingsV2), { loading: PanelLoading })
 const MembersTab = dynamic(() => import("@/components/settings/members-tab").then((m) => m.MembersTab), { loading: PanelLoading })
 const AiConfig = dynamic(() => import("@/components/settings/ai-config").then((m) => m.AiConfig), { loading: PanelLoading })
+const AiAgentsTab = dynamic(() => import("@/components/settings/ai-agents-tab").then((m) => m.AiAgentsTab), { loading: PanelLoading })
 const DatabasePanel = dynamic(() => import("@/components/settings/database-panel").then((m) => m.DatabasePanel), { loading: PanelLoading })
 const NotificationsPanel = dynamic(() => import("@/components/settings/notifications-panel").then((m) => m.NotificationsPanel), { loading: PanelLoading })
 const ApiKeysPanel = dynamic(() => import("@/components/settings/api-keys-panel").then((m) => m.ApiKeysPanel), { loading: PanelLoading })
@@ -100,6 +101,9 @@ const NAV_SECTIONS: { label: string; tabs: TabDef[] }[] = [
     tabs: [
       { key: "members",      label: "Members",       icon: Users,    adminOnly: true },
       { key: "ai",           label: "AI Config",     icon: Bot,      adminOnly: true },
+      // Agents that do a job on their own: the Lead AI agent now, the rest
+      // shown as "Coming soon". Admin and owner, like AI Config.
+      { key: "ai-agents",    label: "AI Agents",     icon: Workflow, adminOnly: true, aliases: ["Lead AI agent", "Agents", "Autopilot", "Automation", "Co-pilot"] },
       // Admins ask the CRM about the business from their own WhatsApp or
       // Telegram, behind their authenticator code.
       { key: "admin-chat",   label: "Admin Chat",    icon: ShieldCheck, adminOnly: true, aliases: ["Owner chat", "Admin WhatsApp", "Admin Telegram", "MFA chat", "Reports on WhatsApp"] },
@@ -135,6 +139,7 @@ const TAB_TITLES: Record<string, string> = {
   contact: "Contact",
   members: "Members",
   ai: "AI Config",
+  "ai-agents": "AI Agents",
   "admin-chat": "Admin Chat",
   database: "Database",
   notifications: "Notifications",
@@ -263,6 +268,7 @@ function SettingsContent() {
       case "leads":            return <LeadsSettingsV2 />
       case "members":          return isAdmin ? <MembersTab /> : null
       case "ai":               return isAdmin ? <AiConfig /> : null
+      case "ai-agents":        return isAdmin ? <AiAgentsTab /> : null
       case "admin-chat":       return isAdmin ? <AdminChatSettings /> : null
       case "google":           return isAdmin ? <GoogleSettings /> : null
       case "database":         return isAdmin ? <DatabasePanel /> : null

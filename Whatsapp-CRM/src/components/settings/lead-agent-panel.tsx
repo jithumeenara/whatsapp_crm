@@ -1,7 +1,7 @@
 'use client'
 
 /**
- * Settings → Leads → Lead AI agent.
+ * Settings → AI Agents → Lead AI agent.
  *
  * Off until an admin switches it on; switching on preselects Assist (the
  * recommended mode). Nothing is saved until the server confirms. Counters
@@ -111,7 +111,7 @@ export function LeadAgentPanel() {
         <div className="min-w-0 flex-1">
           <div className="flex items-start justify-between gap-4">
             <div className="min-w-0">
-              <h3 id="lead-agent-title" className="text-[14px] font-semibold text-slate-800">Lead AI agent</h3>
+              <h3 id="lead-agent-title" className="flex items-center gap-2 text-[14px] font-semibold text-slate-800">Lead AI agent<span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10.5px] font-semibold text-emerald-700">Live</span></h3>
               <p className="mt-0.5 text-[12px] leading-relaxed text-slate-500">
                 Works your leads like a sharp sales coordinator: rates them, assigns them, sets follow-ups and nudges your team. It explains every action on the lead&apos;s timeline.
               </p>

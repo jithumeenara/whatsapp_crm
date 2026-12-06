@@ -117,7 +117,7 @@ export function firstNameOf(name: string | null | undefined): string | null {
   return /^\p{L}[\p{L}.'-]{1,20}$/u.test(t) && !/\d/.test(t) ? t : null
 }
 
-export const NO_TEMPLATE_REASON = 'Outside 24 hours only an approved template can be sent — choose a follow-up template in Settings → Leads'
+export const NO_TEMPLATE_REASON = 'Outside 24 hours only an approved template can be sent — choose a follow-up template in Settings → AI Agents'
 
 export async function buildDeps(args: {
   lead: LeadRow
@@ -296,7 +296,7 @@ export async function buildDeps(args: {
       if (!settings.template) return { ok: false, reason: NO_TEMPLATE_REASON }
       const t = await approvedTemplate(settings.template, settings.templateLanguage)
       const vars = (t?.body_text.match(/\{\{\d+\}\}/g) ?? []).length
-      if (!t || vars > 1) return { ok: false, reason: 'The follow-up template chosen in Settings → Leads must be approved and use at most one variable.' }
+      if (!t || vars > 1) return { ok: false, reason: 'The follow-up template chosen in Settings → AI Agents must be approved and use at most one variable.' }
       const name = (await firstName()) ?? 'there'
       return {
         ok: true, name: settings.template, language: settings.templateLanguage,
