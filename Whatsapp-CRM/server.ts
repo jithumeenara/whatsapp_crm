@@ -316,6 +316,15 @@ app.prepare().then(() => {
     });
   }, 60_000);
 
+  // Lead AI agent (src/lib/lead-agent/sweep.ts): only workspaces that switched
+  // it on are touched; every action is claimed in its log first. Loaded on demand.
+  const leadAgentOnce = singleFlight(() => import("./src/lib/lead-agent/sweep").then((m) => m.sweepLeadAgent()));
+  every(() => {
+    leadAgentOnce().catch((err) => {
+      console.error("[lead-agent] sweep failed:", err);
+    });
+  }, 5 * 60_000);
+
   const conversionsOnce = singleFlight(() => sendDueConversions());
   every(() => {
     conversionsOnce().catch((err) => {

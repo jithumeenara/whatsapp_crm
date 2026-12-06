@@ -21,6 +21,7 @@ import { LeadStageCard } from "@/components/leads/lead-stage-card"
 import { LeadAdCard } from "@/components/leads/lead-ad-card"
 import { ScheduleFollowupDialog } from "@/components/leads/schedule-followup-dialog"
 import { LeadActivityTimeline } from "@/components/leads/lead-activity-timeline"
+import { LeadAgentCard } from "@/components/leads/lead-agent-card"
 import { MessageBubble } from "@/components/inbox/message-bubble"
 import { useAuth } from "@/hooks/use-auth"
 import { FileManagerPicker } from "@/components/inbox/file-manager-picker"
@@ -986,6 +987,9 @@ export default function LeadDetailPage() {
             suggestion={lead.ai_reason ?? null}
             onSave={(notes) => patchLead({ notes })}
           />
+
+          {/* What the Lead AI agent recommends or did, and drafts to approve. */}
+          <LeadAgentCard leadId={id} />
 
           {/* Scheduled calls, and Done / Reschedule / Couldn't reach on each. */}
           <LeadFollowUps

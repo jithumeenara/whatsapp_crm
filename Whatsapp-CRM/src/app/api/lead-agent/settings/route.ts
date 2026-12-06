@@ -1,0 +1,108 @@
+import { NextRequest, NextResponse } from 'next/server'
+import { prisma } from '@/lib/db'
+import { requireRole, toErrorResponse } from '@/lib/auth/account'
+import { auditConfigChange } from '@/lib/audit/config-change'
+import { auditCtx } from '@/lib/audit'
+import { businessTimezone } from '@/lib/ai/human-date'
+import { dayKey, dayStartIso } from '@/lib/audit/zoned'
+import { teamHoursNow } from '@/lib/ai/team-hours'
+import { AGENT_MODES, MAX_DAILY_CAP, normalizeDailyCap, type AgentMode } from '@/lib/lead-agent/modes'
+import { getAgentSettings, todaysCounters } from '@/lib/lead-agent/store'
+
+/**
+ * /api/lead-agent/settings
+ *   GET    supervisors and above: mode, caps, today's numbers, working hours.
+ *   PATCH  admins and owners only: mode, daily cap, follow-up template.
+ */
+
+export async function GET() {
+  try {
+    const ctx = await requireRole('supervisor')
+    const [settings, tz] = await Promise.all([getAgentSettings(ctx.accountId), businessTimezone(ctx.accountId)])
+    const now = new Date()
+    const iso = dayStartIso(dayKey(now, tz), tz)
+    const [counters, team, templates] = await Promise.all([
+      todaysCounters(ctx.accountId, iso ? new Date(iso) : new Date(now.getTime() - 86_400_000)),
+      teamHoursNow(ctx.accountId, now),
+      prisma.messageTemplate.findMany({
+        where: { account_id: ctx.accountId, status: 'APPROVED' },
+        select: { name: true, language: true, body_text: true },
+        orderBy: { name: 'asc' },
+        take: 200,
+      }),
+    ])
+    return NextResponse.json({
+      mode: settings.mode,
+      daily_cap: settings.dailyCap,
+      template: settings.template,
+      template_language: settings.templateLanguage,
+      counters,
+      team_hours: { open: team.open, hours: team.hours },
+      // Only templates the agent could use: at most one variable.
+      templates: templates
+        .filter((t) => (t.body_text.match(/\{\{\d+\}\}/g) ?? []).length <= 1)
+        .map((t) => ({ name: t.name, language: t.language })),
+    })
+  } catch (err) {
+    return toErrorResponse(err)
+  }
+}
+
+export async function PATCH(req: NextRequest) {
+  try {
+    const ctx = await requireRole('admin')
+    const body = (await req.json().catch(() => null)) as Record<string, unknown> | null
+    if (!body || typeof body !== 'object') return NextResponse.json({ error: 'Send the settings as JSON.' }, { status: 400 })
+
+    const before = await getAgentSettings(ctx.accountId)
+    const data: { mode?: string; daily_send_cap?: number; follow_up_template?: string | null; follow_up_template_language?: string | null } = {}
+
+    if (body.mode !== undefined) {
+      if (typeof body.mode !== 'string' || !(AGENT_MODES as readonly string[]).includes(body.mode)) {
+        return NextResponse.json({ error: 'Choose Off, Suggest, Assist or Autopilot.' }, { status: 400 })
+      }
+      data.mode = body.mode as AgentMode
+    }
+    if (body.daily_cap !== undefined) {
+      if (typeof body.daily_cap !== 'number' || !Number.isFinite(body.daily_cap) || body.daily_cap < 0 || body.daily_cap > MAX_DAILY_CAP) {
+        return NextResponse.json({ error: `The daily limit must be a number from 0 to ${MAX_DAILY_CAP}.` }, { status: 400 })
+      }
+      data.daily_send_cap = normalizeDailyCap(body.daily_cap)
+    }
+    if (body.template !== undefined) {
+      if (body.template === null || body.template === '') {
+        data.follow_up_template = null
+        data.follow_up_template_language = null
+      } else {
+        if (typeof body.template !== 'string') return NextResponse.json({ error: 'Choose a template from the list.' }, { status: 400 })
+        const t = await prisma.messageTemplate.findFirst({
+          where: { account_id: ctx.accountId, name: body.template, status: 'APPROVED' },
+          select: { name: true, language: true, body_text: true },
+        })
+        if (!t) return NextResponse.json({ error: 'That template is not approved on this account.' }, { status: 400 })
+        if ((t.body_text.match(/\{\{\d+\}\}/g) ?? []).length > 1) {
+          return NextResponse.json({ error: 'Pick a template with at most one variable (the first name).' }, { status: 400 })
+        }
+        data.follow_up_template = t.name
+        data.follow_up_template_language = t.language
+      }
+    }
+    if (Object.keys(data).length === 0) return NextResponse.json({ error: 'Nothing to change.' }, { status: 400 })
+
+    await prisma.leadAgentSettings.upsert({
+      where: { account_id: ctx.accountId },
+      create: { account_id: ctx.accountId, ...data, updated_by: ctx.userId },
+      update: { ...data, updated_by: ctx.userId },
+    })
+    const after = await getAgentSettings(ctx.accountId)
+    await auditConfigChange(auditCtx(req, ctx), 'config.lead_settings_changed', {
+      area: 'lead_agent',
+      before: { mode: before.mode, daily_cap: before.dailyCap, template: before.template },
+      after: { mode: after.mode, daily_cap: after.dailyCap, template: after.template },
+      meta: { mode: after.mode },
+    })
+    return NextResponse.json({ mode: after.mode, daily_cap: after.dailyCap, template: after.template, template_language: after.templateLanguage })
+  } catch (err) {
+    return toErrorResponse(err)
+  }
+}

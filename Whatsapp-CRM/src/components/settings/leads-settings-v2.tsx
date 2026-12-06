@@ -7,6 +7,7 @@ import { AiLeadSettings, type AiLeadValues } from "./ai-lead-settings"
 import { ServiceCategoriesPanel } from "./service-categories-panel"
 import { OutOfScopePanel } from "./out-of-scope-panel"
 import { JudgementModePanel } from "./judgement-mode-panel"
+import { LeadAgentPanel } from "./lead-agent-panel"
 import { OfferSettingsPanel } from "./offer-settings-panel"
 import { DEFAULT_SIGNALS, sanitizeSignals } from "@/lib/leads/ai-signals"
 
@@ -462,6 +463,9 @@ export function LeadsSettingsV2() {
           handles, and what it does not. */}
       <ServiceCategoriesPanel />
       <OutOfScopePanel />
+
+      {/* ── The Lead AI agent: off until switched on; saves on its own ── */}
+      <LeadAgentPanel />
 
       {/* ── Whether the assistant may act on what it works out ──
           Placed after the two lists it judges against, because its

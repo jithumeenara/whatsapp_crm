@@ -50,6 +50,7 @@ const FEATURE: Record<string, string> = {
   translation: "Translation",
   message_polish: "Improve message",
   lead_summary: "Lead chat summary",
+  lead_agent: "Lead AI agent",
   judgement: "Hand-over judgement",
   lead_detect: "Lead detection",
   embedding: "Knowledge training",

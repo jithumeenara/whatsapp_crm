@@ -4689,3 +4689,46 @@ model AdCatalog {
   @@unique([account_id, ad_id], map: "ad_catalog_account_ad")
   @@map("ad_catalog")
 }
+
+// ============================================================
+// LEAD AI AGENT (migration 213)
+// ============================================================
+
+/// One row per workspace. No row means the agent is off.
+model LeadAgentSettings {
+  id             String   @id @default(uuid()) @db.Uuid
+  account_id     String   @unique @db.Uuid
+  /// off | suggest | assist | autopilot
+  mode           String   @default("off")
+  daily_send_cap Int      @default(50)
+  follow_up_template          String?
+  follow_up_template_language String?
+  updated_by     String?  @db.Uuid
+  created_at     DateTime @default(now()) @db.Timestamptz(6)
+  updated_at     DateTime @default(now()) @updatedAt @db.Timestamptz(6)
+
+  @@map("lead_agent_settings")
+}
+
+/// Everything the agent proposed or did. dedupe_key is unique per
+/// workspace: "<lead id or ->:<action>:<business day>".
+model LeadAgentAction {
+  id         String    @id @default(uuid()) @db.Uuid
+  account_id String    @db.Uuid
+  lead_id    String?   @db.Uuid
+  action     String
+  /// suggested | done | draft | approved | rejected | sent | skipped
+  status     String    @default("suggested")
+  reason     String    @default("")
+  payload    Json      @default("{}")
+  day_key    String
+  dedupe_key String
+  decided_by String?   @db.Uuid
+  decided_at DateTime? @db.Timestamptz(6)
+  created_at DateTime  @default(now()) @db.Timestamptz(6)
+
+  @@unique([account_id, dedupe_key], map: "lead_agent_actions_dedupe")
+  @@index([account_id, lead_id, created_at(sort: Desc)], map: "lead_agent_actions_lead")
+  @@index([account_id, status, created_at(sort: Desc)], map: "lead_agent_actions_status")
+  @@map("lead_agent_actions")
+}

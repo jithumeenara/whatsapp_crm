@@ -18,6 +18,7 @@ import { toast } from "sonner"
 import type { Lead } from "@/types"
 import { outcomeOf, OUTCOME_CHIP, OUTCOME_LABEL } from "@/lib/leads/outcome"
 import { useAuth } from "@/hooks/use-auth"
+import { LeadAgentDrafts } from "@/components/leads/lead-agent-drafts"
 import { useRealtime } from "@/hooks/use-realtime"
 import { slaStateFor, describeUntouched, SLA_STYLES, DEFAULT_SLA, type SlaThresholds } from "@/lib/leads/sla"
 import { DuplicateMergeDialog, DuplicatesButton } from "@/components/leads/duplicate-merge-dialog"
@@ -1754,6 +1755,9 @@ function LeadsV2() {
           </div>
         </div>
       </div>
+
+      {/* Messages the Lead AI agent wrote, waiting for one click. Hidden while it is off or empty. */}
+      <div className="px-4 sm:px-6 pt-3 empty:hidden"><LeadAgentDrafts /></div>
 
       {/* Filters bar — only for lead tabs. Stacked on mobile (search full-
           width, tags below), one row from sm: up. The view toggle only

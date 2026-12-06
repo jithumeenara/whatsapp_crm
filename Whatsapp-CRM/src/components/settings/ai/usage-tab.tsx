@@ -85,6 +85,7 @@ const FEATURE_META: Record<string, { label: string; Icon: typeof MessageSquare }
   translation: { label: 'Translation', Icon: Languages },
   message_polish: { label: 'Improve message', Icon: Languages },
   lead_summary: { label: 'Lead chat summary', Icon: BookOpen },
+  lead_agent: { label: 'Lead AI agent', Icon: BookOpen },
   validation: { label: 'Key check', Icon: ShieldCheck },
   eval_grading: { label: 'Evaluation', Icon: ShieldCheck },
   tts: { label: 'Voice — Gemini', Icon: Volume2 },

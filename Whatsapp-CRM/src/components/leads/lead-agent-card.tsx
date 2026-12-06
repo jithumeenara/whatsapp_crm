@@ -1,0 +1,156 @@
+'use client'
+
+/**
+ * The Lead AI agent on one lead: what it recommends, why, and any message
+ * draft waiting for approval. Renders nothing while the agent is off.
+ */
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { toast } from 'sonner'
+import { Bot, Check, Loader2, X } from 'lucide-react'
+import { apiFetch, errorText } from '@/lib/api-fetch'
+import { everyWhileVisible } from '@/lib/visible-interval'
+
+export interface AgentItem {
+  id: string
+  lead_id: string | null
+  lead_title: string | null
+  action: string
+  status: string
+  reason: string
+  text: string | null
+  score: string | null
+  step: string | null
+  held: string | null
+  created_at: string
+}
+
+const STEP_TEXT: Record<string, string> = {
+  assign: 'Assign this lead to someone',
+  follow_up: 'Set a follow-up',
+  nudge: 'Nudge the owner',
+  qualify: 'Rate this lead',
+  draft_message: 'Send a short follow-up message',
+}
+const ACTION_TEXT: Record<string, string> = {
+  qualify: 'Rated', assign: 'Assigned', follow_up: 'Follow-up set', nudge: 'Owner nudged', draft_message: 'Message drafted', send_message: 'Message sent', next_action: 'Recommended',
+}
+
+/** One proposal with its buttons. Used on the lead page and in the drafts list. */
+export function AgentItemRow({ item, onChanged, showLead }: { item: AgentItem; onChanged: () => void; showLead?: boolean }) {
+  const [busy, setBusy] = useState(false)
+  const [editing, setEditing] = useState(false)
+  const [text, setText] = useState(item.text ?? '')
+
+  async function decide(decision: 'approve' | 'reject' | 'apply') {
+    if (busy) return
+    setBusy(true)
+    try {
+      const res = await apiFetch(`/api/lead-agent/actions/${item.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ decision, ...(decision === 'approve' && editing ? { text } : {}) }),
+      })
+      const j = (await res.json().catch(() => ({}))) as { done?: string }
+      toast.success(decision === 'approve' ? 'Message sent.' : decision === 'reject' ? 'Dismissed.' : j.done ?? 'Done.')
+      onChanged()
+    } catch (err) {
+      console.error('[lead-agent] decision failed', err)
+      toast.error(errorText(err, 'That did not work. Nothing was changed.'))
+      onChanged()
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const isDraft = item.action === 'draft_message' && item.status === 'draft'
+  const canApply = item.status === 'suggested' && (item.action === 'qualify' || (item.action === 'next_action' && ['assign', 'follow_up', 'nudge'].includes(item.step ?? '')))
+  return (
+    <li className="rounded-xl border border-slate-200 p-3">
+      {showLead && item.lead_title && <p className="mb-1 truncate text-[12px] font-semibold text-slate-700">{item.lead_title}</p>}
+      <p className="text-[12px] font-semibold text-slate-800">
+        {item.action === 'next_action' ? STEP_TEXT[item.step ?? ''] ?? 'Next step' : item.action === 'qualify' && item.score ? `Rate this lead ${item.score}` : ACTION_TEXT[item.action] ?? item.action}
+      </p>
+      <p className="mt-0.5 text-[12px] leading-relaxed text-slate-500">Why: {item.reason}</p>
+      {isDraft && (
+        <div className="mt-2">
+          {editing ? (
+            <textarea
+              value={text} onChange={(e) => setText(e.target.value)} rows={3} maxLength={1000} aria-label="Edit the message"
+              className="w-full rounded-lg border border-slate-200 p-2 text-[13px] text-slate-700 focus:border-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/30"
+            />
+          ) : (
+            <p className="whitespace-pre-wrap rounded-lg bg-slate-50 p-2 text-[13px] text-slate-700">{item.text}</p>
+          )}
+          {item.held && <p className="mt-1 text-[11px] text-amber-600">Kept for your approval: {item.reason}</p>}
+        </div>
+      )}
+      <div className="mt-2 flex flex-wrap gap-2">
+        {isDraft && (
+          <>
+            <button type="button" disabled={busy || (editing && !text.trim())} onClick={() => void decide('approve')} className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-primary px-3 text-[12px] font-semibold text-white hover:bg-primary/90 disabled:opacity-60">
+              {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <Check className="h-3.5 w-3.5" aria-hidden="true" />} {editing ? 'Send edited' : 'Approve and send'}
+            </button>
+            {!editing && <button type="button" disabled={busy} onClick={() => setEditing(true)} className="h-8 rounded-lg border border-slate-200 px-3 text-[12px] font-semibold text-slate-600 hover:bg-slate-50">Edit</button>}
+          </>
+        )}
+        {canApply && (
+          <button type="button" disabled={busy} onClick={() => void decide('apply')} className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-primary px-3 text-[12px] font-semibold text-white hover:bg-primary/90 disabled:opacity-60">
+            {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />} Apply
+          </button>
+        )}
+        {(isDraft || canApply) && (
+          <button type="button" disabled={busy} onClick={() => void decide('reject')} className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 px-3 text-[12px] font-semibold text-slate-600 hover:bg-slate-50">
+            <X className="h-3.5 w-3.5" aria-hidden="true" /> {isDraft ? 'Reject' : 'Dismiss'}
+          </button>
+        )}
+      </div>
+    </li>
+  )
+}
+
+export function LeadAgentCard({ leadId }: { leadId: string }) {
+  const [mode, setMode] = useState<string>('off')
+  const [items, setItems] = useState<AgentItem[]>([])
+  const [error, setError] = useState<string | null>(null)
+  const loadSeq = useRef(0)
+
+  const load = useCallback(async () => {
+    const seq = ++loadSeq.current
+    try {
+      const res = await apiFetch(`/api/lead-agent/actions?lead_id=${encodeURIComponent(leadId)}`)
+      const j = (await res.json()) as { mode: string; items: AgentItem[] }
+      if (seq !== loadSeq.current) return
+      setMode(typeof j.mode === 'string' ? j.mode : 'off')
+      setItems(Array.isArray(j.items) ? j.items : [])
+      setError(null)
+    } catch (err) {
+      if (seq !== loadSeq.current) return
+      console.error('[lead-agent] card load failed', err)
+      setError(errorText(err, 'Could not load the agent’s notes for this lead.'))
+    }
+  }, [leadId])
+
+  useEffect(() => {
+    void load()
+    return everyWhileVisible(() => void load(), 60_000)
+  }, [load])
+
+  if (mode === 'off' && !error) return null
+  const open = items.filter((i) => i.status === 'suggested' || i.status === 'draft')
+  const done = items.filter((i) => i.status !== 'suggested' && i.status !== 'draft').slice(0, 5)
+  return (
+    <section aria-labelledby="lead-agent-card-title" className="rounded-2xl border border-indigo-100 bg-indigo-50/30 p-3">
+      <h3 id="lead-agent-card-title" className="flex items-center gap-2 text-[13px] font-semibold text-slate-800">
+        <Bot className="h-4 w-4 text-indigo-600" aria-hidden="true" /> Lead AI agent
+      </h3>
+      {error && <p role="alert" className="mt-1 text-[12px] text-rose-600">{error}</p>}
+      {open.length === 0 && !error && <p className="mt-1 text-[12px] text-slate-500">Nothing needs doing on this lead right now.</p>}
+      {open.length > 0 && <ul className="mt-2 space-y-2">{open.map((i) => <AgentItemRow key={i.id} item={i} onChanged={() => void load()} />)}</ul>}
+      {done.length > 0 && (
+        <ul className="mt-2 space-y-1 text-[11.5px] text-slate-500">
+          {done.map((i) => <li key={i.id}><span className="font-medium text-slate-600">{ACTION_TEXT[i.action] ?? i.action}</span>: {i.reason}</li>)}
+        </ul>
+      )}
+    </section>
+  )
+}

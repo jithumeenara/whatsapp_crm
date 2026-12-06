@@ -35,6 +35,8 @@ export type UsageFeature =
   /// The lead page's "Summarise this chat" (2–3 sentences, on request).
   /// Its translations are recorded as 'translation'.
   | 'lead_summary'
+  /// The Lead AI agent: rating a lead and drafting a follow-up (src/lib/lead-agent).
+  | 'lead_agent'
   /// Reports → Performance guide: AI suggestions from the guide's own facts (opt-in).
   | 'report_guide'
   | 'validation'
