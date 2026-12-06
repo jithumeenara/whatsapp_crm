@@ -49,11 +49,13 @@ describe('the old-SDK shape on the new SDK', () => {
       { timeout: 4000 },
     )
     const res = await model.generateContent('hello')
-    expect(h.ctor).toEqual({ apiKey: 'k', httpOptions: { timeout: 4000 } })
+    // Google is given at least 10 s; our own 4 s is kept by an abort signal
+    // (owner approved this change, 2026-12-06 — see 'short deadlines').
+    expect(h.ctor).toEqual({ apiKey: 'k', httpOptions: { timeout: 10_000 } })
     expect(h.req).toEqual({
       model: 'm',
       contents: 'hello',
-      config: { systemInstruction: 'sys', responseMimeType: 'application/json', responseSchema: { type: 'OBJECT' }, thinkingConfig: { thinkingLevel: 'LOW' }, temperature: 0 },
+      config: { systemInstruction: 'sys', responseMimeType: 'application/json', responseSchema: { type: 'OBJECT' }, thinkingConfig: { thinkingLevel: 'LOW' }, temperature: 0, abortSignal: expect.any(AbortSignal) },
     })
     expect(res.response.text()).toBe('{"ok":true}')
     expect(res.response.usageMetadata).toMatchObject({ promptTokenCount: 10 })
@@ -141,7 +143,7 @@ describe('function calling, chat, embeddings and errors on the new SDK', () => {
         { role: 'model', parts: [{ text: 'a1' }] },
         { role: 'user', parts: [{ text: 'q2' }] },
       ],
-      config: { temperature: 0.4, safetySettings: safety },
+      config: { temperature: 0.4, safetySettings: safety, abortSignal: expect.any(AbortSignal) },
     })
     expect(res.response.text()).toBe('hello')
   })
@@ -172,5 +174,27 @@ describe('function calling, chat, embeddings and errors on the new SDK', () => {
     const abort = (await model.generateContent('hi').catch((e: unknown) => e)) as Error
     expect(abort.name).toBe('GoogleGenerativeAIAbortError')
     expect(abort.message).toMatch(/Request aborted when fetching .*: This operation was aborted/)
+  })
+})
+
+/**
+ * Bug (Hospital log, 2026-12-06): every rerank failed with "400 Manually set
+ * deadline 4s is too short. Minimum allowed deadline is 10s." The new SDK
+ * sends httpOptions.timeout to Google as X-Server-Timeout, and Google refuses
+ * anything under 10 s — so short-deadline calls (rerank 4 s, chunk context
+ * 6 s) never ran. Google must be given at least 10 s; our own shorter
+ * deadline is kept on the client side.
+ */
+describe('short deadlines', () => {
+  it('never asks Google for a deadline under 10 s, but still stops waiting at our own', async () => {
+    const { geminiGenerate } = await import('./genai')
+    await geminiGenerate({ apiKey: 'k', model: 'm', contents: 'hi', timeoutMs: 4000 })
+    expect((h.ctor as { httpOptions: { timeout: number } }).httpOptions.timeout).toBeGreaterThanOrEqual(10_000)
+    expect((h.req as { config: { abortSignal?: unknown } }).config.abortSignal).toBeInstanceOf(AbortSignal)
+  })
+  it('the same for embeddings', async () => {
+    const { geminiEmbed } = await import('./genai')
+    await geminiEmbed({ apiKey: 'k', model: 'e', text: 't', timeoutMs: 2500 })
+    expect((h.ctor as { httpOptions: { timeout: number } }).httpOptions.timeout).toBeGreaterThanOrEqual(10_000)
   })
 })

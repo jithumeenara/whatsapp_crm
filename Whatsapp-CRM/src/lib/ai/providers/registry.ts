@@ -114,6 +114,11 @@ export interface AiReplyResult {
  * vendor has a bad moment. This is what src/lib/flows/engine.ts's
  * ai_reply node calls.
  */
+/** The other Gemini model to try when the chosen one is busy. */
+export function backupGeminiModel(model: string | undefined): string {
+  return model === 'gemini-3.5-flash' ? 'gemini-3.6-flash' : 'gemini-3.5-flash'
+}
+
 export async function generateAiReplyWithFallback(
   aiConfig: {
     active_provider: string
@@ -181,6 +186,25 @@ export async function generateAiReplyWithFallback(
   } catch (err) {
     const adapter = PROVIDERS[aiConfig.active_provider]
     const classified = adapter ? adapter.classifyError(err) : { message: errorMessage(err), retryable: false }
+    // No fallback provider, Gemini busy or slow: one try on another Gemini
+    // model with the same key — a busy model is busy per model, not per key.
+    if (classified.retryable && !(fallbackId && fallbackEntry?.api_key) && aiConfig.active_provider === 'gemini') {
+      const backup = backupGeminiModel(activeEntry.model)
+      try {
+        const result = await call('gemini', { ...activeEntry, model: backup })
+        console.warn(`[ai] ${activeEntry.model} failed (${classified.message}); answered with ${backup}`)
+        return {
+          reply: result.text,
+          usedProvider: 'gemini',
+          usedFallback: true,
+          truncated: result.truncated,
+          usage: result.usage,
+          usedModel: backup,
+        }
+      } catch (backupErr) {
+        throw new Error(`${classified.message} The backup model (${backup}) also failed: ${errorMessage(backupErr)}`)
+      }
+    }
     if (classified.retryable && fallbackId && fallbackEntry?.api_key) {
       try {
         const result = await call(fallbackId, fallbackEntry)

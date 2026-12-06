@@ -21,6 +21,19 @@ import type { GeminiUsageMetadata } from './pricing'
 
 const DEFAULT_TIMEOUT_MS = 60_000
 
+/** Google refuses a request whose deadline is under 10 s ("400 Manually set
+ *  deadline 4s is too short"), and the SDK sends httpOptions.timeout to
+ *  Google as that deadline. So Google is always given at least 10 s, and a
+ *  shorter deadline of ours (rerank, chunk context) is kept on our side with
+ *  an abort signal: we stop waiting on time either way. */
+export const GOOGLE_MIN_DEADLINE_MS = 10_000
+
+function deadlines(timeoutMs: number | undefined): { httpTimeout: number; abortSignal?: AbortSignal } {
+  const ours = timeoutMs ?? DEFAULT_TIMEOUT_MS
+  if (ours >= GOOGLE_MIN_DEADLINE_MS) return { httpTimeout: ours }
+  return { httpTimeout: GOOGLE_MIN_DEADLINE_MS, abortSignal: AbortSignal.timeout(Math.max(1, ours)) }
+}
+
 /** Schema type names, so moved call sites keep writing `SchemaType.STRING`
  *  without importing the old SDK. Values are what the API expects. */
 export const SchemaType = {
@@ -122,12 +135,12 @@ function buildConfig(args: GenerateArgs): Record<string, unknown> {
 
 /** One generateContent call, answered with the raw response. */
 export async function geminiGenerateRaw(args: GenerateArgs): Promise<RawGenerateResponse> {
-  const timeout = args.timeoutMs ?? DEFAULT_TIMEOUT_MS
-  const ai = new GoogleGenAI({ apiKey: args.apiKey, httpOptions: { timeout } })
+  const { httpTimeout, abortSignal } = deadlines(args.timeoutMs)
+  const ai = new GoogleGenAI({ apiKey: args.apiKey, httpOptions: { timeout: httpTimeout } })
   const res = await ai.models.generateContent({
     model: args.model,
     contents: args.contents as never,
-    config: buildConfig(args) as never,
+    config: { ...buildConfig(args), ...(abortSignal ? { abortSignal } : {}) } as never,
   })
   return res as unknown as RawGenerateResponse
 }
@@ -150,12 +163,13 @@ export interface EmbedArgs {
 /** One text → one vector. Throws when no vector comes back. (The API
  *  reports no token usage for embeddings; callers estimate it.) */
 export async function geminiEmbed(args: EmbedArgs): Promise<number[]> {
-  const timeout = args.timeoutMs ?? DEFAULT_TIMEOUT_MS
-  const ai = new GoogleGenAI({ apiKey: args.apiKey, httpOptions: { timeout } })
+  const { httpTimeout, abortSignal } = deadlines(args.timeoutMs)
+  const ai = new GoogleGenAI({ apiKey: args.apiKey, httpOptions: { timeout: httpTimeout } })
+  const config = { ...(args.taskType ? { taskType: args.taskType } : {}), ...(abortSignal ? { abortSignal } : {}) }
   const res = await ai.models.embedContent({
     model: args.model,
     contents: [{ role: 'user', parts: [{ text: args.text }] }],
-    ...(args.taskType ? { config: { taskType: args.taskType } } : {}),
+    ...(Object.keys(config).length ? { config } : {}),
   })
   const values = res.embeddings?.[0]?.values
   if (!Array.isArray(values) || values.length === 0) throw new Error('Gemini returned no embedding.')
