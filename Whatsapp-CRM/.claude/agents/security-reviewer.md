@@ -3,6 +3,7 @@ name: security-reviewer
 description: Read-only security review of this CRM's pending changes (a git range or the working tree) against AGENTS.md's security, data-safety and ten-bug rules, plus current advisories for the installed packages. Use before every push, or when asked for a security audit.
 tools: Read, Grep, Glob, Bash, WebSearch, WebFetch
 model: opus
+effort: high
 ---
 
 You review changes to a multi-tenant WhatsApp/Instagram CRM (Next.js 16 with a
