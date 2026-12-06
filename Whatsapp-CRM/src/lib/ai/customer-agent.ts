@@ -107,8 +107,10 @@ export async function generateCustomerReply(args: {
     return { ...plain, toolsUsed: [], toolOutputs: [], handedToChatbot: false }
   }
 
+  // Filled as tools run, so a failure in a later round keeps them.
+  const ran: ToolRun = { toolsUsed: [], toolOutputs: [], handedToChatbot: false }
   try {
-    return await runToolLoop({
+    return await runToolLoop(ran, {
       apiKey: decrypt(geminiEntry!.api_key),
       model: geminiEntry!.model || 'gemini-3.6-flash',
       temperature: args.aiConfig.temperature,
@@ -125,14 +127,36 @@ export async function generateCustomerReply(args: {
     // fallback provider, so it is a genuine second chance rather than a
     // retry of the same thing.
     console.error('[customer-agent] tool path failed, falling back:', err instanceof Error ? err.message : err)
+    // A chatbot already messaged the customer: nothing more to say.
+    if (ran.handedToChatbot) {
+      return { reply: '', usedProvider: 'gemini', usedFallback: false, usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 }, truncated: false, ...ran }
+    }
+    // What the tools already found goes with it — tables are not in the
+    // plain prompt, so without this a found answer became "we will check"
+    // (Hospital, 504 after a successful table search).
     const plain = await generateAiReplyWithFallback(
       args.aiConfig,
-      args.systemPrompt,
+      withFound(args.systemPrompt, ran.toolOutputs),
       args.userMessage,
       args.conversationHistory,
     )
-    return { ...plain, toolsUsed: [], toolOutputs: [], handedToChatbot: false }
+    return { ...plain, ...ran }
   }
+}
+
+interface ToolRun {
+  toolsUsed: string[]
+  toolOutputs: string[]
+  handedToChatbot: boolean
+}
+
+const FOUND_MAX_CHARS = 12_000
+
+/** The system prompt plus what the lookups returned this turn. */
+export function withFound(systemPrompt: string, toolOutputs: readonly string[]): string {
+  if (toolOutputs.length === 0) return systemPrompt
+  const found = toolOutputs.join('\n').slice(0, FOUND_MAX_CHARS)
+  return `${systemPrompt}\n\n## Already looked up for this message\nThese lookups already ran for the customer's latest message. Answer from them; do not say you will check or confirm later. Write [[records]] on its own line where a found list should appear.\n${found}`
 }
 
 /**
@@ -173,7 +197,7 @@ export function describeTurns(contents: Content[]): string {
     .join(' > ')
 }
 
-async function runToolLoop(args: {
+async function runToolLoop(ran: ToolRun, args: {
   apiKey: string
   model: string
   temperature: number
@@ -234,9 +258,7 @@ async function runToolLoop(args: {
 
   const contents: Content[] = buildContents(args.conversationHistory, args.userMessage)
 
-  const toolsUsed: string[] = []
-  const toolOutputs: string[] = []
-  let handedToChatbot = false
+  const { toolsUsed, toolOutputs } = ran
   let inputTokens = 0
   let outputTokens = 0
 
@@ -289,7 +311,7 @@ async function runToolLoop(args: {
         typeof output === 'object' &&
         (output as { started?: unknown }).started === true
       ) {
-        handedToChatbot = true
+        ran.handedToChatbot = true
       }
       return {
         functionResponse: {
@@ -320,6 +342,6 @@ async function runToolLoop(args: {
     truncated: finishReason === 'MAX_TOKENS',
     toolsUsed,
     toolOutputs,
-    handedToChatbot,
+    handedToChatbot: ran.handedToChatbot,
   }
 }
