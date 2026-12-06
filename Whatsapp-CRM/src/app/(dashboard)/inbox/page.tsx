@@ -5,6 +5,7 @@ import { everyWhileVisible } from "@/lib/visible-interval"
 import { useRouter, useSearchParams } from "next/navigation"
 import type { Conversation, Message, Contact, ConversationStatus } from "@/types"
 import { useRealtime } from "@/hooks/use-realtime"
+import { applyNewMessage } from "@/lib/inbox/live-list"
 import { ConversationListV2, type MessageHit } from "@/components/inbox/conversation-list-v2"
 import { MessageThread, type FocusMessage } from "@/components/inbox/message-thread"
 import { ContactSidebarV2 } from "@/components/inbox/contact-sidebar-v2"
@@ -85,18 +86,9 @@ function InboxV2Content() {
           })
         }
         if (knownConvIdsRef.current.has(newMsg.conversation_id)) {
-          setConversations((prev) =>
-            prev.map((c) =>
-              c.id === newMsg.conversation_id
-                ? {
-                    ...c,
-                    last_message_text: newMsg.content_text ?? "",
-                    last_message_at: newMsg.created_at,
-                    unread_count: activeConversation?.id === newMsg.conversation_id ? 0 : c.unread_count + 1,
-                  }
-                : c,
-            ),
-          )
+          // Like every chat app: the chat moves to the top; only a
+          // customer's message counts as unread (lib/inbox/live-list.ts).
+          setConversations((prev) => applyNewMessage(prev, newMsg, activeConversation?.id ?? null))
         } else if (!(newMsg as { broadcast_id?: string | null }).broadcast_id) {
           // A broadcast message is not a new chat: one request per
           // recipient flooded every open Inbox, and pulled in chats the
