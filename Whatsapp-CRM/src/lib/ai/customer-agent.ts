@@ -108,7 +108,7 @@ export async function generateCustomerReply(args: {
   }
 
   // Filled as tools run, so a failure in a later round keeps them.
-  const ran: ToolRun = { toolsUsed: [], toolOutputs: [], handedToChatbot: false }
+  const ran: ToolRun = { toolsUsed: [], toolOutputs: [], handedToChatbot: false, spent: { inputTokens: 0, outputTokens: 0 } }
   try {
     return await runToolLoop(ran, {
       apiKey: decrypt(geminiEntry!.api_key),
@@ -128,8 +128,9 @@ export async function generateCustomerReply(args: {
     // retry of the same thing.
     console.error('[customer-agent] tool path failed, falling back:', err instanceof Error ? err.message : err)
     // A chatbot already messaged the customer: nothing more to say.
+    const { spent, ...found } = ran
     if (ran.handedToChatbot) {
-      return { reply: '', usedProvider: 'gemini', usedFallback: false, usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 }, truncated: false, ...ran }
+      return { reply: '', usedProvider: 'gemini', usedFallback: false, usage: { ...spent, totalTokens: spent.inputTokens + spent.outputTokens }, truncated: false, ...found }
     }
     // What the tools already found goes with it — tables are not in the
     // plain prompt, so without this a found answer became "we will check"
@@ -140,7 +141,13 @@ export async function generateCustomerReply(args: {
       args.userMessage,
       args.conversationHistory,
     )
-    return { ...plain, ...ran }
+    // Rounds that ran before the failure were billed too (spend cap).
+    const usage = {
+      inputTokens: (plain.usage?.inputTokens ?? 0) + spent.inputTokens,
+      outputTokens: (plain.usage?.outputTokens ?? 0) + spent.outputTokens,
+      totalTokens: (plain.usage?.totalTokens ?? 0) + spent.inputTokens + spent.outputTokens,
+    }
+    return { ...plain, usage, ...found }
   }
 }
 
@@ -148,6 +155,8 @@ interface ToolRun {
   toolsUsed: string[]
   toolOutputs: string[]
   handedToChatbot: boolean
+  /** Tokens of the rounds that already ran. */
+  spent: { inputTokens: number; outputTokens: number }
 }
 
 const FOUND_MAX_CHARS = 12_000
@@ -160,7 +169,7 @@ export function withFound(systemPrompt: string, toolOutputs: readonly string[]):
   const list = toolOutputs.some((o) => o.includes('"kind":"records"') && !o.includes('"records":[]'))
     ? ' Write [[records]] on its own line where the found list should appear.'
     : ''
-  return `${systemPrompt}\n\n## Already looked up for this message\nThese lookups already ran for the customer's latest message. Answer from them; do not say you will check or confirm later.${list}\n${found}`
+  return `${systemPrompt}\n\n## Already looked up for this message\nThese lookups already ran for the customer's latest message. Answer from what they found, and do not promise to check or confirm later — except where a lookup itself says it could not check; then say that, as it asks.${list}\n${found}`
 }
 
 /**
@@ -263,14 +272,12 @@ async function runToolLoop(ran: ToolRun, args: {
   const contents: Content[] = buildContents(args.conversationHistory, args.userMessage)
 
   const { toolsUsed, toolOutputs } = ran
-  let inputTokens = 0
-  let outputTokens = 0
 
   const addUsage = (usage: GeminiUsageMetadata | undefined) => {
     // Thinking included: Google bills it as output (see pricing.ts).
     const t = tokensFromGemini(usage)
-    inputTokens += t.inputTokens
-    outputTokens += t.outputTokens
+    ran.spent.inputTokens += t.inputTokens
+    ran.spent.outputTokens += t.outputTokens
   }
 
   let result = await generate(contents)
@@ -342,7 +349,7 @@ async function runToolLoop(ran: ToolRun, args: {
     usedProvider: 'gemini',
     usedFallback: false,
     usedModel: args.model,
-    usage: { inputTokens, outputTokens, totalTokens: inputTokens + outputTokens },
+    usage: { ...ran.spent, totalTokens: ran.spent.inputTokens + ran.spent.outputTokens },
     truncated: finishReason === 'MAX_TOKENS',
     toolsUsed,
     toolOutputs,

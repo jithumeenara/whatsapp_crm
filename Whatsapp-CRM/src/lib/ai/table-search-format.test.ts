@@ -79,3 +79,27 @@ describe('several long rows: short list, then offer more', () => {
     expect(out.records[0].line).toContain('WEDNESDAY: 08:30AM TO 12:30PM')
   })
 })
+
+/** Security review (2026-12-06): "Leave", "Off", "Holiday" in a day cell
+ *  is not availability; "Fee: None" must still be shown in full view. */
+describe('not-available words', () => {
+  const t: LoadedTable = {
+    ...doctors,
+    rows: [
+      { id: 'a', data: { name: 'Dr. A', spec: 'ENT', desig: 'Consultant', mon: 'Leave', tue: 'None', wed: '' } },
+      { id: 'b', data: { name: 'Dr. B', spec: 'ENT', desig: 'Consultant', mon: 'Off', tue: '', wed: '' } },
+      { id: 'c', data: { name: 'Dr. C', spec: 'ENT', desig: 'Consultant', mon: 'Holiday', tue: '', wed: '' } },
+      { id: 'd', data: { name: 'Dr. D', spec: 'ENT', desig: 'Consultant', mon: '10 AM TO 1 PM', tue: '', wed: '' } },
+    ],
+  } as LoadedTable
+
+  it('has_value skips leave / off / holiday', () => {
+    const out = searchTable([t], { table: 'Doctors', filters: [{ column: 'MONDAY', match: 'has_value', value: 'yes' }] }, '2026-12-06')
+    if (out.kind !== 'records') throw new Error(out.kind)
+    expect(out.records.map((r) => r.line.split(/\n| — /)[0])).toEqual(['*Dr. D*'])
+  })
+
+  it('a real word like "None" is still shown in full view', () => {
+    expect(renderRow(t, t.rows[0]).line).toContain('TUESDAY: None')
+  })
+})

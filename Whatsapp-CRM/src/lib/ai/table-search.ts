@@ -52,9 +52,20 @@ export const MATCHES = [
 ] as const
 export type Match = (typeof MATCHES)[number]
 
-/** A cell that says "nothing here": N/A, NA, -, nil, none, not available. */
+/** A placeholder that says "nothing here": N/A, NA, -, nil, not available.
+ *  Left out of what the customer sees. "None" is not here — "Fee: None"
+ *  means something. */
 export function isBlankish(text: string): boolean {
-  return /^(n\/?a|-+|–|—|nil|none|null|not available|not applicable)$/i.test(text.trim())
+  return /^(n\/?a|-+|–|—|nil|null|not available|not applicable)$/i.test(text.trim())
+}
+
+/** For "available on …": also not an entry when the cell says the
+ *  person or place is off that day. */
+function isNotAvailable(text: string): boolean {
+  return (
+    isBlankish(text) ||
+    /^(none|no|x|✗|✕|off|day off|leave|on leave|holiday|closed|not working|unavailable)$/i.test(text.trim())
+  )
 }
 
 /** A running-number column (S. No, Sl No, #) means nothing to a customer. */
@@ -332,7 +343,7 @@ function matchesFilter(
       return textHas(cell, value)
     case 'has_value':
       // "Who is available on Monday": a real entry, not empty or N/A.
-      return cell !== '' && !isBlankish(cell)
+      return cell !== '' && !isNotAvailable(cell)
     case 'in_month': {
       const want = resolveMonth(value, today)
       if (!want) return false
