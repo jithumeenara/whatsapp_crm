@@ -48,9 +48,23 @@ export interface LoadedTable {
 
 export const MATCHES = [
   'is', 'contains', 'in_month', 'before', 'after', 'from', 'until',
-  'less_than', 'more_than', 'at_most', 'at_least',
+  'less_than', 'more_than', 'at_most', 'at_least', 'has_value',
 ] as const
 export type Match = (typeof MATCHES)[number]
+
+/** A cell that says "nothing here": N/A, NA, -, nil, none, not available. */
+export function isBlankish(text: string): boolean {
+  return /^(n\/?a|-+|–|—|nil|none|null|not available|not applicable)$/i.test(text.trim())
+}
+
+/** A running-number column (S. No, Sl No, #) means nothing to a customer. */
+function isSerialColumn(label: string): boolean {
+  return /^(s\.?\s*no\.?|sl\.?\s*no\.?|sr\.?\s*no\.?|serial( no\.?| number)?|#|no\.?)$/i.test(label.trim())
+}
+
+/** More than this many details and a row is shown one detail per line — a
+ *  phone screen cannot read a run-on line of "Label: value · Label: value". */
+const ONE_LINE_MAX_PARTS = 3
 
 export interface SearchFilter {
   column: string
@@ -316,6 +330,9 @@ function matchesFilter(
     }
     case 'contains':
       return textHas(cell, value)
+    case 'has_value':
+      // "Who is available on Monday": a real entry, not empty or N/A.
+      return cell !== '' && !isBlankish(cell)
     case 'in_month': {
       const want = resolveMonth(value, today)
       if (!want) return false
@@ -370,9 +387,34 @@ function formatCell(field: SearchField, raw: unknown, isDate: boolean): string {
   return cellText(raw).replace(/\*/g, '')
 }
 
+/** A short row for a list: the name, one main detail, and only the
+ *  columns the customer asked about (e.g. that day's time). */
+export interface ShortView {
+  /** Columns the customer asked about, shown as "Label: value". */
+  asked: ReadonlySet<string>
+  /** Columns already known from the question (e.g. the speciality). */
+  known: ReadonlySet<string>
+}
+
+/** The first plain, short text column that is not the name, a date, a
+ *  serial number or something the question already settled. */
+function mainDetail(table: LoadedTable, row: LoadedTable['rows'][number], view: ShortView): string {
+  const title = titleField(table)
+  const dates = new Set(dateFields(table).map((f) => f.key))
+  for (const f of table.fields) {
+    if (f === title || dates.has(f.key) || f.type === 'number') continue
+    if (view.asked.has(f.key) || view.known.has(f.key) || isSerialColumn(f.label)) continue
+    const text = cellText(row.data[f.key]).replace(/\*/g, '')
+    if (!text || isBlankish(text) || text.length > 60) continue
+    return text
+  }
+  return ''
+}
+
 /** One row as the customer sees it: the name in bold, then the dates as
- *  a range, then every other filled column as "Label: value". */
-export function renderRow(table: LoadedTable, row: LoadedTable['rows'][number]): FoundRecord {
+ *  a range, then every other filled column as "Label: value". With a
+ *  short view, only the main detail and the asked columns. */
+export function renderRow(table: LoadedTable, row: LoadedTable['rows'][number], view?: ShortView): FoundRecord {
   const title = titleField(table)
   const { start, end } = startAndEnd(table)
   const dates = new Set(dateFields(table).map((f) => f.key))
@@ -390,13 +432,21 @@ export function renderRow(table: LoadedTable, row: LoadedTable['rows'][number]):
     if (!text) continue
     rawParts.push(`${f.label}: ${text}`)
     if (f === title || f === start || f === end) continue
+    if (isBlankish(text) || isSerialColumn(f.label)) continue
+    if (view && !view.asked.has(f.key)) continue
     // The month is already in the dates shown.
     if (s && monthOf(text) !== null && /month|മാസ/i.test(f.label)) continue
     parts.push(`${f.label}: ${formatCell(f, raw, dates.has(f.key))}`)
   }
 
+  if (view) {
+    const detail = mainDetail(table, row, view)
+    if (detail) parts.splice(s ? 1 : 0, 0, detail)
+  }
   const name = title ? cellText(row.data[title.key]).replace(/\*/g, '') : ''
-  const line = name ? `*${name}*${parts.length ? ` — ${parts.join(' · ')}` : ''}` : parts.join(' · ')
+  const long = view ? parts.length > 1 : parts.length > ONE_LINE_MAX_PARTS
+  const oneLine = name ? `*${name}*${parts.length ? ` — ${parts.join(' · ')}` : ''}` : parts.join(' · ')
+  const line = !long ? oneLine : name ? [`*${name}*`, ...parts].join('\n') : parts.join('\n')
   return { line, raw: rawParts.join(' | ') }
 }
 
@@ -484,7 +534,17 @@ export function searchTable(
   }
 
   const limit = Math.min(MAX_LIMIT, Math.max(1, Number(args.limit) || DEFAULT_LIMIT))
-  const records = rows.slice(0, limit).map((r) => renderRow(table, r))
+  // Several long rows for an "available on …" question: a short list
+  // (name, main detail, the asked column), then offer more. The owner's
+  // choice for phone screens; one match still shows everything.
+  const asked = new Set(conditions.filter((c) => c.match === 'has_value').map((c) => c.field.key))
+  const shown = rows.slice(0, limit)
+  const short =
+    asked.size > 0 && shown.length > 1 && shown.some((r) => renderRow(table, r).line.includes('\n'))
+  const view: ShortView | undefined = short
+    ? { asked, known: new Set(conditions.filter((c) => c.match !== 'has_value').map((c) => c.field.key)) }
+    : undefined
+  const records = shown.map((r) => renderRow(table, r, view))
 
   const outcome: Extract<SearchOutcome, { kind: 'records' }> = {
     kind: 'records',
@@ -492,8 +552,9 @@ export function searchTable(
     matched: rows.length,
     shown: records.length,
     records,
-    list: records.map((r) => `- ${r.line}`).join('\n'),
-    how_to_show: `Write ${RECORDS_PLACEHOLDER} on its own line where these should appear; it is replaced with these exact lines. Do not retype names, dates or amounts.`,
+    // Rows shown one detail per line get a blank line between them.
+    list: records.map((r) => `- ${r.line}`).join(records.some((r) => r.line.includes('\n')) ? '\n\n' : '\n'),
+    how_to_show: `Write ${RECORDS_PLACEHOLDER} on its own line where these should appear; it is replaced with these exact lines. Do not retype names, dates or amounts.${short ? ' Only the main details are shown: after the list, offer to tell more about any one of them.' : ''}`,
   }
 
   if (rows.length === 0) {

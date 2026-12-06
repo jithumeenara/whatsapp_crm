@@ -311,7 +311,7 @@ const TOOLS: Record<string, CustomerToolImpl> = {
                   format: 'enum',
                   enum: [...MATCHES],
                   description:
-                    'is: equals (a month written as a word counts). contains: has these words. in_month: a date or month in that month. before/after/from/until: dates. less_than/more_than/at_most/at_least: numbers.',
+                    'is: equals (a month written as a word counts). contains: has these words. in_month: a date or month in that month. before/after/from/until: dates. less_than/more_than/at_most/at_least: numbers. has_value: the column has a real entry, not empty or N/A (value: "yes") — use it for "who is available on Monday" with that day\'s column.',
                 },
                 value: {
                   type: SchemaType.STRING,
