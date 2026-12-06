@@ -18,6 +18,8 @@ import type { Assessment, Score } from './assess'
 export type LogStatus = 'suggested' | 'done' | 'draft' | 'approved' | 'rejected' | 'sent' | 'skipped'
 
 export interface RunDeps {
+  /** The channel of the chat messages go out on (absent = WhatsApp). Recorded in the draft and send payloads. */
+  channel?: string
   /** Claims a log row; null when this lead+action+day already has one. */
   claim(a: { action: string; status: LogStatus; reason: string; payload?: Record<string, unknown> }): Promise<string | null>
   finish(id: string, status: LogStatus, reason?: string, payload?: Record<string, unknown>): Promise<void>
@@ -60,6 +62,7 @@ export async function runLead(mode: AgentMode, facts: LeadFacts, d: RunDeps): Pr
   if (steps.length === 0) return out
 
   const log = (action: string, status: LogStatus) => out.logged.push({ action, status })
+  const channel = d.channel ?? 'whatsapp'
 
   // ── Suggest: one card, plus the rating if it can be worked out. No writes. ──
   if (!caps.writesInternally) {
@@ -143,7 +146,7 @@ export async function runLead(mode: AgentMode, facts: LeadFacts, d: RunDeps): Pr
       }
       case 'draft_message': {
         if (!(await isOutwardOpen())) return
-        const id = await d.claim({ action: 'draft_message', status: 'draft', reason: step.why })
+        const id = await d.claim({ action: 'draft_message', status: 'draft', reason: step.why, payload: { channel } })
         if (!id) {
           // Already drafted today. Autopilot may still send a draft that was held only for the team's hours.
           if (!caps.sendsMessages) return
@@ -157,12 +160,12 @@ export async function runLead(mode: AgentMode, facts: LeadFacts, d: RunDeps): Pr
           const a = await getAssessment()
           if (a === 'budget') return skip(id, 'draft_message', 'The monthly AI budget is used up.')
           if (!a || !a.draft) return skip(id, 'draft_message', 'No safe message could be written for this lead.')
-          payload = { text: a.draft, kind: 'text', language: a.language }
+          payload = { text: a.draft, kind: 'text', language: a.language, channel }
         } else {
           // Outside 24 hours only an approved template can go out, so that is the draft.
           const tpl = await d.followUpTemplate()
           if (!tpl.ok) return skip(id, 'draft_message', tpl.reason)
-          payload = { kind: 'template', template: tpl.name, template_language: tpl.language, params: tpl.params, text: tpl.text }
+          payload = { kind: 'template', template: tpl.name, template_language: tpl.language, params: tpl.params, text: tpl.text, channel }
         }
         await d.finish(id, 'draft', step.why, payload)
         log('draft_message', 'draft')
@@ -195,7 +198,7 @@ export async function runLead(mode: AgentMode, facts: LeadFacts, d: RunDeps): Pr
     // Take the draft before anything leaves: a person clicking Approve at the same moment finds it taken.
     if (!(await d.claimDraft(draftId))) return
     // Claim the send in the log too, so it can only leave once.
-    const sent = await d.claim({ action: 'send_message', status: 'sent', reason: why, payload: { text, kind } })
+    const sent = await d.claim({ action: 'send_message', status: 'sent', reason: why, payload: { text, kind, channel } })
     if (!sent) {
       await d.finish(draftId, 'draft')
       return
@@ -208,7 +211,8 @@ export async function runLead(mode: AgentMode, facts: LeadFacts, d: RunDeps): Pr
       await d.finish(draftId, 'draft', 'The message could not be sent, so it is kept for your team.', payload)
       return
     }
-    const sentPayload = { ...payload }
+    // The channel it really went out on (a draft held for hours may have been written on another chat).
+    const sentPayload: Record<string, unknown> = { ...payload, channel }
     delete sentPayload.held
     await d.finish(draftId, 'sent', why, sentPayload)
     await d.timeline('Agent sent a follow-up', `Why: ${why}`)

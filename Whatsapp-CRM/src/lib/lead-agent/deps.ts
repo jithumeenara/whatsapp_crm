@@ -18,6 +18,8 @@ import { claimIfUnassigned } from '@/lib/leads/claim'
 import { hoursUntouched } from '@/lib/leads/sla'
 import { assessSystemPrompt, assessUserMessage, parseAssessment, type Assessment } from './assess'
 import { claimAction, finishAction } from './store'
+import { AGENT_CHANNELS, hasReplyWindow, normalizeChannel, outsideWindowReason, TEMPLATE_WHATSAPP_ONLY_REASON, type AgentChannel } from './channels'
+import { configuredLeadRouting } from './routing'
 import type { AgentSettings } from './store'
 import type { RunDeps, TemplateChoice } from './run'
 import type { LeadFacts } from './plan'
@@ -48,7 +50,12 @@ const HOUR = 3_600_000
 const DAY = 24 * HOUR
 
 interface ChatState {
+  /** The most recent chat, and the one a message goes out on. */
   conversationId: string | null
+  /** That chat's channel; absent = WhatsApp. */
+  channel?: AgentChannel
+  /** When the customer last wrote in that chat (the reply window); absent = lastCustomerAt. */
+  sendLastCustomerAt?: Date | null
   customerMessages: number
   lastSender: 'customer' | 'agent' | 'bot' | null
   lastAt: Date | null
@@ -60,10 +67,11 @@ interface ChatState {
 async function readChat(accountId: string, contactId: string | null, now: Date): Promise<ChatState> {
   const empty: ChatState = { conversationId: null, customerMessages: 0, lastSender: null, lastAt: null, lastCustomerAt: null, humanActiveRecently: false, rows: [] }
   if (!contactId) return empty
+  // Every channel the agent can write on; the most recently active chat is the one it sends on.
   const convs = await prisma.conversation.findMany({
-    where: { account_id: accountId, contact_id: contactId, channel: 'whatsapp' },
+    where: { account_id: accountId, contact_id: contactId, channel: { in: [...AGENT_CHANNELS] } },
     orderBy: { last_message_at: 'desc' },
-    select: { id: true },
+    select: { id: true, channel: true },
     take: 3,
   })
   if (convs.length === 0) return empty
@@ -71,12 +79,15 @@ async function readChat(accountId: string, contactId: string | null, now: Date):
     where: { conversation_id: { in: convs.map((c) => c.id) }, sender_type: { in: ['customer', 'agent', 'bot'] }, deleted_at: null },
     orderBy: { created_at: 'desc' },
     take: 60,
-    select: { sender_type: true, content_text: true, transcript: true, content_type: true, media_filename: true, created_at: true },
+    select: { conversation_id: true, sender_type: true, content_text: true, transcript: true, content_type: true, media_filename: true, created_at: true },
   })
   const last = rows[0]
   const lastCustomer = rows.find((r) => r.sender_type === 'customer')
+  const sendLastCustomer = rows.find((r) => r.sender_type === 'customer' && r.conversation_id === convs[0].id)
   return {
     conversationId: convs[0].id,
+    channel: normalizeChannel(convs[0].channel),
+    sendLastCustomerAt: sendLastCustomer?.created_at ?? null,
     customerMessages: rows.filter((r) => r.sender_type === 'customer').length,
     lastSender: last ? (last.sender_type as 'customer' | 'agent' | 'bot') : null,
     lastAt: last?.created_at ?? null,
@@ -156,7 +167,12 @@ export async function buildDeps(args: {
       select: { body_text: true },
     })
 
+  const channel: AgentChannel = chat.channel ?? 'whatsapp'
+  // When the customer last wrote in the chat we send on (older callers pass only lastCustomerAt).
+  const customerAt = chat.sendLastCustomerAt !== undefined ? chat.sendLastCustomerAt : chat.lastCustomerAt
+
   return {
+    channel,
     claim: (a) => claimAction({ accountId, leadId: lead.id, dayKey: today, ...a }),
     finish: (id, status, reason, payload) => finishAction(accountId, id, status, reason, payload),
 
@@ -191,14 +207,20 @@ export async function buildDeps(args: {
     },
 
     async assign() {
-      const choice = await chooseAssignee({ accountId, method: 'round_robin', scope: 'lead-agent' })
+      // The method the workspace chose for new leads (round robin when none); presence and hours are chooseAssignee's job.
+      const routing = await configuredLeadRouting(accountId)
+      const choice = await chooseAssignee({
+        accountId, method: routing.method, scope: 'lead-agent',
+        ...(routing.userId ? { userId: routing.userId } : {}),
+        ...(routing.teamUserIds ? { teamUserIds: routing.teamUserIds } : {}),
+      })
       if (!choice.userId) return null
       // keepUpdatedAt: the agent's own claim must not make a stale lead look worked.
       const ok = await claimIfUnassigned({ accountId, leadId: lead.id, userId: choice.userId, how: 'by the Lead AI agent', keepUpdatedAt: true })
       if (!ok) return null
       await recordAssignment({
         accountId, recordType: 'lead', recordId: lead.id, previousUserId: null, newUserId: choice.userId,
-        source: 'lead_agent', method: 'round_robin', reason: choice.reason,
+        source: 'lead_agent', method: routing.method, reason: choice.reason,
       })
       return { userId: choice.userId, name: choice.name ?? '', reason: choice.reason }
     },
@@ -260,7 +282,8 @@ export async function buildDeps(args: {
           where: { account_id: accountId, action: 'send_message', status: 'sent', created_at: { gte: new Date(now.getTime() - 7 * DAY) } },
           select: { lead_id: true, created_at: true },
         }),
-        settings.template
+        // Templates exist only on WhatsApp.
+        settings.template && channel === 'whatsapp'
           ? prisma.messageTemplate.count({ where: { account_id: accountId, name: settings.template, status: 'APPROVED' } })
           : 0,
       ])
@@ -269,13 +292,16 @@ export async function buildDeps(args: {
       const mine = sentRows.filter((r) => r.lead_id === lead.id)
       const lastAuto = mine.reduce<Date | null>((m, r) => (!m || r.created_at > m ? r.created_at : m), null)
       return {
+        channel,
+        customerStarted: customerAt !== null,
         optInStatus: contact?.opt_in_status ?? 'unknown',
         doNotDisturb: dnd > 0,
         leadStatus: lead.status,
         leadLost: lead.lost_at !== null,
         leadWon: lead.converted_at !== null,
         inWorkingHours: team.open,
-        windowOpen: chat.lastCustomerAt !== null && now.getTime() - chat.lastCustomerAt.getTime() < DAY,
+        // WhatsApp, Instagram, Messenger: the customer's last message in this chat is under 24 hours old. Other channels have no window.
+        windowOpen: hasReplyWindow(channel) ? customerAt !== null && now.getTime() - customerAt.getTime() < DAY : true,
         kind,
         hasApprovedTemplate: tmpl > 0,
         lastSender: chat.lastSender,
@@ -293,6 +319,8 @@ export async function buildDeps(args: {
     },
 
     async followUpTemplate(): Promise<TemplateChoice> {
+      // Only WhatsApp has templates: on Instagram/Messenger outside 24 hours there is nothing to send, and the reason says so.
+      if (channel !== 'whatsapp') return { ok: false, reason: hasReplyWindow(channel) ? outsideWindowReason(channel) : TEMPLATE_WHATSAPP_ONLY_REASON }
       if (!settings.template) return { ok: false, reason: NO_TEMPLATE_REASON }
       const t = await approvedTemplate(settings.template, settings.templateLanguage)
       const vars = (t?.body_text.match(/\{\{\d+\}\}/g) ?? []).length
@@ -323,7 +351,15 @@ export async function buildDeps(args: {
     },
 
     async send(kind, text, tpl) {
-      if (!chat.conversationId || !lead.contact_id) throw new Error('no WhatsApp chat for this lead')
+      if (!chat.conversationId || !lead.contact_id) throw new Error('no chat to send on for this lead')
+      if (channel !== 'whatsapp') {
+        // Instagram, Messenger, Telegram, website and email: the same sender the chatbot and automations use. It
+        // sends through fetch (so the development send guard still stops it) and saves the message in the Inbox.
+        if (kind !== 'text') throw new Error(TEMPLATE_WHATSAPP_ONLY_REASON)
+        const f = await import('@/lib/flows/meta-send')
+        await f.engineSendText({ accountId, userId: senderId, conversationId: chat.conversationId, contactId: lead.contact_id, text })
+        return
+      }
       const m = await import('@/lib/automations/meta-send')
       if (kind === 'text') {
         await m.engineSendText({ accountId, userId: senderId, conversationId: chat.conversationId, contactId: lead.contact_id, text })
