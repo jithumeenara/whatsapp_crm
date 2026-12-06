@@ -63,7 +63,7 @@ vi.mock('@/lib/whatsapp/staff-alert', () => ({
   sendStaffAlert: async (a: Record<string, unknown>) => { h.staff.push(a); return h.staffResult },
 }))
 vi.mock('@/lib/whatsapp/alert-fields', () => ({ mappingFor: () => null }))
-vi.mock('@/lib/whatsapp/resolve-config', () => ({ resolveWhatsAppConfig: async () => ({ phone_number_id: 'PN', access_token: 'enc' }) }))
+vi.mock('@/lib/whatsapp/resolve-config', () => ({ resolveWhatsAppConfig: async () => ({ id: 'CFG-DEFAULT', phone_number_id: 'PN', access_token: 'enc' }) }))
 vi.mock('@/lib/whatsapp/encryption', () => ({ decrypt: () => 'TOKEN' }))
 vi.mock('@/lib/whatsapp/meta-api', () => ({
   sendCtaUrlButton: async (a: Record<string, unknown>) => { if (h.ctaError) throw h.ctaError; h.cta.push(a); return { messageId: 'm' } },
@@ -254,6 +254,12 @@ describe('sendAgentAlert: WhatsApp', () => {
     expect(h.cta).toHaveLength(0)
     expect(JSON.stringify(h.msgWheres[0])).toContain('"account_id":"acc"')
     expect(JSON.stringify(h.msgWheres[0])).toContain('customer')
+  })
+
+  it('counts only messages that reached the number the alert is sent from (several numbers)', async () => {
+    h.msgs = [{ created_at: new Date('2026-12-06T08:00:00Z'), conversation: { contact: { phone_normalized: '919847000001' } } }]
+    await sendAgentAlert(input())
+    expect(JSON.stringify(h.msgWheres[0])).toContain('"whatsapp_config_id":"CFG-DEFAULT"')
   })
 
   it('a failing contact lookup only means the number counts as outside the window', async () => {

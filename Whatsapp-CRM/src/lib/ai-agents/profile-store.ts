@@ -107,13 +107,27 @@ async function persist(args: {
       }
       const full = dataOf(profile)
       const data = args.only ? (Object.fromEntries(args.only.map((k) => [k, full[k]])) as Partial<typeof full>) : full
-      const row = await tx.aiAgentProfile.upsert({
-        where: key,
-        create: { account_id: accountId, agent_key: agentKey, ...full, version: changed ? 1 : 0, updated_by: userId },
-        // The increment happens inside the row lock, so two saves at once get
-        // two different version numbers.
-        update: { ...data, ...(changed ? { version: { increment: 1 } } : {}), updated_by: userId },
-      })
+      let row
+      if (existing && args.expectedVersion !== undefined && changed) {
+        // Atomic check-and-write: the row is updated only while it still holds
+        // the version the person saw. Of two saves on the same version, the
+        // second finds count 0 (the first one's write holds the row lock).
+        const done = await tx.aiAgentProfile.updateMany({
+          where: { account_id: accountId, agent_key: agentKey, version: args.expectedVersion },
+          data: { ...data, version: { increment: 1 }, updated_by: userId },
+        })
+        const now = await tx.aiAgentProfile.findUnique({ where: key })
+        if (done.count === 0 || !now) return { ok: false, reason: 'stale', currentVersion: now?.version ?? currentVersion }
+        row = now
+      } else {
+        row = await tx.aiAgentProfile.upsert({
+          where: key,
+          create: { account_id: accountId, agent_key: agentKey, ...full, version: changed ? 1 : 0, updated_by: userId },
+          // The increment happens inside the row lock, so two saves at once get
+          // two different version numbers.
+          update: { ...data, ...(changed ? { version: { increment: 1 } } : {}), updated_by: userId },
+        })
+      }
       if (changed) {
         await tx.aiAgentProfileVersion.create({
           data: {

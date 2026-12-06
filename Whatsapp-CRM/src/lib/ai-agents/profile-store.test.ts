@@ -10,6 +10,8 @@ const h = vi.hoisted(() => ({
   collide: 0,
   /** Run this once, right before the next read of the row (another save landing in between). */
   beforeRead: null as null | (() => void),
+  /** Run this once, right after the next read of the row (another save landing between the read and the write). */
+  afterRead: null as null | (() => void),
 }))
 
 const keyOf = (w: { account_id_agent_key: { account_id: string; agent_key: string } }) => `${w.account_id_agent_key.account_id}:${w.account_id_agent_key.agent_key}`
@@ -22,7 +24,19 @@ vi.mock('@/lib/db', () => {
         const f = h.beforeRead
         h.beforeRead = null
         f?.()
-        return h.rows.get(keyOf(where)) ?? null
+        const got = h.rows.get(keyOf(where)) ?? null
+        const g = h.afterRead
+        h.afterRead = null
+        g?.()
+        return got ? { ...got } : null
+      },
+      updateMany: async ({ where, data }: { where: { account_id: string; agent_key: string; version: number }; data: Row }) => {
+        const k = `${where.account_id}:${where.agent_key}`
+        const cur = h.rows.get(k)
+        if (!cur || cur.version !== where.version) return { count: 0 }
+        const { version, ...rest } = data as { version?: { increment: number } } & Row
+        h.rows.set(k, { ...cur, ...rest, version: version ? (cur.version as number) + version.increment : cur.version, updated_at: new Date('2026-12-06') })
+        return { count: 1 }
       },
       upsert: async ({ where, create, update }: { where: never; create: Row; update: Row }) => {
         h.wheres.push(where)
@@ -197,6 +211,16 @@ describe('saveProfileFromBody: training and alert saves do not overwrite each ot
     await save(make({ tone: 'formal' }))
     h.beforeRead = () => { h.rows.set('acc:lead', { ...h.rows.get('acc:lead')!, tone: 'casual', version: 2 }) }
     expect(await put({ tone: 'professional' }, 1)).toMatchObject({ ok: false, reason: 'stale' })
+  })
+
+  it('two saves on the same version at once: the one that loses the race is refused and writes nothing', async () => {
+    await save(make({ tone: 'formal' }))
+    // another save lands after this one has read version 1 and before it writes
+    h.afterRead = () => { h.rows.set('acc:lead', { ...h.rows.get('acc:lead')!, tone: 'casual', version: 2 }) }
+    h.upserts = []
+    expect(await put({ tone: 'professional' }, 1)).toMatchObject({ ok: false, reason: 'stale', currentVersion: 2 })
+    expect((await loadProfile('acc', 'lead'))!.tone).toBe('casual')
+    expect(h.versions).toHaveLength(1)
   })
 
   it('retries once when two first saves collide', async () => {

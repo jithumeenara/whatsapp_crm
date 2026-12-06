@@ -116,6 +116,8 @@ export function TrainAgentSection({ agentKey, canEdit }: { agentKey: string; can
   const [saving, setSaving] = useState(false)
   const [restoring, setRestoring] = useState<number | null>(null)
   const [justSaved, setJustSaved] = useState(false)
+  /** A save was refused because someone else saved newer wording; the draft stays as typed. */
+  const [newerExists, setNewerExists] = useState(false)
   const loadSeq = useRef(0)
 
   const apply = useCallback((p: Partial<Draft>, v: number, c: LockedConflict[]) => {
@@ -124,6 +126,7 @@ export function TrainAgentSection({ agentKey, canEdit }: { agentKey: string; can
     setSavedDraft(d)
     setVersion(v)
     setConflicts(Array.isArray(c) ? c : [])
+    setNewerExists(false)
   }, [])
 
   const loadVersions = useCallback(async () => {
@@ -194,6 +197,19 @@ export function TrainAgentSection({ agentKey, canEdit }: { agentKey: string; can
     setJustSaved(false)
   }
 
+  async function loadNewer() {
+    if (dirty) {
+      const ok = await confirm({
+        title: 'Replace your changes?',
+        description: 'Loading the newer version throws away what you typed here and has not saved.',
+        confirmLabel: 'Load newer version',
+        variant: 'destructive',
+      })
+      if (!ok) return
+    }
+    await load()
+  }
+
   async function save() {
     if (saving || !dirty) return
     setSaving(true)
@@ -222,8 +238,8 @@ export function TrainAgentSection({ agentKey, canEdit }: { agentKey: string; can
     } catch (err) {
       console.error('[train-agent] save failed', err)
       toast.error(errorText(err, 'Could not save. Nothing was changed.'))
-      // Someone else saved first: show what is stored now.
-      if (err instanceof ApiError && err.status === 409) void load()
+      // Someone else saved first. The draft stays as typed; only "Load newer version" replaces it.
+      if (err instanceof ApiError && err.status === 409) setNewerExists(true)
     } finally {
       setSaving(false)
     }
@@ -364,6 +380,13 @@ export function TrainAgentSection({ agentKey, canEdit }: { agentKey: string; can
               </li>
             ))}
           </ul>
+        </div>
+      )}
+
+      {canEdit && newerExists && (
+        <div role="alert" className="mt-3 flex flex-wrap items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-[12.5px] text-amber-800">
+          <span className="mr-auto">Someone else saved newer wording. Your changes are still here and were not saved.</span>
+          <Button type="button" variant="outline" size="sm" disabled={saving} onClick={() => void loadNewer()}>Load newer version</Button>
         </div>
       )}
 

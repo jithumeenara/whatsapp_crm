@@ -190,8 +190,18 @@ async function sendWhatsApp(
     const n = numbers.find((x) => m.phone_normalized && phonesMatch(x, m.phone_normalized))
     if (n) open.add(n)
   }
+  // The free-form alert goes out from the default number, and Meta only accepts
+  // it when the person wrote to THAT number. A message to another of the
+  // workspace's numbers does not open this window.
+  let config: Awaited<ReturnType<typeof resolveWhatsAppConfig>> | null = null
+  try {
+    config = await resolveWhatsAppConfig({ accountId })
+  } catch (err) {
+    console.error('[agent-alert] no WhatsApp number to send from:', err instanceof Error ? err.message : err)
+    notes.push('No WhatsApp number is connected to send from.')
+  }
   const since = new Date(now.getTime() - 24 * 60 * 60_000)
-  const recent = await prisma.message
+  const recent = !config ? [] : await prisma.message
     .findMany({
       where: {
         sender_type: 'customer',
@@ -199,6 +209,7 @@ async function sendWhatsApp(
         conversation: {
           account_id: accountId,
           channel: 'whatsapp',
+          whatsapp_config_id: config.id,
           contact: { OR: numbers.map((n) => ({ phone_normalized: { endsWith: n.slice(-8) } })) },
         },
       },
@@ -216,14 +227,15 @@ async function sendWhatsApp(
     const n = numbers.find((x) => phonesMatch(x, phone))
     if (n) open.add(n)
   }
+  // Admin Chat members have no number link; without a number to send from nobody is "inside".
+  if (!config) open.clear()
   const inside = numbers.filter((n) => open.has(n))
   const outside = numbers.filter((n) => !open.has(n))
 
   let sent = 0
   let failed = 0
-  if (inside.length > 0) {
+  if (inside.length > 0 && config) {
     try {
-      const config = await resolveWhatsAppConfig({ accountId })
       const accessToken = decrypt(config.access_token)
       for (const to of inside) {
         try {
@@ -243,8 +255,7 @@ async function sendWhatsApp(
         }
       }
     } catch (err) {
-      console.error('[agent-alert] no WhatsApp number to send from:', err instanceof Error ? err.message : err)
-      notes.push('No WhatsApp number is connected to send from.')
+      console.error('[agent-alert] could not send the alerts:', err instanceof Error ? err.message : err)
     }
   }
   if (outside.length > 0) {

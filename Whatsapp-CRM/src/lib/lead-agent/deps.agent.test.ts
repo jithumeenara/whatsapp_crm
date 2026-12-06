@@ -117,6 +117,27 @@ describe('RunDeps.alert', () => {
     await (await build(same)).alert!({ kind: 'needs_advice', title: 'Budget', why: 'x', actions: [], workspaceWide: true })
     expect(h.alerts).toHaveLength(1)
   })
+  it('a workspace-wide alert whose delivery failed is tried again on the next lead, not held back for the day', async () => {
+    const same = { lead: { ...lead, account_id: 'retry-acc' } }
+    h.alertThrows = true
+    await (await build(same)).alert!({ kind: 'needs_advice', title: 'Budget', why: 'x', actions: [], workspaceWide: true })
+    h.alertThrows = false
+    await (await build(same)).alert!({ kind: 'needs_advice', title: 'Budget', why: 'x', actions: [], workspaceWide: true })
+    expect(h.alerts).toHaveLength(2)
+  })
+  it('a workspace-wide advice alert says it can affect several leads', async () => {
+    const d = await build({ lead: { ...lead, account_id: 'several-acc' } })
+    await d.alert!({ kind: 'needs_advice', title: 'No template', why: 'None chosen.', actions: [], workspaceWide: true, dedupeKey: 'no_template' })
+    expect(String(h.alerts[0].text)).toMatch(/^None chosen\..*several leads/)
+  })
+  it('two different reasons in one workspace are two alerts; the same reason from many leads is one', async () => {
+    const same = { lead: { ...lead, account_id: 'reason-acc' } }
+    const a = (code: string) => ({ kind: 'needs_advice' as const, title: code, why: 'x', actions: [], workspaceWide: true, dedupeKey: code })
+    await (await build(same)).alert!(a('no_template'))
+    await (await build(same)).alert!(a('no_template'))
+    await (await build(same)).alert!(a('outside_window'))
+    expect(h.alerts).toHaveLength(2)
+  })
   it('waits for the team working hours like every message to staff', async () => {
     h.open = false
     await (await build()).alert!({ kind: 'stuck', title: 't', why: 'w', actions: [] })

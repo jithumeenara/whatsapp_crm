@@ -13,7 +13,7 @@
 import { capabilitiesOf, type AgentMode } from './modes'
 import { checkAutoSend, NO_EMAIL_REASON, type SendFacts } from './limits'
 import { nextBestAction, planSteps, type LeadFacts, type PlanStep } from './plan'
-import { NO_TEMPLATE_REASON } from './channels'
+import { NO_TEMPLATE_REASON, needsCustomerStart, type AgentChannel } from './channels'
 import type { Assessment, Score } from './assess'
 
 export type LogStatus = 'suggested' | 'done' | 'draft' | 'approved' | 'rejected' | 'sent' | 'skipped'
@@ -29,6 +29,8 @@ export interface AgentAlertRequest {
   sinceCustomer?: boolean
   /** About the whole workspace, not one lead (the AI budget): no lead in the alert, once per day. */
   workspaceWide?: boolean
+  /** With workspaceWide: tells reasons apart, so each reason goes once a day per workspace. */
+  dedupeKey?: string
 }
 
 export interface RunDeps {
@@ -77,7 +79,8 @@ const ADVICE: Record<string, { title: string; actions: string[] }> = {
     actions: ['Reach them another way, for example a phone call.', 'Reply as soon as they write again.'],
   },
   template_whatsapp_only: {
-    title: 'Cannot message this customer now',
+    // A different title from outside_window: a workspace-wide alert is told apart by its title in the daily log.
+    title: 'Cannot message this customer on this channel',
     actions: ['Message the customer yourself on that channel.'],
   },
   no_template: {
@@ -114,7 +117,8 @@ export async function runLead(mode: AgentMode, facts: LeadFacts, d: RunDeps): Pr
   }
   const adviceFor = async (code: string, why: string) => {
     const a = ADVICE[code]
-    if (a) await tell({ kind: 'needs_advice', title: a.title, why, actions: a.actions })
+    // The same cause hits every lead of the workspace, so it is ONE alert per reason per day, not one per lead.
+    if (a) await tell({ kind: 'needs_advice', workspaceWide: true, dedupeKey: code, title: a.title, why, actions: a.actions })
   }
 
   // ── Suggest: one card, plus the rating if it can be worked out. No writes. ──
@@ -232,6 +236,10 @@ export async function runLead(mode: AgentMode, facts: LeadFacts, d: RunDeps): Pr
         const b = await getBase()
         // Email needs an address. Nothing to write, nothing to throw: skip with the reason.
         if (channel === 'email' && b.hasEmail === false) return skip(id, 'draft_message', NO_EMAIL_REASON)
+        // Telegram, website and email: nothing may be sent before the customer wrote, so no draft either.
+        if (needsCustomerStart(channel as AgentChannel) && b.customerStarted !== true) {
+          return skip(id, 'draft_message', 'The customer has not written on this chat yet, so there is nothing to reply to. (customer_not_started)')
+        }
         let payload: Record<string, unknown>
         if (b.windowOpen) {
           const a = await getAssessment()
@@ -272,6 +280,15 @@ export async function runLead(mode: AgentMode, facts: LeadFacts, d: RunDeps): Pr
         }
       : undefined
     if (!text || (kind === 'template' && !tpl)) return
+    // A draft belongs to the chat it was written on. Never send it on another one, and never rewrite its chat reference.
+    const recorded = typeof payload.conversation_id === 'string' ? payload.conversation_id : null
+    if (recorded) {
+      const recordedChannel = typeof payload.channel === 'string' ? payload.channel : 'whatsapp'
+      if (d.conversationId !== recorded || recordedChannel !== channel) {
+        await d.finish(draftId, 'draft', 'This draft was written for another chat, so it was not sent. Your team can send it from the lead.', payload)
+        return
+      }
+    }
     const verdict = checkAutoSend({ ...(await getBase()), mode, kind })
     if (!verdict.allow) {
       await d.finish(draftId, 'draft', verdict.reason, { ...payload, held: verdict.code })
@@ -300,7 +317,7 @@ export async function runLead(mode: AgentMode, facts: LeadFacts, d: RunDeps): Pr
       return
     }
     // The channel it really went out on (a draft held for hours may have been written on another chat).
-    const sentPayload: Record<string, unknown> = { ...payload, ...chatRef }
+    const sentPayload: Record<string, unknown> = recorded ? { ...payload } : { ...payload, ...chatRef }
     delete sentPayload.held
     await d.finish(draftId, 'sent', why, sentPayload)
     await d.timeline('Agent sent a follow-up', `Why: ${why}`)

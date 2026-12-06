@@ -229,17 +229,20 @@ export async function buildDeps(args: {
 
   /** Tells the team. Waits for working hours like every staff-facing message, and never throws. */
   const alertTeam = async (a: AgentAlertRequest & { oncePerDay?: boolean }): Promise<void> => {
+    let memo: string | null = null
     try {
       if (!(args.teamOpen ?? (await teamHoursNow(accountId, now)).open)) return
       if (a.workspaceWide || a.oncePerDay) {
-        const memo = `${accountId}:${a.kind}`
+        memo = `${accountId}:${a.kind}:${a.dedupeKey ?? ''}`
         if (workspaceAlertDay.get(memo) === today) return
+        // Held while this one is delivered, so a second lead does not send it too; released below if delivery failed.
         workspaceAlertDay.set(memo, today)
         if (workspaceAlertDay.size > 2000) workspaceAlertDay.clear()
       }
       const { sendAgentAlert } = await import('@/lib/ai-agents/alerts')
-      await sendAgentAlert({
-        accountId, agentKey: 'lead', kind: a.kind, title: a.title, text: a.why, actions: a.actions, now,
+      const res = await sendAgentAlert({
+        accountId, agentKey: 'lead', kind: a.kind, title: a.title,
+        text: a.workspaceWide && a.dedupeKey ? `${a.why} This can affect several leads.` : a.why, actions: a.actions, now,
         ...(a.workspaceWide
           ? { leadId: null, conversationId: null }
           : {
@@ -247,7 +250,9 @@ export async function buildDeps(args: {
               ...(a.sinceCustomer && chat.lastCustomerAt ? { since: chat.lastCustomerAt } : {}),
             }),
       })
+      if (memo && res?.skipped === 'error') workspaceAlertDay.delete(memo)
     } catch (err) {
+      if (memo) workspaceAlertDay.delete(memo)
       console.error('[lead-agent] alert failed:', err instanceof Error ? err.message : err)
     }
   }
