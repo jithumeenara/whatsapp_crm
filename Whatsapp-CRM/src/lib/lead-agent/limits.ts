@@ -9,6 +9,7 @@
 import type { AgentMode } from './modes'
 import { channelLabel, hasReplyWindow, needsCustomerStart, outsideWindowReason, TEMPLATE_WHATSAPP_ONLY_REASON, type AgentChannel } from './channels'
 
+export const NO_EMAIL_REASON = 'This contact has no email address, so nothing can be sent by email.'
 export const PER_LEAD_PER_DAY = 1
 export const PER_LEAD_PER_WEEK = 3
 
@@ -18,6 +19,8 @@ export interface SendFacts {
   channel?: AgentChannel
   /** The customer has written in that chat (Telegram and website need it). Absent = not known = no. */
   customerStarted?: boolean
+  /** Email only: the contact has an email address. Absent = not checked. */
+  hasEmail?: boolean
   /** contacts.opt_in_status */
   optInStatus: string
   /** The contact carries a do-not-disturb / do-not-contact tag. */
@@ -67,6 +70,7 @@ export function checkAutoSend(f: SendFacts): SendVerdict {
   if (f.sentTodayInWorkspace >= f.dailyCap) return no('daily_cap', `The daily limit of ${f.dailyCap} automatic messages is reached.`)
   const channel = f.channel ?? 'whatsapp'
   if (f.kind === 'template' && channel !== 'whatsapp') return no('template_whatsapp_only', TEMPLATE_WHATSAPP_ONLY_REASON)
+  if (channel === 'email' && f.hasEmail === false) return no('no_email', NO_EMAIL_REASON)
   if (needsCustomerStart(channel) && f.customerStarted !== true) {
     return no('customer_not_started', `The customer has not written on ${channelLabel(channel)}, so the agent does not start the conversation.`)
   }

@@ -11,22 +11,41 @@
  * finds the claim taken and does nothing.
  */
 import { capabilitiesOf, type AgentMode } from './modes'
-import { checkAutoSend, type SendFacts } from './limits'
+import { checkAutoSend, NO_EMAIL_REASON, type SendFacts } from './limits'
 import { nextBestAction, planSteps, type LeadFacts, type PlanStep } from './plan'
+import { NO_TEMPLATE_REASON } from './channels'
 import type { Assessment, Score } from './assess'
 
 export type LogStatus = 'suggested' | 'done' | 'draft' | 'approved' | 'rejected' | 'sent' | 'skipped'
 
+/** A message to the team that the agent wants to raise. The real sender (deps.ts) adds the lead, chat, first name and channel. */
+export interface AgentAlertRequest {
+  kind: 'stuck' | 'needs_advice' | 'error'
+  title: string
+  why: string
+  /** One or two concrete things the team can do. */
+  actions: string[]
+  /** The customer has been waiting since they last wrote. */
+  sinceCustomer?: boolean
+  /** About the whole workspace, not one lead (the AI budget): no lead in the alert, once per day. */
+  workspaceWide?: boolean
+}
+
 export interface RunDeps {
   /** The channel of the chat messages go out on (absent = WhatsApp). Recorded in the draft and send payloads. */
   channel?: string
+  /** The chat messages go out on. Recorded in the draft so a staff Approve sends on that same chat. */
+  conversationId?: string | null
+  /** Tells the team on Telegram / WhatsApp (when the business switched it on). Never throws; a failure must not stop the run. */
+  alert?(a: AgentAlertRequest): Promise<void>
   /** Claims a log row; null when this lead+action+day already has one. */
   claim(a: { action: string; status: LogStatus; reason: string; payload?: Record<string, unknown> }): Promise<string | null>
   finish(id: string, status: LogStatus, reason?: string, payload?: Record<string, unknown>): Promise<void>
   /** One AI call (cached by the caller for the run). 'budget' = spend limit reached. */
   assess(wantDraft: boolean): Promise<Assessment | 'budget' | null>
   // internal writes — never called in suggest mode
-  assign(): Promise<{ userId: string; name: string; reason: string } | null>
+  /** null = could not assign. userId null = the workspace's setting is to leave new leads in the pool; `reason` says so. */
+  assign(): Promise<{ userId: string; name: string; reason: string } | { userId: null; reason: string } | null>
   setScore(score: Score): Promise<void>
   createFollowUp(a: { title: string; note: string }): Promise<{ dueText: string } | null>
   nudge(a: { topic: string; text: string }): Promise<void>
@@ -46,7 +65,26 @@ export interface RunDeps {
 }
 
 export interface TemplateSend { name: string; params: string[]; language?: string | null }
-export type TemplateChoice = { ok: true; name: string; language: string | null; params: string[]; text: string } | { ok: false; reason: string }
+export type TemplateFailure = 'outside_window' | 'template_whatsapp_only' | 'no_template'
+export type TemplateChoice =
+  | { ok: true; name: string; language: string | null; params: string[]; text: string }
+  | { ok: false; reason: string; code?: TemplateFailure }
+
+/** The sends the agent skipped because of a channel's rules: a person may want to step in. */
+const ADVICE: Record<string, { title: string; actions: string[] }> = {
+  outside_window: {
+    title: 'Cannot message this customer now',
+    actions: ['Reach them another way, for example a phone call.', 'Reply as soon as they write again.'],
+  },
+  template_whatsapp_only: {
+    title: 'Cannot message this customer now',
+    actions: ['Message the customer yourself on that channel.'],
+  },
+  no_template: {
+    title: 'No follow-up template to send',
+    actions: ['Choose a follow-up template in Settings → AI Agents → Lead AI.', 'Or message the customer yourself.'],
+  },
+}
 
 export interface RunResult {
   /** Actions logged in this run, by action name and final status. */
@@ -63,6 +101,21 @@ export async function runLead(mode: AgentMode, facts: LeadFacts, d: RunDeps): Pr
 
   const log = (action: string, status: LogStatus) => out.logged.push({ action, status })
   const channel = d.channel ?? 'whatsapp'
+  // The chat is recorded in drafts, so a staff Approve sends on the chat the draft was written for.
+  const chatRef: Record<string, unknown> = d.conversationId ? { channel, conversation_id: d.conversationId } : { channel }
+  /** Alerts are a courtesy: whatever goes wrong with one, the run goes on. */
+  const tell = async (a: AgentAlertRequest) => {
+    if (!d.alert) return
+    try {
+      await d.alert(a)
+    } catch (err) {
+      console.error('[lead-agent] alert failed:', err instanceof Error ? err.message : err)
+    }
+  }
+  const adviceFor = async (code: string, why: string) => {
+    const a = ADVICE[code]
+    if (a) await tell({ kind: 'needs_advice', title: a.title, why, actions: a.actions })
+  }
 
   // ── Suggest: one card, plus the rating if it can be worked out. No writes. ──
   if (!caps.writesInternally) {
@@ -95,6 +148,14 @@ export async function runLead(mode: AgentMode, facts: LeadFacts, d: RunDeps): Pr
     if (assessment === undefined) {
       const wantDraft = hasDraftStep && (await isOutwardOpen()) && (await getBase()).windowOpen
       assessment = await d.assess(wantDraft)
+      if (assessment === 'budget') {
+        await tell({
+          kind: 'needs_advice', workspaceWide: true,
+          title: 'The AI budget is used up',
+          why: 'The monthly AI budget is used up, so the Lead AI agent cannot rate leads or write messages.',
+          actions: ['Raise the AI budget in Settings → AI.', 'Or wait for next month: assigning and follow-ups still work.'],
+        })
+      }
     }
     return assessment
   }
@@ -111,6 +172,7 @@ export async function runLead(mode: AgentMode, facts: LeadFacts, d: RunDeps): Pr
         if (!id) return
         const who = await d.assign()
         if (!who) return skip(id, 'assign', 'Nobody is available to take it right now, so it stays in the pool.')
+        if (!who.userId) return skip(id, 'assign', who.reason)
         await d.finish(id, 'done', who.reason, { user_id: who.userId })
         await d.timeline('Agent assigned this lead', `Why: ${who.reason}`)
         { log('assign', 'done'); return }
@@ -142,11 +204,24 @@ export async function runLead(mode: AgentMode, facts: LeadFacts, d: RunDeps): Pr
         if (!id) return
         await d.nudge({ topic: step.topic ?? 'cold', text: step.why })
         await d.timeline('Agent nudged the owner', `Why: ${step.why}`)
-        { log('nudge', 'done'); return }
+        log('nudge', 'done')
+        // A customer waiting for a person, or a lead past the overdue limit: tell the team on Telegram / WhatsApp too.
+        if (step.topic === 'waiting') {
+          await tell({
+            kind: 'stuck', sinceCustomer: true, title: 'A customer is waiting for a reply', why: step.why,
+            actions: ['Open the chat and reply to the customer.', 'If it is not yours, hand the lead to a colleague.'],
+          })
+        } else if (step.topic === 'sla') {
+          await tell({
+            kind: 'stuck', title: 'A lead is overdue', why: step.why,
+            actions: ['Open the lead and contact the customer.', 'If the lead is dead, mark it lost.'],
+          })
+        }
+        return
       }
       case 'draft_message': {
         if (!(await isOutwardOpen())) return
-        const id = await d.claim({ action: 'draft_message', status: 'draft', reason: step.why, payload: { channel } })
+        const id = await d.claim({ action: 'draft_message', status: 'draft', reason: step.why, payload: chatRef })
         if (!id) {
           // Already drafted today. Autopilot may still send a draft that was held only for the team's hours.
           if (!caps.sendsMessages) return
@@ -155,17 +230,24 @@ export async function runLead(mode: AgentMode, facts: LeadFacts, d: RunDeps): Pr
           return
         }
         const b = await getBase()
+        // Email needs an address. Nothing to write, nothing to throw: skip with the reason.
+        if (channel === 'email' && b.hasEmail === false) return skip(id, 'draft_message', NO_EMAIL_REASON)
         let payload: Record<string, unknown>
         if (b.windowOpen) {
           const a = await getAssessment()
           if (a === 'budget') return skip(id, 'draft_message', 'The monthly AI budget is used up.')
           if (!a || !a.draft) return skip(id, 'draft_message', 'No safe message could be written for this lead.')
-          payload = { text: a.draft, kind: 'text', language: a.language, channel }
+          payload = { text: a.draft, kind: 'text', language: a.language, ...chatRef }
         } else {
           // Outside 24 hours only an approved template can go out, so that is the draft.
           const tpl = await d.followUpTemplate()
-          if (!tpl.ok) return skip(id, 'draft_message', tpl.reason)
-          payload = { kind: 'template', template: tpl.name, template_language: tpl.language, params: tpl.params, text: tpl.text, channel }
+          if (!tpl.ok) {
+            await skip(id, 'draft_message', tpl.reason)
+            const code = tpl.code ?? (tpl.reason === NO_TEMPLATE_REASON ? 'no_template' : undefined)
+            if (code) await adviceFor(code, tpl.reason)
+            return
+          }
+          payload = { kind: 'template', template: tpl.name, template_language: tpl.language, params: tpl.params, text: tpl.text, ...chatRef }
         }
         await d.finish(id, 'draft', step.why, payload)
         log('draft_message', 'draft')
@@ -193,12 +275,13 @@ export async function runLead(mode: AgentMode, facts: LeadFacts, d: RunDeps): Pr
     const verdict = checkAutoSend({ ...(await getBase()), mode, kind })
     if (!verdict.allow) {
       await d.finish(draftId, 'draft', verdict.reason, { ...payload, held: verdict.code })
+      await adviceFor(verdict.code, verdict.reason)
       return
     }
     // Take the draft before anything leaves: a person clicking Approve at the same moment finds it taken.
     if (!(await d.claimDraft(draftId))) return
     // Claim the send in the log too, so it can only leave once.
-    const sent = await d.claim({ action: 'send_message', status: 'sent', reason: why, payload: { text, kind, channel } })
+    const sent = await d.claim({ action: 'send_message', status: 'sent', reason: why, payload: { text, kind, ...chatRef } })
     if (!sent) {
       await d.finish(draftId, 'draft')
       return
@@ -209,10 +292,15 @@ export async function runLead(mode: AgentMode, facts: LeadFacts, d: RunDeps): Pr
     } catch (err) {
       await d.finish(sent, 'skipped', 'The message could not be sent.', { error: err instanceof Error ? err.message.slice(0, 200) : 'failed' })
       await d.finish(draftId, 'draft', 'The message could not be sent, so it is kept for your team.', payload)
+      await tell({
+        kind: 'error', title: 'A follow-up could not be sent',
+        why: 'The message to the customer could not be sent. It is kept as a draft for your team.',
+        actions: ['Open the lead and send the message yourself.', 'If it keeps happening, tell your admin.'],
+      })
       return
     }
     // The channel it really went out on (a draft held for hours may have been written on another chat).
-    const sentPayload: Record<string, unknown> = { ...payload, channel }
+    const sentPayload: Record<string, unknown> = { ...payload, ...chatRef }
     delete sentPayload.held
     await d.finish(draftId, 'sent', why, sentPayload)
     await d.timeline('Agent sent a follow-up', `Why: ${why}`)

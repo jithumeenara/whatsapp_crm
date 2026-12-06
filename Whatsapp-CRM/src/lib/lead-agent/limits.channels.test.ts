@@ -45,8 +45,17 @@ describe('channel rules', () => {
     expect(code({ channel: 'website' })).toBe('customer_not_started')
   })
 
-  it('email: allowed as plain text', () => {
-    expect(code({ channel: 'email' })).toBe('allow')
+  it('email: allowed as plain text, but only in a conversation the customer wrote in (never a cold email)', () => {
+    expect(code({ channel: 'email', customerStarted: true })).toBe('allow')
+    expect(code({ channel: 'email', customerStarted: false })).toBe('customer_not_started')
+    expect(code({ channel: 'email' })).toBe('customer_not_started')
+  })
+
+  it('email: a contact with no email address cannot be written to (no_email), even if the customer wrote', () => {
+    expect(code({ channel: 'email', customerStarted: true, hasEmail: false })).toBe('no_email')
+    expect(code({ channel: 'email', customerStarted: true, hasEmail: true })).toBe('allow')
+    // The flag means nothing on other channels.
+    expect(code({ channel: 'telegram', customerStarted: true, hasEmail: false })).toBe('allow')
   })
 
   it('every older hard limit still applies on every channel', () => {

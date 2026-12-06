@@ -20,7 +20,11 @@ const h = vi.hoisted(() => ({
   waText: [] as Array<Record<string, unknown>>,
   waTpl: [] as Array<Record<string, unknown>>,
   otherText: [] as Array<Record<string, unknown>>,
-  routingRows: [] as Array<{ step_config: unknown }>,
+  assignMethod: 'round_robin' as string,
+  assignUserId: null as string | null,
+  memberFound: true,
+  memberWheres: [] as Array<Record<string, unknown>>,
+  automationStepReads: 0,
   chooseArgs: [] as Array<Record<string, unknown>>,
   recorded: [] as Array<Record<string, unknown>>,
   templateCount: 1,
@@ -29,17 +33,39 @@ const h = vi.hoisted(() => ({
 vi.mock('@/lib/db', () => ({
   prisma: {
     conversation: { findMany: (a: { where: Record<string, unknown> }) => { h.convWheres.push(a.where); return Promise.resolve(h.convs) } },
-    message: { findMany: () => Promise.resolve(h.msgs) },
+    // Honours the where, order and take, so a mixed window of other chats' rows cannot hide a bug.
+    message: {
+      findMany: (a: { where: { conversation_id?: { in?: string[] }; sender_type?: { in?: string[] } }; take?: number }) => {
+        const ids = a.where.conversation_id?.in
+        const kinds = a.where.sender_type?.in
+        const rows = (h.msgs as Msg[])
+          .filter((m) => (!ids || ids.includes(m.conversation_id)) && (!kinds || kinds.includes(m.sender_type)))
+          .sort((x, y) => y.created_at.getTime() - x.created_at.getTime())
+        return Promise.resolve(a.take ? rows.slice(0, a.take) : rows)
+      },
+      groupBy: (a: { where: { conversation_id?: { in?: string[] }; sender_type?: string } }) => {
+        const ids = a.where.conversation_id?.in
+        const best = new Map<string, Date>()
+        for (const m of h.msgs as Msg[]) {
+          if ((ids && !ids.includes(m.conversation_id)) || (a.where.sender_type && m.sender_type !== a.where.sender_type)) continue
+          const cur = best.get(m.conversation_id)
+          if (!cur || m.created_at > cur) best.set(m.conversation_id, m.created_at)
+        }
+        return Promise.resolve([...best].map(([conversation_id, at]) => ({ conversation_id, _max: { created_at: at } })))
+      },
+    },
     followUp: { count: () => Promise.resolve(0) },
     leadSettings: { findUnique: () => Promise.resolve(null) },
     leadAgentAction: { count: () => Promise.resolve(0), findMany: () => Promise.resolve([]) },
-    contact: { findFirst: () => Promise.resolve({ name: 'Anu Menon', opt_in_status: 'opted_in' }) },
+    contact: { findFirst: () => Promise.resolve({ name: 'Anu Menon', opt_in_status: 'opted_in', email: 'anu@example.com' }) },
     contactTag: { count: () => Promise.resolve(0) },
     messageTemplate: {
       findFirst: () => Promise.resolve({ body_text: 'Hi {{1}}, still here.' }),
       count: () => Promise.resolve(h.templateCount),
     },
-    automationStep: { findMany: () => Promise.resolve(h.routingRows) },
+    // The old way: reading the method from an automation step. Must never be used again.
+    automationStep: { findMany: () => { h.automationStepReads++; return Promise.resolve([]) } },
+    profile: { findFirst: (a: { where: Record<string, unknown> }) => { h.memberWheres.push(a.where); return Promise.resolve(h.memberFound ? { user_id: 'x' } : null) } },
   },
 }))
 vi.mock('@/lib/ai/human-date', () => ({ businessTimezone: () => Promise.resolve('Asia/Kolkata') }))
@@ -71,9 +97,10 @@ const lead = {
   id: 'l1', account_id: 'acc', user_id: 'creator', title: 'Enquiry', status: 'new', score: 'warm', assigned_to: 'owner1',
   contact_id: 'ct1', updated_at: hoursAgo(100), converted_at: null as Date | null, lost_at: null as Date | null, source: 'website', notes: null,
 }
-const settings = { mode: 'autopilot' as const, dailyCap: 50, template: 'follow_up', templateLanguage: 'en' }
+const baseSettings = { mode: 'autopilot' as const, dailyCap: 50, template: 'follow_up', templateLanguage: 'en' }
 
 async function setup(convs: Conv[], msgs: Msg[]) {
+  const settings = { ...baseSettings, assignMethod: h.assignMethod as never, assignUserId: h.assignUserId }
   h.convs = convs
   h.msgs = msgs
   const { chat } = await gatherFacts(lead, 'acc', NOW, 'Asia/Kolkata')
@@ -88,7 +115,8 @@ async function verdict(convs: Conv[], msgs: Msg[], kind: 'text' | 'template' = '
 
 beforeEach(() => {
   h.convs = []; h.msgs = []; h.convWheres = []; h.waText = []; h.waTpl = []; h.otherText = []
-  h.routingRows = []; h.chooseArgs = []; h.recorded = []; h.templateCount = 1
+  h.assignMethod = 'round_robin'; h.assignUserId = null; h.memberFound = true; h.memberWheres = []; h.automationStepReads = 0
+  h.chooseArgs = []; h.recorded = []; h.templateCount = 1
 })
 
 describe('reading the lead\'s chats', () => {
@@ -110,12 +138,57 @@ describe('reading the lead\'s chats', () => {
   })
 
   it('the window is the one of the chat we send on, not of another channel', async () => {
-    // WhatsApp wrote 1 hour ago, but the chat we would send on is Instagram, silent for 40 hours.
+    // Instagram is the chat the customer wrote in last, 40 hours ago. WhatsApp is older still: its age is not the window.
     const { f } = await verdict(
       [{ id: 'ig1', channel: 'instagram' }, { id: 'wa1', channel: 'whatsapp' }],
-      [msg('wa1', 'customer', 1), msg('ig1', 'bot', 39), msg('ig1', 'customer', 40)],
+      [msg('wa1', 'customer', 60), msg('ig1', 'bot', 39), msg('ig1', 'customer', 40)],
     )
+    expect(f.channel).toBe('instagram')
     expect(f.windowOpen).toBe(false)
+  })
+
+  it('sends on the chat the CUSTOMER wrote in last, not the one with the newest message of any kind', async () => {
+    // Staff emailed yesterday (newest last_message_at), the customer wrote on WhatsApp 2 hours ago.
+    const { chat, deps } = await setup(
+      [{ id: 'em1', channel: 'email' }, { id: 'wa1', channel: 'whatsapp' }],
+      [msg('em1', 'agent', 20), msg('em1', 'customer', 200), msg('wa1', 'customer', 2)],
+    )
+    expect(chat.conversationId).toBe('wa1')
+    expect(chat.channel).toBe('whatsapp')
+    expect(deps.channel).toBe('whatsapp')
+    expect((await deps.sendFacts('text')).windowOpen).toBe(true)
+  })
+
+  it('no chat has a customer message: the most recently active chat (tie-break by last_message_at)', async () => {
+    const { chat } = await setup(
+      [{ id: 'ig1', channel: 'instagram' }, { id: 'wa1', channel: 'whatsapp' }],
+      [msg('ig1', 'bot', 3), msg('wa1', 'bot', 50)],
+    )
+    expect(chat.conversationId).toBe('ig1')
+    expect(chat.sendLastCustomerAt).toBeNull()
+  })
+
+  it('the send chat last customer message comes from its own query, not from the 60 newest mixed rows', async () => {
+    // 70 agent messages in the chat bury the customer message (10 hours old) out of the 60-row window.
+    const rows: Msg[] = []
+    for (let i = 0; i < 70; i++) rows.push(msg('wa1', 'agent', 0.1 + i * 0.01))
+    rows.push(msg('wa1', 'customer', 10))
+    rows.push(msg('tg1', 'customer', 100))
+    const convs = [{ id: 'wa1', channel: 'whatsapp' }, { id: 'tg1', channel: 'telegram' }]
+    const { chat, deps } = await setup(convs, rows)
+    expect(chat.conversationId).toBe('wa1')
+    expect(chat.sendLastCustomerAt?.getTime()).toBe(hoursAgo(10).getTime())
+    const f = await deps.sendFacts('text')
+    expect(f.windowOpen).toBe(true)
+    expect(f.customerStarted).toBe(true)
+  })
+
+  it('the customer newest message anywhere is not lost when another chat floods the window', async () => {
+    const rows: Msg[] = []
+    for (let i = 0; i < 70; i++) rows.push(msg('em1', 'agent', 0.1 + i * 0.01))
+    rows.push(msg('wa1', 'customer', 5))
+    const { chat } = await setup([{ id: 'em1', channel: 'email' }, { id: 'wa1', channel: 'whatsapp' }], rows)
+    expect(chat.lastCustomerAt?.getTime()).toBe(hoursAgo(5).getTime())
   })
 })
 
@@ -200,46 +273,67 @@ describe('WhatsApp is unchanged', () => {
   })
 })
 
-describe('assigning follows the routing method the workspace chose', () => {
-  const step = (cfg: Record<string, unknown>) => ({ step_config: cfg })
+describe('assigning follows the Lead AI agent own "Who gets new leads" setting', () => {
+  const MEMBER = '22222222-2222-4222-8222-222222222222'
 
-  it('least_busy configured: passes least_busy and records it', async () => {
-    h.routingRows = [step({ assign_method: 'least_busy', team_user_ids: ['11111111-1111-4111-8111-111111111111'] })]
+  it('round robin by default', async () => {
     const { deps } = await setup([], [])
     await deps.assign()
-    expect(h.chooseArgs[0]).toMatchObject({ accountId: 'acc', method: 'least_busy', scope: 'lead-agent', teamUserIds: ['11111111-1111-4111-8111-111111111111'] })
-    expect(h.recorded[0]).toMatchObject({ method: 'least_busy', recordType: 'lead', recordId: 'l1', source: 'lead_agent' })
+    expect(h.chooseArgs[0]).toMatchObject({ accountId: 'acc', method: 'round_robin', scope: 'lead-agent' })
+    expect(h.recorded[0]).toMatchObject({ method: 'round_robin', recordType: 'lead', recordId: 'l1', source: 'lead_agent' })
   })
 
-  it('specific configured: passes the named person', async () => {
-    h.routingRows = [step({ assign_method: 'specific', assign_to: '22222222-2222-4222-8222-222222222222' })]
+  it('least busy: passes least_busy and records it', async () => {
+    h.assignMethod = 'least_busy'
     const { deps } = await setup([], [])
     await deps.assign()
-    expect(h.chooseArgs[0]).toMatchObject({ method: 'specific', userId: '22222222-2222-4222-8222-222222222222' })
+    expect(h.chooseArgs[0]).toMatchObject({ method: 'least_busy' })
+    expect(h.recorded[0]).toMatchObject({ method: 'least_busy' })
+  })
+
+  it('one person: that user, when they are a member of THIS account (checked with account_id)', async () => {
+    h.assignMethod = 'specific'; h.assignUserId = MEMBER
+    const { deps } = await setup([], [])
+    await deps.assign()
+    expect(h.memberWheres[0]).toMatchObject({ account_id: 'acc', user_id: MEMBER })
+    expect(h.chooseArgs[0]).toMatchObject({ method: 'specific', userId: MEMBER })
     expect(h.recorded[0]).toMatchObject({ method: 'specific' })
   })
 
-  it('older automations that stored only assign_to as a person mean specific', async () => {
-    h.routingRows = [step({ assign_to: '22222222-2222-4222-8222-222222222222' })]
-    const { deps } = await setup([], [])
-    await deps.assign()
-    expect(h.chooseArgs[0]).toMatchObject({ method: 'specific' })
-  })
-
-  it('nothing configured: round robin', async () => {
+  it('one person who is no longer an active member (or sits in another account): falls back to round robin', async () => {
+    h.assignMethod = 'specific'; h.assignUserId = MEMBER; h.memberFound = false
     const { deps } = await setup([], [])
     await deps.assign()
     expect(h.chooseArgs[0]).toMatchObject({ method: 'round_robin' })
-    expect(h.recorded[0]).toMatchObject({ method: 'round_robin' })
+    expect(h.chooseArgs[0]).not.toHaveProperty('userId')
   })
 
-  it('an invalid method, "pool", or "specific" with no valid person falls back to round robin', async () => {
-    for (const cfg of [{ assign_method: 'banana' }, { assign_method: 'pool' }, { assign_method: 'specific', assign_to: 'not-a-uuid' }, {}]) {
-      h.routingRows = [step(cfg)]; h.chooseArgs = []; h.recorded = []
-      const { deps } = await setup([], [])
-      await deps.assign()
-      expect(h.chooseArgs[0], JSON.stringify(cfg)).toMatchObject({ method: 'round_robin' })
-      expect(h.recorded[0]).toMatchObject({ method: 'round_robin' })
-    }
+  it('one person chosen but no person stored: round robin', async () => {
+    h.assignMethod = 'specific'; h.assignUserId = null
+    const { deps } = await setup([], [])
+    await deps.assign()
+    expect(h.chooseArgs[0]).toMatchObject({ method: 'round_robin' })
+  })
+
+  it('leave in the pool: nobody is chosen, nothing recorded, and the reason says it was the setting', async () => {
+    h.assignMethod = 'pool'
+    const { deps } = await setup([], [])
+    const r = await deps.assign()
+    expect(r).toMatchObject({ userId: null, reason: expect.stringMatching(/pool by setting/i) })
+    expect(h.chooseArgs).toHaveLength(0)
+    expect(h.recorded).toHaveLength(0)
+  })
+
+  it('an unknown stored method is round robin', async () => {
+    h.assignMethod = 'banana'
+    const { deps } = await setup([], [])
+    await deps.assign()
+    expect(h.chooseArgs[0]).toMatchObject({ method: 'round_robin' })
+  })
+
+  it('never reads an automation step: editing an automation cannot change the agent', async () => {
+    const { deps } = await setup([], [])
+    await deps.assign()
+    expect(h.automationStepReads).toBe(0)
   })
 })

@@ -3,6 +3,7 @@
  * this is started from server.ts.
  */
 import { prisma } from '@/lib/db'
+import { normalizeAssignMethod } from './routing'
 import { normalizeDailyCap, normalizeMode, type AgentMode } from './modes'
 import type { LogStatus } from './run'
 
@@ -11,9 +12,12 @@ export interface AgentSettings {
   dailyCap: number
   template: string | null
   templateLanguage: string | null
+  /** Who gets new leads: round_robin | least_busy | specific | pool (see routing.ts). */
+  assignMethod: string
+  assignUserId: string | null
 }
 
-export const OFF_SETTINGS: AgentSettings = { mode: 'off', dailyCap: 50, template: null, templateLanguage: null }
+export const OFF_SETTINGS: AgentSettings = { mode: 'off', dailyCap: 50, template: null, templateLanguage: null, assignMethod: 'round_robin', assignUserId: null }
 
 export async function getAgentSettings(accountId: string): Promise<AgentSettings> {
   try {
@@ -24,6 +28,8 @@ export async function getAgentSettings(accountId: string): Promise<AgentSettings
       dailyCap: normalizeDailyCap(row.daily_send_cap),
       template: row.follow_up_template,
       templateLanguage: row.follow_up_template_language,
+      assignMethod: normalizeAssignMethod(row.assign_method),
+      assignUserId: row.assign_user_id,
     }
   } catch (err) {
     // A table that is not migrated yet means "off", never an error on every lead page.

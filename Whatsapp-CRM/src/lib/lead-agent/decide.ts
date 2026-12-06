@@ -10,6 +10,8 @@ import { buildDeps, gatherFacts, LEAD_SELECT } from './deps'
 import { getAgentSettings } from './store'
 import { normalizeMode } from './modes'
 import { chatBelongsToSomeoneElse } from './scope'
+import { channelLabel, needsCustomerStart, normalizeChannel } from './channels'
+import { NO_EMAIL_REASON } from './limits'
 
 export const MAX_APPROVED_TEXT = 1000
 
@@ -37,11 +39,11 @@ async function loadForAction(accountId: string, actionId: string, who: Who) {
   return { action, lead }
 }
 
-async function context(accountId: string, lead: Awaited<ReturnType<typeof loadForAction>>['lead'], actorUserId?: string) {
+async function context(accountId: string, lead: Awaited<ReturnType<typeof loadForAction>>['lead'], actorUserId?: string, forced?: { conversationId?: string | null; channel?: string | null }) {
   const now = new Date()
   const tz = await businessTimezone(accountId)
   const settings = await getAgentSettings(accountId)
-  const { chat } = await gatherFacts(lead, accountId, now, tz)
+  const { chat } = await gatherFacts(lead, accountId, now, tz, forced)
   const deps = await buildDeps({ lead, settings, mode: normalizeMode(settings.mode), now, tz, chat, actorUserId })
   return { deps, settings, chat, now }
 }
@@ -49,7 +51,7 @@ async function context(accountId: string, lead: Awaited<ReturnType<typeof loadFo
 export async function approveDraft(accountId: string, actionId: string, who: Who, editedText?: string | null): Promise<{ sent: true }> {
   const { action, lead } = await loadForAction(accountId, actionId, who)
   if (action.action !== 'draft_message') throw new DecideError('That is not a message draft.', 400)
-  const payload = (action.payload ?? {}) as { text?: unknown; kind?: unknown; template?: unknown; params?: unknown; template_language?: unknown }
+  const payload = (action.payload ?? {}) as { text?: unknown; kind?: unknown; template?: unknown; params?: unknown; template_language?: unknown; channel?: unknown; conversation_id?: unknown }
   const isTemplate = payload.kind === 'template'
   const shown = typeof payload.text === 'string' ? payload.text.trim() : ''
   let text: string
@@ -79,11 +81,29 @@ export async function approveDraft(accountId: string, actionId: string, who: Who
   let deps: Awaited<ReturnType<typeof context>>['deps']
   let kind: 'text' | 'template'
   try {
-    const c = await context(accountId, lead, who.userId)
+    // The chat the draft was written for — never "whatever chat is newest now". Drafts from before channels were
+    // recorded are WhatsApp drafts.
+    const c = await context(accountId, lead, who.userId, {
+      conversationId: typeof payload.conversation_id === 'string' ? payload.conversation_id : null,
+      channel: normalizeChannel(typeof payload.channel === 'string' ? payload.channel : null),
+    })
     deps = c.deps
+    if (c.chat.conversationId === null) {
+      throw new DecideError('The chat this message was written for is no longer there, so it cannot be sent. Reject it, and the agent can write a new draft.', 409)
+    }
     const facts = await deps.sendFacts('text')
+    const channel = normalizeChannel(facts.channel)
     // STOP means stop — inside the 24-hour window too.
     if (facts.optInStatus === 'opted_out') throw new DecideError('This person asked to stop messages, so nothing can be sent.', 409)
+    if (facts.doNotDisturb) throw new DecideError('This person is marked do-not-disturb, so nothing can be sent.', 409)
+    if (isTemplate && channel !== 'whatsapp') {
+      throw new DecideError(`Templates exist only on WhatsApp, and this chat is on ${channelLabel(channel)}. Reject this draft.`, 409)
+    }
+    // Telegram, website and email: the agent never starts a conversation, and neither does an Approve of its draft.
+    if (needsCustomerStart(channel) && facts.customerStarted !== true) {
+      throw new DecideError(`The customer has not written on ${channelLabel(channel)}, so this message cannot be sent. Reject it.`, 409)
+    }
+    if (channel === 'email' && facts.hasEmail === false) throw new DecideError(NO_EMAIL_REASON, 409)
     if (isTemplate) {
       kind = 'template'
       const params = Array.isArray(payload.params) ? payload.params.filter((p): p is string => typeof p === 'string') : []
@@ -96,6 +116,10 @@ export async function approveDraft(accountId: string, actionId: string, who: Who
       kind = 'text'
       // The window closed since the draft was written: a text can no longer go out, and the text is never swapped for a template.
       if (!facts.windowOpen) {
+        // Instagram and Messenger have no template to fall back on: Meta allows nothing until the customer writes again.
+        if (channel === 'instagram' || channel === 'facebook') {
+          throw new DecideError(`More than 24 hours since the customer wrote on ${channelLabel(channel)} — Meta allows no message now. Reply when they write again.`, 409)
+        }
         throw new DecideError('The customer last wrote over 24 hours ago, so this text can no longer be sent. Reject it, and the agent can write a new draft with the approved template.', 409)
       }
       await deps.send('text', text)
@@ -155,6 +179,7 @@ export async function applySuggestion(accountId: string, actionId: string, who: 
     } else if (action.action === 'next_action' && payload.step === 'assign') {
       const who2 = await deps.assign()
       if (!who2) throw new DecideError('Nobody is available to take it right now.', 409)
+      if (!who2.userId) throw new DecideError('The agent is set to leave new leads in the pool (Settings → AI Agents → Lead AI), so nobody was assigned.', 409)
       await deps.timeline('Assigned (agent suggestion applied)', `Why: ${who2.reason}`)
       done = `Assigned to ${who2.name}.`
     } else if (action.action === 'next_action' && payload.step === 'follow_up') {

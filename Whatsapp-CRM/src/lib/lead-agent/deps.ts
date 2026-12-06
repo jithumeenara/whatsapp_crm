@@ -16,12 +16,15 @@ import { recordAiUsage } from '@/lib/ai/usage'
 import { chooseAssignee, recordAssignment } from '@/lib/agents/assign'
 import { claimIfUnassigned } from '@/lib/leads/claim'
 import { hoursUntouched } from '@/lib/leads/sla'
+import { loadProfile } from '@/lib/ai-agents/profile-store'
+import { profilePromptBlock } from '@/lib/ai-agents/profile'
 import { assessSystemPrompt, assessUserMessage, parseAssessment, type Assessment } from './assess'
 import { claimAction, finishAction } from './store'
-import { AGENT_CHANNELS, hasReplyWindow, normalizeChannel, outsideWindowReason, TEMPLATE_WHATSAPP_ONLY_REASON, type AgentChannel } from './channels'
-import { configuredLeadRouting } from './routing'
+import { capabilitiesOf } from './modes'
+import { AGENT_CHANNELS, hasReplyWindow, NO_TEMPLATE_REASON, normalizeChannel, outsideWindowReason, TEMPLATE_WHATSAPP_ONLY_REASON, type AgentChannel } from './channels'
+import { leadRouting } from './routing'
 import type { AgentSettings } from './store'
-import type { RunDeps, TemplateChoice } from './run'
+import type { AgentAlertRequest, RunDeps, TemplateChoice } from './run'
 import type { LeadFacts } from './plan'
 import type { AgentMode } from './modes'
 
@@ -64,42 +67,92 @@ interface ChatState {
   rows: Array<{ sender_type: string; content_text: string | null; transcript: string | null; content_type: string | null; media_filename: string | null; created_at: Date }>
 }
 
-async function readChat(accountId: string, contactId: string | null, now: Date): Promise<ChatState> {
+/** Which chat to read and send on, when it is not simply "where the customer wrote last" (a staff Approve sends on the chat the draft was written for). */
+export interface ForcedChat {
+  /** The conversation recorded in the draft. */
+  conversationId?: string | null
+  /** The channel recorded in the draft, for drafts that predate conversation ids. */
+  channel?: string | null
+}
+
+async function readChat(accountId: string, contactId: string | null, now: Date, forced?: ForcedChat): Promise<ChatState> {
   const empty: ChatState = { conversationId: null, customerMessages: 0, lastSender: null, lastAt: null, lastCustomerAt: null, humanActiveRecently: false, rows: [] }
   if (!contactId) return empty
-  // Every channel the agent can write on; the most recently active chat is the one it sends on.
-  const convs = await prisma.conversation.findMany({
+  // Every channel the agent can write on.
+  let candidates = await prisma.conversation.findMany({
     where: { account_id: accountId, contact_id: contactId, channel: { in: [...AGENT_CHANNELS] } },
     orderBy: { last_message_at: 'desc' },
     select: { id: true, channel: true },
-    take: 3,
+    take: 5,
   })
-  if (convs.length === 0) return empty
+  // A draft's own chat, even when it has since dropped out of the five most recent.
+  const wanted = forced?.conversationId
+  if (wanted && !candidates.some((c) => c.id === wanted)) {
+    const one = await prisma.conversation.findFirst({
+      where: { id: wanted, account_id: accountId, contact_id: contactId, channel: { in: [...AGENT_CHANNELS] } },
+      select: { id: true, channel: true },
+    })
+    if (one) candidates = [...candidates, one]
+  }
+  if (candidates.length === 0) return empty
+
+  // The newest message the CUSTOMER wrote, per chat — its own query, so other chats and our own
+  // messages can never push it out of a window of mixed rows.
+  const perChat = await prisma.message.groupBy({
+    by: ['conversation_id'],
+    where: { conversation_id: { in: candidates.map((c) => c.id) }, sender_type: 'customer', deleted_at: null },
+    _max: { created_at: true },
+  })
+  const customerAt = new Map<string, Date>()
+  for (const r of perChat) if (r._max.created_at) customerAt.set(r.conversation_id, r._max.created_at)
+
+  // The chat we send on: the one the customer wrote in last. Our own outbound messages (a staff email
+  // yesterday) do not count; last_message_at only breaks a tie, and decides when nobody has written.
+  let send = candidates[0]
+  if (forced?.conversationId) {
+    const f = candidates.find((c) => c.id === forced.conversationId)
+    if (!f) return empty
+    send = f
+  } else if (forced?.channel) {
+    const ch = normalizeChannel(forced.channel)
+    const f = candidates.find((c) => normalizeChannel(c.channel) === ch)
+    if (!f) return empty
+    send = f
+  } else {
+    for (const c of candidates) {
+      const at = customerAt.get(c.id)
+      const best = customerAt.get(send.id)
+      if (at && (!best || at > best)) send = c
+    }
+  }
+
+  // The transcript: the send chat first, then the next most recent chats.
+  const readIds = [send.id, ...candidates.filter((c) => c.id !== send.id).slice(0, 2).map((c) => c.id)]
   const rows = await prisma.message.findMany({
-    where: { conversation_id: { in: convs.map((c) => c.id) }, sender_type: { in: ['customer', 'agent', 'bot'] }, deleted_at: null },
+    where: { conversation_id: { in: readIds }, sender_type: { in: ['customer', 'agent', 'bot'] }, deleted_at: null },
     orderBy: { created_at: 'desc' },
     take: 60,
     select: { conversation_id: true, sender_type: true, content_text: true, transcript: true, content_type: true, media_filename: true, created_at: true },
   })
   const last = rows[0]
-  const lastCustomer = rows.find((r) => r.sender_type === 'customer')
-  const sendLastCustomer = rows.find((r) => r.sender_type === 'customer' && r.conversation_id === convs[0].id)
+  let lastCustomerAt: Date | null = null
+  for (const at of customerAt.values()) if (!lastCustomerAt || at > lastCustomerAt) lastCustomerAt = at
   return {
-    conversationId: convs[0].id,
-    channel: normalizeChannel(convs[0].channel),
-    sendLastCustomerAt: sendLastCustomer?.created_at ?? null,
+    conversationId: send.id,
+    channel: normalizeChannel(send.channel),
+    sendLastCustomerAt: customerAt.get(send.id) ?? null,
     customerMessages: rows.filter((r) => r.sender_type === 'customer').length,
     lastSender: last ? (last.sender_type as 'customer' | 'agent' | 'bot') : null,
     lastAt: last?.created_at ?? null,
-    lastCustomerAt: lastCustomer?.created_at ?? null,
+    lastCustomerAt,
     humanActiveRecently: rows.some((r) => r.sender_type === 'agent' && now.getTime() - r.created_at.getTime() < 7 * DAY),
     rows,
   }
 }
 
-export async function gatherFacts(lead: LeadRow, accountId: string, now: Date, tz: string): Promise<{ facts: LeadFacts; chat: ChatState }> {
+export async function gatherFacts(lead: LeadRow, accountId: string, now: Date, tz: string, forced?: ForcedChat): Promise<{ facts: LeadFacts; chat: ChatState }> {
   const [chat, pending, settings, qualifiedToday] = await Promise.all([
-    readChat(accountId, lead.contact_id, now),
+    readChat(accountId, lead.contact_id, now, forced),
     prisma.followUp.count({ where: { account_id: accountId, lead_id: lead.id, status: 'pending' } }),
     prisma.leadSettings.findUnique({ where: { account_id: accountId }, select: { sla_warn_hours: true, sla_breach_hours: true } }),
     prisma.leadAgentAction.count({ where: { account_id: accountId, lead_id: lead.id, action: 'qualify', day_key: dayKey(now, tz) } }),
@@ -128,7 +181,10 @@ export function firstNameOf(name: string | null | undefined): string | null {
   return /^\p{L}[\p{L}.'-]{1,20}$/u.test(t) && !/\d/.test(t) ? t : null
 }
 
-export const NO_TEMPLATE_REASON = 'Outside 24 hours only an approved template can be sent — choose a follow-up template in Settings → AI Agents'
+export { NO_TEMPLATE_REASON }
+
+/** Workspace-wide alerts (the AI budget, an AI outage) go out once per business day; this process remembers having tried. */
+const workspaceAlertDay = new Map<string, string>()
 
 export async function buildDeps(args: {
   lead: LeadRow
@@ -171,8 +227,36 @@ export async function buildDeps(args: {
   // When the customer last wrote in the chat we send on (older callers pass only lastCustomerAt).
   const customerAt = chat.sendLastCustomerAt !== undefined ? chat.sendLastCustomerAt : chat.lastCustomerAt
 
+  /** Tells the team. Waits for working hours like every staff-facing message, and never throws. */
+  const alertTeam = async (a: AgentAlertRequest & { oncePerDay?: boolean }): Promise<void> => {
+    try {
+      if (!(args.teamOpen ?? (await teamHoursNow(accountId, now)).open)) return
+      if (a.workspaceWide || a.oncePerDay) {
+        const memo = `${accountId}:${a.kind}`
+        if (workspaceAlertDay.get(memo) === today) return
+        workspaceAlertDay.set(memo, today)
+        if (workspaceAlertDay.size > 2000) workspaceAlertDay.clear()
+      }
+      const { sendAgentAlert } = await import('@/lib/ai-agents/alerts')
+      await sendAgentAlert({
+        accountId, agentKey: 'lead', kind: a.kind, title: a.title, text: a.why, actions: a.actions, now,
+        ...(a.workspaceWide
+          ? { leadId: null, conversationId: null }
+          : {
+              leadId: lead.id, conversationId: chat.conversationId, customerName: await firstName(), channel,
+              ...(a.sinceCustomer && chat.lastCustomerAt ? { since: chat.lastCustomerAt } : {}),
+            }),
+      })
+    } catch (err) {
+      console.error('[lead-agent] alert failed:', err instanceof Error ? err.message : err)
+    }
+  }
+  const alertsOn = capabilitiesOf(args.mode).writesInternally
+
   return {
     channel,
+    conversationId: chat.conversationId,
+    alert: (a) => alertTeam(a),
     claim: (a) => claimAction({ accountId, leadId: lead.id, dayKey: today, ...a }),
     finish: (id, status, reason, payload) => finishAction(accountId, id, status, reason, payload),
 
@@ -184,11 +268,17 @@ export async function buildDeps(args: {
       const t = buildSummaryTranscript(chat.rows)
       if (t.used === 0) return null
       const rules = await accuracyRulesFor(accountId)
+      // The business's own instructions (layer 2). Not saved, or the table not there yet: the prompt is what it always was.
+      const profile = await loadProfile(accountId, 'lead').catch((err) => {
+        console.error('[lead-agent] could not read the agent profile:', err instanceof Error ? err.message : err)
+        return null
+      })
+      const businessBlock = profilePromptBlock(profile)
       const started = Date.now()
       try {
         const res = await generateAiReplyWithFallback(
           { ...aiConfig, temperature: Math.min(aiConfig.temperature, 0.3), max_tokens: Math.min(aiConfig.max_tokens || 500, 500) },
-          assessSystemPrompt({ wantDraft, accuracyBlock: accuracyPromptBlock(rules), firstName: await firstName() }),
+          assessSystemPrompt({ wantDraft, accuracyBlock: accuracyPromptBlock(rules), firstName: await firstName(), ...(businessBlock ? { businessBlock } : {}) }),
           assessUserMessage({
             title: lead.title,
             fields: [`Source: ${lead.source}`, `Status: ${lead.status}`, `Current rating: ${lead.score}`, lead.notes ? `Notes: ${lead.notes.slice(0, 300)}` : ''].filter(Boolean),
@@ -202,17 +292,25 @@ export async function buildDeps(args: {
         return parseAssessment(res.reply ?? '', rules, wantDraft)
       } catch (err) {
         console.error('[lead-agent] AI call failed:', err instanceof Error ? err.message : err)
+        if (alertsOn) {
+          // One alert a day for the workspace: an outage hits every lead in the sweep.
+          await alertTeam({
+            kind: 'error', oncePerDay: true, title: 'The AI could not read a conversation',
+            why: 'The AI service did not answer, so the Lead AI agent could not rate leads or write messages just now. It tries again on the next round.',
+            actions: ['Check the AI provider and key in Settings → AI.', 'If it keeps happening, tell your admin.'],
+          })
+        }
         return null
       }
     },
 
     async assign() {
-      // The method the workspace chose for new leads (round robin when none); presence and hours are chooseAssignee's job.
-      const routing = await configuredLeadRouting(accountId)
+      // The agent's own "Who gets new leads" setting; presence and hours are chooseAssignee's job.
+      const routing = await leadRouting(accountId, settings)
+      if (routing.method === 'pool') return { userId: null, reason: 'Left in the pool by setting (Settings → AI Agents → Lead AI → Who gets new leads).' }
       const choice = await chooseAssignee({
         accountId, method: routing.method, scope: 'lead-agent',
         ...(routing.userId ? { userId: routing.userId } : {}),
-        ...(routing.teamUserIds ? { teamUserIds: routing.teamUserIds } : {}),
       })
       if (!choice.userId) return null
       // keepUpdatedAt: the agent's own claim must not make a stale lead look worked.
@@ -274,7 +372,7 @@ export async function buildDeps(args: {
     async sendFacts(kind) {
       const [team, contact, dnd, sentRows, tmpl] = await Promise.all([
         teamHoursNow(accountId, now),
-        lead.contact_id ? prisma.contact.findFirst({ where: { id: lead.contact_id, account_id: accountId }, select: { opt_in_status: true } }) : null,
+        lead.contact_id ? prisma.contact.findFirst({ where: { id: lead.contact_id, account_id: accountId }, select: { opt_in_status: true, email: true } }) : null,
         lead.contact_id
           ? prisma.contactTag.count({ where: { contact_id: lead.contact_id, tag: { account_id: accountId, name: { in: DND_TAG_NAMES, mode: 'insensitive' } } } })
           : 0,
@@ -294,6 +392,7 @@ export async function buildDeps(args: {
       return {
         channel,
         customerStarted: customerAt !== null,
+        ...(channel === 'email' ? { hasEmail: Boolean(contact?.email?.trim()) } : {}),
         optInStatus: contact?.opt_in_status ?? 'unknown',
         doNotDisturb: dnd > 0,
         leadStatus: lead.status,
@@ -320,7 +419,11 @@ export async function buildDeps(args: {
 
     async followUpTemplate(): Promise<TemplateChoice> {
       // Only WhatsApp has templates: on Instagram/Messenger outside 24 hours there is nothing to send, and the reason says so.
-      if (channel !== 'whatsapp') return { ok: false, reason: hasReplyWindow(channel) ? outsideWindowReason(channel) : TEMPLATE_WHATSAPP_ONLY_REASON }
+      if (channel !== 'whatsapp') {
+        return hasReplyWindow(channel)
+          ? { ok: false, reason: outsideWindowReason(channel), code: 'outside_window' }
+          : { ok: false, reason: TEMPLATE_WHATSAPP_ONLY_REASON, code: 'template_whatsapp_only' }
+      }
       if (!settings.template) return { ok: false, reason: NO_TEMPLATE_REASON }
       const t = await approvedTemplate(settings.template, settings.templateLanguage)
       const vars = (t?.body_text.match(/\{\{\d+\}\}/g) ?? []).length

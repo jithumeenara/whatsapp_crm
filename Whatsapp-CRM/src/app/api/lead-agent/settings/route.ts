@@ -8,11 +8,12 @@ import { dayKey, dayStartIso } from '@/lib/audit/zoned'
 import { teamHoursNow } from '@/lib/ai/team-hours'
 import { AGENT_MODES, MAX_DAILY_CAP, normalizeDailyCap, type AgentMode } from '@/lib/lead-agent/modes'
 import { getAgentSettings, todaysCounters } from '@/lib/lead-agent/store'
+import { ASSIGN_METHODS, isAssignableMember, normalizeAssignMethod } from '@/lib/lead-agent/routing'
 
 /**
  * /api/lead-agent/settings
  *   GET    supervisors and above: mode, caps, today's numbers, working hours.
- *   PATCH  admins and owners only: mode, daily cap, follow-up template.
+ *   PATCH  admins and owners only: mode, daily cap, follow-up template, who gets new leads.
  */
 
 export async function GET() {
@@ -36,6 +37,8 @@ export async function GET() {
       daily_cap: settings.dailyCap,
       template: settings.template,
       template_language: settings.templateLanguage,
+      assign_method: normalizeAssignMethod(settings.assignMethod),
+      assign_user_id: settings.assignUserId ?? null,
       counters,
       team_hours: { open: team.open, hours: team.hours },
       // Only templates the agent could use: at most one variable.
@@ -55,7 +58,7 @@ export async function PATCH(req: NextRequest) {
     if (!body || typeof body !== 'object') return NextResponse.json({ error: 'Send the settings as JSON.' }, { status: 400 })
 
     const before = await getAgentSettings(ctx.accountId)
-    const data: { mode?: string; daily_send_cap?: number; follow_up_template?: string | null; follow_up_template_language?: string | null } = {}
+    const data: { mode?: string; daily_send_cap?: number; follow_up_template?: string | null; follow_up_template_language?: string | null; assign_method?: string; assign_user_id?: string | null } = {}
 
     if (body.mode !== undefined) {
       if (typeof body.mode !== 'string' || !(AGENT_MODES as readonly string[]).includes(body.mode)) {
@@ -87,6 +90,23 @@ export async function PATCH(req: NextRequest) {
         data.follow_up_template_language = t.language
       }
     }
+    if (body.assign_method !== undefined || body.assign_user_id !== undefined) {
+      const method = body.assign_method !== undefined ? body.assign_method : normalizeAssignMethod(before.assignMethod)
+      if (typeof method !== 'string' || !(ASSIGN_METHODS as readonly string[]).includes(method)) {
+        return NextResponse.json({ error: 'Choose Round robin, Least busy, One person or Leave in the pool.' }, { status: 400 })
+      }
+      data.assign_method = method
+      if (method === 'specific') {
+        const userId = body.assign_user_id !== undefined ? body.assign_user_id : before.assignUserId
+        // A person from THIS workspace who can reply; an id from the request is never enough.
+        if (typeof userId !== 'string' || !(await isAssignableMember(ctx.accountId, userId))) {
+          return NextResponse.json({ error: 'Choose a team member of this workspace who can reply to customers.' }, { status: 400 })
+        }
+        data.assign_user_id = userId
+      } else {
+        data.assign_user_id = null
+      }
+    }
     if (Object.keys(data).length === 0) return NextResponse.json({ error: 'Nothing to change.' }, { status: 400 })
 
     await prisma.leadAgentSettings.upsert({
@@ -97,11 +117,11 @@ export async function PATCH(req: NextRequest) {
     const after = await getAgentSettings(ctx.accountId)
     await auditConfigChange(auditCtx(req, ctx), 'config.lead_settings_changed', {
       area: 'lead_agent',
-      before: { mode: before.mode, daily_cap: before.dailyCap, template: before.template },
-      after: { mode: after.mode, daily_cap: after.dailyCap, template: after.template },
+      before: { mode: before.mode, daily_cap: before.dailyCap, template: before.template, assign_method: before.assignMethod, assign_user_id: before.assignUserId },
+      after: { mode: after.mode, daily_cap: after.dailyCap, template: after.template, assign_method: after.assignMethod, assign_user_id: after.assignUserId },
       meta: { mode: after.mode },
     })
-    return NextResponse.json({ mode: after.mode, daily_cap: after.dailyCap, template: after.template, template_language: after.templateLanguage })
+    return NextResponse.json({ mode: after.mode, daily_cap: after.dailyCap, template: after.template, template_language: after.templateLanguage, assign_method: after.assignMethod, assign_user_id: after.assignUserId })
   } catch (err) {
     return toErrorResponse(err)
   }

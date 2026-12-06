@@ -4707,6 +4707,10 @@ model LeadAgentSettings {
   daily_send_cap Int      @default(50)
   follow_up_template          String?
   follow_up_template_language String?
+  /// Who gets new leads: round_robin | least_busy | specific | pool (mig 217)
+  assign_method  String   @default("round_robin")
+  /// For "specific": an active member of this workspace (checked in code)
+  assign_user_id String?  @db.Uuid
   updated_by     String?  @db.Uuid
   created_at     DateTime @default(now()) @db.Timestamptz(6)
   updated_at     DateTime @default(now()) @updatedAt @db.Timestamptz(6)

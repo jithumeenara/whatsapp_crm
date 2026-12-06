@@ -24,12 +24,23 @@ interface Payload {
   daily_cap: number
   template: string | null
   template_language: string | null
+  assign_method: AssignMethod
+  assign_user_id: string | null
   counters: { qualified: number; assigned: number; followUps: number; drafts: number; sent: number }
   team_hours: { open: boolean; hours: string | null }
   templates: Array<{ name: string; language: string | null }>
 }
 
 const MODES: Array<Exclude<AgentMode, 'off'>> = ['suggest', 'assist', 'autopilot']
+
+type AssignMethod = 'round_robin' | 'least_busy' | 'specific' | 'pool'
+const ASSIGN_OPTIONS: Array<{ value: AssignMethod; label: string; hint: string }> = [
+  { value: 'round_robin', label: 'Round robin', hint: 'The team takes turns, among people who are signed in and on shift.' },
+  { value: 'least_busy', label: 'Least busy', hint: 'The person with the fewest open chats.' },
+  { value: 'specific', label: 'One person', hint: 'Every new lead goes to the person you pick.' },
+  { value: 'pool', label: 'Leave in the pool', hint: 'The agent assigns nobody; your team claims leads from the pool.' },
+]
+interface Member { user_id: string; full_name: string; email: string; account_role: string }
 
 export function LeadAgentPanel() {
   const { accountRole } = useAuth()
@@ -39,6 +50,9 @@ export function LeadAgentPanel() {
   const [mode, setMode] = useState<AgentMode>('off')
   const [cap, setCap] = useState('50')
   const [template, setTemplate] = useState('')
+  const [assignMethod, setAssignMethod] = useState<AssignMethod>('round_robin')
+  const [assignUser, setAssignUser] = useState('')
+  const [members, setMembers] = useState<Member[]>([])
   const [dirty, setDirty] = useState(false)
   const [saving, setSaving] = useState(false)
   const loadSeq = useRef(0)
@@ -57,6 +71,8 @@ export function LeadAgentPanel() {
         setMode(j.mode)
         setCap(String(j.daily_cap))
         setTemplate(j.template ?? '')
+        setAssignMethod(ASSIGN_OPTIONS.some((o) => o.value === j.assign_method) ? j.assign_method : 'round_robin')
+        setAssignUser(j.assign_user_id ?? '')
       }
     } catch (err) {
       if (seq !== loadSeq.current) return
@@ -70,6 +86,17 @@ export function LeadAgentPanel() {
     return everyWhileVisible(() => void load(), 60_000)
   }, [load])
 
+  // The people a lead can be given to (anyone who can reply), for "One person".
+  useEffect(() => {
+    if (!canEdit) return
+    let live = true
+    apiFetch('/api/profiles')
+      .then((r) => r.json() as Promise<{ profiles?: Member[] }>)
+      .then((j) => { if (live) setMembers((Array.isArray(j.profiles) ? j.profiles : []).filter((m) => m.account_role !== 'viewer')) })
+      .catch((err) => console.error('[lead-agent] could not load the team', err))
+    return () => { live = false }
+  }, [canEdit])
+
   const on = mode !== 'off'
   const edit = (fn: () => void) => { fn(); setDirty(true) }
 
@@ -80,12 +107,19 @@ export function LeadAgentPanel() {
       toast.error(`The daily limit must be a whole number from 0 to ${MAX_DAILY_CAP}.`)
       return
     }
+    if (assignMethod === 'specific' && !assignUser) {
+      toast.error('Choose the person who gets new leads, or pick another option.')
+      return
+    }
     setSaving(true)
     try {
       await apiFetch('/api/lead-agent/settings', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mode, daily_cap: capNum, template: template || null }),
+        body: JSON.stringify({
+          mode, daily_cap: capNum, template: template || null,
+          assign_method: assignMethod, ...(assignMethod === 'specific' ? { assign_user_id: assignUser } : {}),
+        }),
       })
       toast.success(mode === 'off' ? 'Lead AI agent switched off.' : 'Lead AI agent saved.')
       setDirty(false)
@@ -159,6 +193,37 @@ export function LeadAgentPanel() {
                   </label>
                 ))}
               </fieldset>
+
+              <div className="mt-4 grid gap-4 sm:grid-cols-2">
+                <label className="block">
+                  <span className="text-[12px] font-medium text-slate-600">Who gets new leads</span>
+                  <select
+                    name="lead-agent-assign-method"
+                    value={assignMethod} disabled={!canEdit || saving}
+                    onChange={(e) => edit(() => setAssignMethod(e.target.value as AssignMethod))}
+                    className="mt-1.5 h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-[13px] text-slate-700 focus:border-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/30"
+                  >
+                    {ASSIGN_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+                  </select>
+                  <span className="mt-1 block text-[11px] text-slate-400">{ASSIGN_OPTIONS.find((o) => o.value === assignMethod)?.hint}</span>
+                </label>
+                {assignMethod === 'specific' && (
+                  <label className="block">
+                    <span className="text-[12px] font-medium text-slate-600">Person</span>
+                    <select
+                      name="lead-agent-assign-user"
+                      value={assignUser} disabled={!canEdit || saving}
+                      onChange={(e) => edit(() => setAssignUser(e.target.value))}
+                      className="mt-1.5 h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-[13px] text-slate-700 focus:border-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/30"
+                    >
+                      <option value="">Choose a person…</option>
+                      {members.map((m) => <option key={m.user_id} value={m.user_id}>{m.full_name || m.email}</option>)}
+                      {assignUser && !members.some((m) => m.user_id === assignUser) && <option value={assignUser}>Current person</option>}
+                    </select>
+                    <span className="mt-1 block text-[11px] text-slate-400">If this person leaves the team, new leads go round robin instead.</span>
+                  </label>
+                )}
+              </div>
 
               {mode === 'autopilot' && (
                 <div className="mt-4 grid gap-4 sm:grid-cols-2">

@@ -118,3 +118,28 @@ CREATE UNIQUE INDEX IF NOT EXISTS ai_agent_alerts_dedupe
   ON ai_agent_alerts (account_id, dedupe_key);
 CREATE INDEX IF NOT EXISTS ai_agent_alerts_recent
   ON ai_agent_alerts (account_id, agent_key, created_at DESC);
+
+-- Who gets new leads from the Lead AI agent. Its own setting, so editing an
+-- automation never changes the agent. round_robin / least_busy: the team takes
+-- turns or the least busy takes it; specific: assign_user_id (an active member
+-- of the workspace, checked in code); pool: the agent leaves new leads
+-- unassigned. The person is referenced ON DELETE RESTRICT, like every other
+-- link to users. Nothing is deleted or rewritten.
+ALTER TABLE lead_agent_settings
+  ADD COLUMN IF NOT EXISTS assign_method text NOT NULL DEFAULT 'round_robin';
+ALTER TABLE lead_agent_settings
+  ADD COLUMN IF NOT EXISTS assign_user_id uuid;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'lead_agent_settings_assign_method_check') THEN
+    ALTER TABLE lead_agent_settings
+      ADD CONSTRAINT lead_agent_settings_assign_method_check
+      CHECK (assign_method IN ('round_robin','least_busy','specific','pool'));
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'lead_agent_settings_assign_user_fk') THEN
+    ALTER TABLE lead_agent_settings
+      ADD CONSTRAINT lead_agent_settings_assign_user_fk
+      FOREIGN KEY (assign_user_id) REFERENCES users(id) ON DELETE RESTRICT;
+  END IF;
+END $$;
