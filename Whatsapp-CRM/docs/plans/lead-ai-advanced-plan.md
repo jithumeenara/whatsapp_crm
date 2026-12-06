@@ -119,3 +119,12 @@ tone, ഭാഷ, qualification ചോദ്യങ്ങൾ, Hot നിയമങ�
 - Telegram inline ബട്ടൺ, WhatsApp 24h-നുള്ളിൽ reply buttons/list, app-ൽ draft പട്ടിക.
 - സുരക്ഷ: ലിങ്ക് ചെയ്ത active owner/admin മാത്രം, ഒപ്പിട്ട ഒറ്റത്തവണ ടോക്കൺ, കാലാവധി (2 മ.) കഴിഞ്ഞാൽ സുരക്ഷിത default, conditional updateMany, timeline + audit.
 - **എല്ലാ AI ഏജന്റിനും** Settings → AI Agents-ൽ ഒരേ ഘടന: Mode & limits · Train your agent · Alerts · Decisions when stuck.
+
+#### 1b-യിൽ കൂടി (owner 2026-12-07): ഇപ്പോൾ build
+- അറിയാത്ത ചോദ്യം → owner-നോട് (ടൈപ്പ്/voice) → customer-ന് മറുപടി + Knowledge Base-ൽ Q&A ആയി സേവ്
+- AI ശുപാർശ ബട്ടണിൽ (⭐ കാരണത്തോടെ)
+- Snooze (30 മി / 1 മ) + ഉത്തരമില്ലെങ്കിൽ supervisor-ലേക്ക്, പിന്നെ സുരക്ഷിത default
+- കൈമാറുമ്പോൾ ഏജന്റിന് 5 വരി സംഗ്രഹം + customer-ന് അവരുടെ ഭാഷയിൽ "X സഹായിക്കും"
+- അടിയന്തിരമല്ലാത്തവ ഒരു ഒന്നിച്ചുള്ള സന്ദേശത്തിൽ
+പിന്നീട്: പഴയ lead ലയനം, ദേഷ്യം/പരാതി, discount അനുമതി, വലിയ lead വിളി, ഏജന്റ് വിശദ വിവരം,
+customer-നെ കാത്തുനിർത്തൽ, തീരുമാനങ്ങൾ പഠിക്കൽ (ഘട്ടം 6-നു ശേഷം), draft തിരുത്തി അയയ്ക്കൽ, തീരുമാന റിപ്പോർട്ട്.
