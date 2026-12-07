@@ -40,6 +40,9 @@ import {
   Tags,
   LayoutGrid,
   KeyRound,
+  MoreHorizontal,
+  Send,
+  Unplug,
 } from 'lucide-react';
 
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
@@ -54,7 +57,14 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { RequireRole } from '@/components/auth/require-role';
+import { MyAlertsCard } from './my-alerts-card';
 import { useAuth } from '@/hooks/use-auth';
 import type { AccountRole } from '@/lib/auth/roles';
 import { InviteMemberDialog } from './invite-member-dialog';
@@ -92,6 +102,8 @@ interface Member {
   page_access?: string[] | null;
   /** The team this member is in (Spending report), or none. */
   team?: string | null;
+  /** Gets lead alerts on their own Telegram. A status word only. */
+  telegram?: 'linked' | 'waiting' | 'not_linked';
 }
 
 interface Invitation {
@@ -169,7 +181,24 @@ function fmtExpiresIn(iso: string): string {
   return `expires in ${hours} hour${hours === 1 ? '' : 's'}`;
 }
 
+/** Everyone sees their own alerts card; admins see the team below it. */
 export function MembersTab() {
+  const { canManageMembers } = useAuth();
+  return (
+    <div className="space-y-5">
+      <MyAlertsCard />
+      {canManageMembers ? <TeamMembers /> : null}
+    </div>
+  );
+}
+
+const TELEGRAM_BADGE = {
+  linked: { label: 'Telegram connected', cls: 'bg-emerald-50 text-emerald-700', dot: 'bg-emerald-500' },
+  waiting: { label: 'Telegram waiting', cls: 'bg-indigo-50 text-indigo-700', dot: 'bg-indigo-500' },
+  not_linked: { label: 'Telegram not connected', cls: 'bg-slate-100 text-slate-600', dot: 'bg-slate-400' },
+} as const;
+
+function TeamMembers() {
   const { userId, canManageMembers } = useAuth();
 
   // Presence is only worth showing if it stays true. Without a ticking
@@ -192,6 +221,7 @@ export function MembersTab() {
   const [teamMember, setTeamMember] = useState<Member | null>(null);
   const [pagesMember, setPagesMember] = useState<Member | null>(null);
   const [accountTimezone, setAccountTimezone] = useState<string | null>(null);
+  const [botConnected, setBotConnected] = useState(false);
   const [pendingMemberAction, setPendingMemberAction] = useState<string | null>(
     null,
   );
@@ -213,8 +243,10 @@ export function MembersTab() {
       const mdata = (await mres.json()) as {
         members: Member[];
         account_timezone?: string | null;
+        telegram_bot_connected?: boolean;
       };
       setMembers(mdata.members);
+      setBotConnected(Boolean(mdata.telegram_bot_connected));
       setAccountTimezone(mdata.account_timezone ?? null);
 
       if (ires) {
@@ -374,6 +406,38 @@ export function MembersTab() {
     }
   }
 
+  // An admin nudges a member to connect Telegram: it lands in that member's bell.
+  async function handleRemind(member: Member) {
+    if (pendingMemberAction) return;
+    setPendingMemberAction(member.user_id);
+    try {
+      const res = await apiFetch(`/api/account/members/${member.user_id}/telegram-link/remind`, { method: 'POST' });
+      const data = (await res.json()) as { reminded?: boolean };
+      if (data.reminded) toast.success(`Reminder sent to ${member.full_name || 'this member'}.`);
+      else toast.info(`${member.full_name || 'This member'} was already reminded today.`);
+    } catch (err) {
+      console.error('[MembersTab] remind error:', err);
+      toast.error(errorText(err, 'Could not send the reminder'));
+    } finally {
+      setPendingMemberAction(null);
+    }
+  }
+
+  async function handleDisconnectTelegram(member: Member) {
+    if (pendingMemberAction) return;
+    setPendingMemberAction(member.user_id);
+    try {
+      await apiFetch(`/api/account/members/${member.user_id}/telegram-link`, { method: 'DELETE' });
+      setMembers((prev) => prev.map((m) => (m.user_id === member.user_id ? { ...m, telegram: 'not_linked' } : m)));
+      toast.success(`Telegram disconnected for ${member.full_name || 'this member'}.`);
+    } catch (err) {
+      console.error('[MembersTab] disconnect telegram error:', err);
+      toast.error(errorText(err, 'Could not disconnect Telegram'));
+    } finally {
+      setPendingMemberAction(null);
+    }
+  }
+
   async function handleRevoke(invite: Invitation) {
     try {
       const res = await fetch(`/api/account/invitations/${invite.id}`, {
@@ -423,6 +487,17 @@ export function MembersTab() {
         </div>
       </RequireRole>
 
+      {/* How many members get their lead alerts on Telegram. */}
+      {members.length > 0 && (
+        <p className="text-[12.5px] text-slate-600" role="status">
+          <span className="font-semibold tabular-nums text-slate-800">
+            {members.filter((m) => m.telegram === 'linked').length} of {members.length}
+          </span>{' '}
+          {members.length === 1 ? 'member gets' : 'members get'} alerts on Telegram
+          {!botConnected ? ' — no Telegram bot is connected yet (Settings → Channels)' : ''}
+        </p>
+      )}
+
       {/* Roster */}
       <Card className="rounded-2xl bg-white border-slate-200 shadow-sm">
         <CardContent className="p-0">
@@ -433,6 +508,7 @@ export function MembersTab() {
               const isSelf = member.user_id === userId;
               const isOwnerRow = member.role === 'owner';
               const isBusy = pendingMemberAction === member.user_id;
+              const tgLinked = member.telegram === 'linked';
 
               return (
                 <li
@@ -523,6 +599,12 @@ export function MembersTab() {
                           only once somebody has set hours — a line
                           reading "no working hours set" on every row of
                           an account that does not use them is noise. */}
+                      <span
+                        className={`mt-1 inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-semibold ${TELEGRAM_BADGE[member.telegram ?? 'not_linked'].cls}`}
+                      >
+                        <span className={`size-1.5 rounded-full ${TELEGRAM_BADGE[member.telegram ?? 'not_linked'].dot}`} aria-hidden="true" />
+                        {TELEGRAM_BADGE[member.telegram ?? 'not_linked'].label}
+                      </span>
                       {member.working_hours && (
                         <p
                           className={`truncate text-[11px] ${
@@ -683,6 +765,33 @@ export function MembersTab() {
                       >
                         <Tags className="size-4" />
                       </Button>
+                    )}
+
+                    {/* Telegram alerts: remind a member to connect, or disconnect theirs. */}
+                    {canManageMembers && (tgLinked || botConnected) && (
+                      <DropdownMenu>
+                        <DropdownMenuTrigger
+                          disabled={isBusy}
+                          aria-label={`Telegram alerts for ${member.full_name || 'this member'}`}
+                          title="Telegram alerts"
+                          className="inline-flex size-8 items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50 disabled:opacity-50"
+                        >
+                          <MoreHorizontal className="size-4" aria-hidden="true" />
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end" className="border-slate-200 bg-white">
+                          {tgLinked ? (
+                            <DropdownMenuItem onClick={() => void handleDisconnectTelegram(member)} variant="destructive">
+                              <Unplug aria-hidden="true" />
+                              Disconnect Telegram
+                            </DropdownMenuItem>
+                          ) : (
+                            <DropdownMenuItem onClick={() => void handleRemind(member)}>
+                              <Send aria-hidden="true" />
+                              Remind to connect Telegram
+                            </DropdownMenuItem>
+                          )}
+                        </DropdownMenuContent>
+                      </DropdownMenu>
                     )}
 
                     {/* Remove. Admin+ only; never on the owner row;

@@ -37,6 +37,8 @@ const EXEMPT: Record<string, string> = {
   'messages/ai-suggest/route.ts': 'AI suggestion shown in the composer; nothing is sent or saved',
   'social/comments/[id]/suggest/route.ts': 'AI suggestion for a comment reply shown to staff; nothing is sent or saved',
   'messages/translate/route.ts': 'caches a translation and detected language on the message; no business data changed',
+  'notifications/alerts/[id]/read/route.ts': "a person's own read mark on their own alert, no business data changed",
+  'notifications/alerts/read-all/route.ts': "a person's own read marks on their own alerts, no business data changed",
   'meta-ads/track/route.ts': 'public pixel relay: forwards a web event to Meta, writes nothing',
   'presence/leave/route.ts': 'presence: marks the person offline',
   'push/subscribe/route.ts': "a person's own browser push subscription",

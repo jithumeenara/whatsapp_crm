@@ -99,7 +99,8 @@ const NAV_SECTIONS: { label: string; tabs: TabDef[] }[] = [
   {
     label: "Team",
     tabs: [
-      { key: "members",      label: "Members",       icon: Users,    adminOnly: true },
+      // Everyone can open it: an admin sees the team, every member sees their own alerts card (lead alerts on their own Telegram).
+      { key: "members",      label: "Members",       icon: Users },
       { key: "ai",           label: "AI Config",     icon: Bot,      adminOnly: true },
       // Agents that do a job on their own: the Lead AI agent now, the rest
       // shown as "Coming soon". Admin and owner, like AI Config.
@@ -206,13 +207,19 @@ function SettingsContent() {
 
   const visibleSections = useMemo(() => NAV_SECTIONS.map((section) => ({
     ...section,
-    tabs: section.tabs.filter((t) => {
-      if (t.ownerOnly && !isOwner) return false
-      if (t.adminOnly && !isAdmin) return false
-      if (t.supervisorOnly && !isSupervisor) return false
-      return true
-    }),
+    tabs: section.tabs
+      .filter((t) => {
+        if (t.ownerOnly && !isOwner) return false
+        if (t.adminOnly && !isAdmin) return false
+        if (t.supervisorOnly && !isSupervisor) return false
+        return true
+      })
+      // Without the team rights the Members tab holds only the person's own alerts.
+      .map((t) => (t.key === "members" && !isAdmin ? { ...t, label: "My alerts", icon: Bell } : t)),
   })).filter((s) => s.tabs.length > 0), [isOwner, isAdmin, isSupervisor])
+  const titleOf = (key: string) => (key === "members" && !isAdmin ? "My alerts" : TAB_TITLES[key] ?? key)
+  const descriptionOf = (key: string) =>
+    key === "members" && !isAdmin ? "Get your own lead alerts on Telegram and choose which ones you want" : TAB_DESCRIPTIONS[key] ?? ""
 
   const filteredSections = useMemo(() => {
     const q = query.trim().toLowerCase()
@@ -266,7 +273,7 @@ function SettingsContent() {
       case "platform":         return isOwner ? <PlatformMetaTab /> : null
       case "contact":          return <ContactSettingsTab />
       case "leads":            return <LeadsSettingsV2 />
-      case "members":          return isAdmin ? <MembersTab /> : null
+      case "members":          return <MembersTab />
       case "ai":               return isAdmin ? <AiConfig /> : null
       case "ai-agents":        return isAdmin ? <AiAgentsTab /> : null
       case "admin-chat":       return isAdmin ? <AdminChatSettings /> : null
@@ -462,9 +469,9 @@ function SettingsContent() {
                       </span>
                       <span className="min-w-0 flex-1">
                         <span className="block text-[14.5px] font-semibold leading-tight text-slate-800">{t.label}</span>
-                        {TAB_DESCRIPTIONS[t.key] && (
+                        {descriptionOf(t.key) && (
                           <span className="mt-0.5 block truncate text-[11.5px] leading-tight text-slate-400">
-                            {TAB_DESCRIPTIONS[t.key]}
+                            {descriptionOf(t.key)}
                           </span>
                         )}
                       </span>
@@ -499,14 +506,14 @@ function SettingsContent() {
             <ChevronLeft className="h-5 w-5" />
           </button>
           <p className="min-w-0 flex-1 truncate text-[15px] font-semibold text-slate-900">
-            {TAB_TITLES[activeTab] ?? activeTab}
+            {titleOf(activeTab)}
           </p>
         </div>
 
         <div className="flex-1 px-4 py-5 md:overflow-y-auto md:p-6 lg:p-8">
           <div className="mb-5">
-            <h1 className="sr-only text-[19px] font-bold text-slate-900 md:not-sr-only">{TAB_TITLES[activeTab] ?? activeTab}</h1>
-            <p className="text-[13px] leading-relaxed text-slate-500 md:mt-0.5">{TAB_DESCRIPTIONS[activeTab] ?? ""}</p>
+            <h1 className="sr-only text-[19px] font-bold text-slate-900 md:not-sr-only">{titleOf(activeTab)}</h1>
+            <p className="text-[13px] leading-relaxed text-slate-500 md:mt-0.5">{descriptionOf(activeTab)}</p>
           </div>
 
           <AnimatePresence mode="wait">

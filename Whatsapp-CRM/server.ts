@@ -334,6 +334,18 @@ app.prepare().then(() => {
     });
   }, 60_000);
 
+  // Members' stored alerts are kept 90 days (src/lib/notifications/member-notifications.ts): daily, and once shortly
+  // after start-up (a server restarted every few days would otherwise never reach its first daily run). WHERE created_at < cutoff.
+  const purgeMemberAlerts = () => {
+    import("./src/lib/notifications/member-notifications")
+      .then((m) => m.purgeOldAlerts())
+      .catch((err) => {
+        console.error("[member-alerts] clean-up failed:", err);
+      });
+  };
+  every(purgeMemberAlerts, 24 * 60 * 60_000);
+  if (runJobs) setTimeout(purgeMemberAlerts, 10 * 60_000).unref();
+
   const conversionsOnce = singleFlight(() => sendDueConversions());
   every(() => {
     conversionsOnce().catch((err) => {

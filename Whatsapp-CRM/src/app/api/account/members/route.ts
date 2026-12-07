@@ -12,6 +12,7 @@ import { getCurrentAccount, toErrorResponse } from "@/lib/auth/account";
 import { canManageMembers, isAccountRole } from "@/lib/auth/roles";
 import { prisma } from "@/lib/db";
 import { parseWorkingHours } from "@/lib/agents/working-hours";
+import { botUsername, telegramBadges } from "@/lib/notifications/member-telegram";
 import type { AccountMember } from "@/types";
 
 export async function GET() {
@@ -55,6 +56,13 @@ export async function GET() {
       .catch(() => []);
     const teamOf = new Map(teamRows.map((t) => [t.user_id, t.team]));
 
+    // Only a status word per member (never a Telegram id), and whether the
+    // business has a bot at all. A server without migration 219 shows "not connected".
+    const [badges, bot] = await Promise.all([
+      telegramBadges(ctx.accountId),
+      botUsername(ctx.accountId),
+    ]);
+
     const canSeeEmails = canManageMembers(ctx.role);
 
     const members: AccountMember[] = rows.flatMap((row) => {
@@ -91,6 +99,7 @@ export async function GET() {
           // resolved list loses that difference.
           page_access: Array.isArray(row.page_access) ? row.page_access : null,
           team: teamOf.get(row.user_id) ?? null,
+          telegram: badges.get(row.user_id) ?? "not_linked",
           handles_categories: Array.isArray(row.handles_categories)
             ? (row.handles_categories as unknown[]).filter(
                 (h): h is string => typeof h === "string",
@@ -100,7 +109,11 @@ export async function GET() {
       ];
     });
 
-    return NextResponse.json({ members, account_timezone: company?.timezone ?? null });
+    return NextResponse.json({
+      members,
+      account_timezone: company?.timezone ?? null,
+      telegram_bot_connected: bot !== null,
+    });
   } catch (err) {
     console.error("[GET /api/account/members] error:", err)
     return toErrorResponse(err);

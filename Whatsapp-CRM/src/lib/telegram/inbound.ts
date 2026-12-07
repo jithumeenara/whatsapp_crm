@@ -152,6 +152,13 @@ export async function handleTelegramUpdate(bot: LiveBot, raw: unknown): Promise<
     if (event.data.startsWith('lad:') && !event.businessConnectionId) return handleDecisionButtonPress(bot, event)
     return handleButton(bot, event)
   }
+  // A team member linking their own Telegram for lead alerts ("/start mb<code>",
+  // Settings → Members). Only that exact shape; every other message goes on unchanged.
+  if (!event.businessConnectionId && event.startPayload && /^mb[A-Za-z0-9_-]{24}$/.test(event.startPayload)) {
+    const { handleMemberLinkMessage } = await import('@/lib/notifications/member-telegram')
+    const linked = await handleMemberLinkMessage(bot, { chatId: event.chatId, from: event.from, startPayload: event.startPayload })
+    if (linked) return linked
+  }
   // Linking a Telegram number for handover alerts (Settings → AI): the
   // one-time start link, then the person's own shared contact. Private
   // chats with the bot only; anything else falls through unchanged.

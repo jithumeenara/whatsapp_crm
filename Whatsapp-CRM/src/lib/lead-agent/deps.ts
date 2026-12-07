@@ -352,6 +352,14 @@ export async function buildDeps(args: {
         accountId, recordType: 'lead', recordId: lead.id, previousUserId: null, newUserId: choice.userId,
         source: 'lead_agent', method: routing.method, reason: choice.reason,
       })
+      // Tell the person (their own Telegram, the bell and push): one message, never throws.
+      await import('@/lib/notifications/notify-member')
+        .then((m) => m.notifyMember({
+          accountId, userId: choice.userId as string, kind: 'lead_assigned',
+          title: 'A new lead was given to you', body: lead.title,
+          link: `/leads/${lead.id}`, leadId: lead.id, dedupeKey: `lead_assigned:${lead.id}`,
+        }))
+        .catch(() => {})
       return { userId: choice.userId, name: choice.name ?? '', reason: choice.reason }
     },
 

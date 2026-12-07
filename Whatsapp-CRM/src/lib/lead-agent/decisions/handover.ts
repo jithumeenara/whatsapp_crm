@@ -72,14 +72,20 @@ async function tellAgent(ctx: LeadContext, accountId: string, leadId: string, us
     const first = firstNameOf(
       ctx.lead.contact_id ? (await prisma.contact.findFirst({ where: { id: ctx.lead.contact_id, account_id: accountId }, select: { name: true } }))?.name : null,
     )
-    const { sendPushToUser } = await import('@/lib/push')
-    await sendPushToUser(userId, {
+    // One message to the agent: their own Telegram + bell + push through notifyMember. Only when their own
+    // Telegram is not what delivered it does the older Admin Chat brief go (it can also reach WhatsApp).
+    const { notifyMember } = await import('@/lib/notifications/notify-member')
+    const told = await notifyMember({
+      accountId, userId, kind: 'lead_assigned',
       title: 'A lead was handed to you',
       body: (brief.lines[0] ?? `${first ?? 'A customer'} is waiting.`).slice(0, 160),
-      tag: `lead-agent-${leadId}`,
-      data: { url: `/leads/${leadId}` },
-    }).catch(() => {})
-    await sendBriefToAgent({ accountId, userId, leadId, conversationId: ctx.chat.conversationId, customerName: first, lines: brief.lines, now })
+      fields: brief.lines.slice(1, 4).map((l, i) => ({ label: String(i + 2), value: l })),
+      link: `/leads/${leadId}`, leadId, conversationId: ctx.chat.conversationId,
+      dedupeKey: `lead_assigned:${leadId}`,
+    })
+    if (told.telegram !== 'sent') {
+      await sendBriefToAgent({ accountId, userId, leadId, conversationId: ctx.chat.conversationId, customerName: first, lines: brief.lines, now })
+    }
   } catch (err) {
     console.error('[lead-decisions] could not brief the agent:', err instanceof Error ? err.message : err)
   }

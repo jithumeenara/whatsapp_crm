@@ -41,6 +41,7 @@ import { QuickLinks } from "@/components/dashboard/quick-links"
 import { NewLeadsButton } from "@/components/dashboard/new-leads-button"
 import { pathAllowedBy } from "@/lib/auth/page-access"
 import { OwnerDashboardView } from "@/components/dashboard/owner/owner-dashboard"
+import { TelegramLinkBanner } from "@/components/dashboard/telegram-link-banner"
 import type {
   ActivityItem,
   ConversationsSeriesPoint,
@@ -665,6 +666,7 @@ export default function Dashboard() {
           ))}
         </div>
       </div>
+      <TelegramLinkBanner />
       {view === "new" ? <OwnerDashboardView /> : <ClassicDashboard />}
     </>
   )

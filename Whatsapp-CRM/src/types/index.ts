@@ -95,6 +95,8 @@ export interface AccountMember {
   handles_categories?: string[];
   /** The team this member is in (Spending report), or null. */
   team?: string | null;
+  /** Whether this member gets their lead alerts on their own Telegram. A status word only. */
+  telegram?: 'linked' | 'waiting' | 'not_linked';
 }
 
 /**

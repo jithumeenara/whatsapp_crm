@@ -193,6 +193,8 @@ async function deliver(input: HandoffAlertInput): Promise<HandoffAlertResult> {
     const phone = input.contact?.phone ?? 'unknown'
     const quote = templateSafe(input.customerMessage)
     const reason = reasonText(input.reason)
+    // The agent who owns this customer's lead hears it too, on their own Telegram and bell.
+    await import('@/lib/notifications/member-handoff').then((m) => m.notifyLeadOwnerOfHandover({ accountId: input.accountId, conversationId: input.conversationId, who, reason }))
     const plain = [
       '🔔 A customer needs a person.',
       '',
