@@ -44,6 +44,11 @@ import { geminiCredentials } from '@/lib/ai/providers/registry'
 import { recordAiUsage, tokensFromGemini } from '@/lib/ai/usage'
 import { thinkingConfigFor } from '@/lib/ai/reasoning'
 import { leadOrigin } from './origin'
+import { returningReason, returningState } from './returning'
+import { businessTimezone } from '@/lib/ai/human-date'
+
+/** How long a rejected suggestion keeps the contact from being offered again. */
+const REJECTION_MEMORY_DAYS = 30
 import {
   normalizeMode,
   normalizeThreshold,
@@ -75,6 +80,7 @@ export type DetectOutcome =
   | 'skipped_too_short'
   | 'skipped_existing_lead'
   | 'skipped_rejected_before'
+  | 'skipped_recently_closed'
   | 'skipped_assigned'
   | 'skipped_recently_checked'
   | 'skipped_no_key'
@@ -172,10 +178,11 @@ export async function detectLead(args: {
   // a verdict on the lead that is already sitting in the pool. Which is
   // the more useful job of the two — a pool that catches everybody is
   // only worth having if somebody sorts it.
-  const existing = await prisma.lead
-    .findFirst({
+  const leads = await prisma.lead
+    .findMany({
       where: { account_id: args.accountId, contact_id: args.contactId },
       orderBy: { created_at: 'desc' },
+      take: 20,
       select: {
         id: true,
         status: true,
@@ -183,9 +190,23 @@ export async function detectLead(args: {
         ai_suggested: true,
         ai_verdict: true,
         ai_review_result: true,
+        converted_at: true,
+        lost_at: true,
+        lost_reason: true,
+        updated_at: true,
       },
     })
-    .catch(() => null)
+    .catch(() => [])
+  const now = new Date()
+
+  // Every lead closed: a returning customer. Their new enquiry gets its
+  // own lead — read from messages after the close only — instead of
+  // stopping at the closed one (ACSTI, 2026-12-07: "December next
+  // training?" made no lead). The old lead is never reopened.
+  const back = returningState(leads, now)
+  if (back.kind === 'grace') return { outcome: 'skipped_recently_closed' }
+  const returning = back.kind === 'returning' ? back : null
+  const existing = returning ? null : (leads[0] ?? null)
 
   if (existing && !isReviewable(existing)) {
     // Somebody has claimed it, moved it on, or already overruled the
@@ -198,10 +219,17 @@ export async function detectLead(args: {
   // person would be offered again as soon as the recheck window
   // elapsed — and being overruled by the software you just corrected
   // is how people stop using a feature.
+  // A "no" lasts REJECTION_MEMORY_DAYS, not forever: someone who asked
+  // nothing in October may ask the price in December.
   if (!existing) {
     const turnedDown = await prisma.aiLeadReview
       .findFirst({
-        where: { account_id: args.accountId, contact_id: args.contactId, decision: 'rejected' },
+        where: {
+          account_id: args.accountId,
+          contact_id: args.contactId,
+          decision: 'rejected',
+          reviewed_at: { gte: new Date(now.getTime() - REJECTION_MEMORY_DAYS * 86_400_000) },
+        },
         select: { id: true },
       })
       .catch(() => null)
@@ -215,8 +243,9 @@ export async function detectLead(args: {
     })
     .catch(() => null)
   if (!conversation) return { outcome: 'skipped_disabled' }
-  // An agent is already on this thread. Whatever it is, they know.
-  if (conversation.assigned_agent_id) return { outcome: 'skipped_assigned' }
+  // An agent is already on this thread. Whatever it is, they know —
+  // unless every lead of theirs is closed: that assignment is history.
+  if (conversation.assigned_agent_id && !returning) return { outcome: 'skipped_assigned' }
 
   // One timestamp, written whether the answer was yes or no, so a "no"
   // is as good at suppressing the next call as a "yes" is. Reading the
@@ -231,7 +260,9 @@ export async function detectLead(args: {
 
   const messages = await prisma.message
     .findMany({
-      where: { conversation_id: args.conversationId },
+      // Returning: only what they said after the close — the old
+      // enquiry was already a lead and must not make a second one.
+      where: { conversation_id: args.conversationId, ...(returning ? { created_at: { gt: returning.closedAt } } : {}) },
       orderBy: { created_at: 'desc' },
       take: MAX_MESSAGES,
       select: { sender_type: true, content_text: true, created_at: true },
@@ -241,7 +272,8 @@ export async function detectLead(args: {
   const fromCustomer = messages.filter(
     (m) => m.sender_type === 'customer' && (m.content_text ?? '').trim().length > 0,
   )
-  if (fromCustomer.length < settings.minMessages) return { outcome: 'skipped_too_short' }
+  // One question is enough from someone who has bought or enquired before.
+  if (fromCustomer.length < (returning ? 1 : settings.minMessages)) return { outcome: 'skipped_too_short' }
 
   // ── The model layer ───────────────────────────────────────────────
 
@@ -348,8 +380,9 @@ export async function detectLead(args: {
       contactId: args.contactId,
       conversationId: args.conversationId,
       mode: settings.mode,
-      reason,
+      reason: returning ? returningReason(returning, reason, await businessTimezone(args.accountId)) : reason,
       confidence,
+      afterLeadId: leads[0]?.id ?? null,
     })
 
     return { outcome: 'lead', reason, confidence, ...(leadId ? { leadId } : {}) }
@@ -522,6 +555,8 @@ async function writeLead(args: {
   mode: LeadMode
   reason: string
   confidence: string
+  /** The newest lead the check saw: null for none, else the closed lead a returning enquiry follows. */
+  afterLeadId: string | null
 }): Promise<string | null> {
   const contact = await prisma.contact
     .findFirst({
@@ -539,7 +574,19 @@ async function writeLead(args: {
   const origin = await leadOrigin({ accountId: args.accountId, contactId: args.contactId, conversationId: args.conversationId })
 
   try {
-    const lead = await prisma.lead.create({
+    // Same per-contact lock as Lead AI's make-lead (lead-agent/decisions):
+    // the model call takes seconds, and another path may have made a lead
+    // meanwhile. Under the lock the newest lead must still be the one this
+    // check saw (none, or the closed one a returning enquiry follows).
+    const lead = await prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`lead-for-contact:${args.accountId}:${args.contactId}`}))`
+      const newest = await tx.lead.findFirst({
+        where: { account_id: args.accountId, contact_id: args.contactId },
+        orderBy: { created_at: 'desc' },
+        select: { id: true },
+      })
+      if ((newest?.id ?? null) !== args.afterLeadId) return null
+      return tx.lead.create({
       data: {
         account_id: args.accountId,
         user_id: contact.user_id,
@@ -563,7 +610,12 @@ async function writeLead(args: {
         ai_review_result: args.mode === 'create' ? 'auto_accepted' : null,
       },
       select: { id: true },
+      })
     })
+    if (!lead) {
+      console.info('[lead-detect] another path made a lead for this contact meanwhile; not adding a second')
+      return null
+    }
 
     await prisma.leadActivity
       .create({
