@@ -18,7 +18,8 @@ const API = 'https://api.telegram.org'
 dns.setDefaultResultOrder('ipv4first')
 
 export class TelegramApiError extends Error {
-  constructor(message: string, readonly status: number, readonly retryAfter: number | null = null) {
+  /** `description` is Telegram's own wording (e.g. "Bad Request: chat not found"); `message` is the plain version made from it. */
+  constructor(message: string, readonly status: number, readonly retryAfter: number | null = null, readonly description: string = '') {
     super(message)
     this.name = 'TelegramApiError'
   }
@@ -68,7 +69,7 @@ export async function tgCall<T>(token: string, method: string, body: Body = {}):
   const data = (await res.json().catch(() => ({}))) as { ok?: boolean; result?: T; description?: string; error_code?: number; parameters?: { retry_after?: number } }
   if (res.ok && data.ok) return data.result as T
   const status = data.error_code ?? res.status
-  throw new TelegramApiError(friendlyTelegramError(status, data.description ?? ''), status, data.parameters?.retry_after ?? null)
+  throw new TelegramApiError(friendlyTelegramError(status, data.description ?? ''), status, data.parameters?.retry_after ?? null, data.description ?? '')
 }
 
 export interface BotInfo {

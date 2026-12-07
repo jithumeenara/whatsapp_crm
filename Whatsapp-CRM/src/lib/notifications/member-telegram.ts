@@ -211,19 +211,40 @@ export async function handleMemberLinkMessage(
     return { handled: true, reason: 'member_link' }
   }
   try {
+    const displayName = telegramDisplayName({ firstName: event.from.firstName, username: event.from.username })
     const result = await completeMemberLink({
       accountId: bot.accountId,
       code: event.startPayload.slice(START_PREFIX.length),
       telegramUserId: event.from.id,
       chatId: event.chatId,
-      displayName: telegramDisplayName({ firstName: event.from.firstName, username: event.from.username }),
+      displayName,
     })
     if (result.ok) {
       try {
         const { audit, webhookCtx } = await import('@/lib/audit')
-        await audit(webhookCtx(bot.accountId, 'telegram'), { action: 'member.telegram_linked', target: { type: 'member', id: result.userId } })
+        await audit(webhookCtx(bot.accountId, 'telegram'), {
+          action: 'member.telegram_linked',
+          target: { type: 'member', id: result.userId },
+          meta: { telegram_name: displayName },
+        })
       } catch {
         /* the audit log keeps its own fallback; linking is done */
+      }
+      // So a link made with somebody else's hands cannot stay quiet: the member sees it in their bell.
+      // Bell only: the new Telegram already got its own "Linked" reply below.
+      try {
+        const { notifyMember } = await import('./notify-member')
+        await notifyMember({
+          accountId: bot.accountId,
+          userId: result.userId,
+          kind: 'system',
+          title: `Telegram account ${displayName} was connected`,
+          body: 'Not you? Open Settings → Members and press Disconnect.',
+          link: '/settings?tab=members',
+          skipTelegram: true,
+        })
+      } catch {
+        /* notifyMember never throws; linking is done either way */
       }
       const name = await businessName(bot.accountId)
       await say(`✅ Linked to ${name}${result.firstName ? ` as ${result.firstName}` : ''}. You'll get your lead alerts here.`)

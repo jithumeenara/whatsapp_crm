@@ -181,13 +181,17 @@ function fmtExpiresIn(iso: string): string {
   return `expires in ${hours} hour${hours === 1 ? '' : 's'}`;
 }
 
-/** Everyone sees their own alerts card; admins see the team below it. */
+/**
+ * Everyone sees their own alerts card; admins and the owner see the team below
+ * it. Not "can manage members": that includes supervisors, and the team
+ * endpoints answer 403 for them (the tab used to be admin-only).
+ */
 export function MembersTab() {
-  const { canManageMembers } = useAuth();
+  const { isAdmin } = useAuth();
   return (
     <div className="space-y-5">
       <MyAlertsCard />
-      {canManageMembers ? <TeamMembers /> : null}
+      {isAdmin ? <TeamMembers /> : null}
     </div>
   );
 }
@@ -199,7 +203,7 @@ const TELEGRAM_BADGE = {
 } as const;
 
 function TeamMembers() {
-  const { userId, canManageMembers } = useAuth();
+  const { userId, canManageMembers, isAdmin } = useAuth();
 
   // Presence is only worth showing if it stays true. Without a ticking
   // clock an agent who left ten minutes ago stays green until somebody
@@ -768,7 +772,7 @@ function TeamMembers() {
                     )}
 
                     {/* Telegram alerts: remind a member to connect, or disconnect theirs. */}
-                    {canManageMembers && (tgLinked || botConnected) && (
+                    {isAdmin && (tgLinked || botConnected) && (
                       <DropdownMenu>
                         <DropdownMenuTrigger
                           disabled={isBusy}

@@ -32,7 +32,10 @@ export interface MemberAudit {
 }
 
 export async function deactivateMember(userId: string, displayName: string | null, who?: MemberAudit): Promise<void> {
+  // The workspace they are leaving: their Telegram alert link lives there.
+  const left: { accountId: string | null } = { accountId: null }
   await prisma.$transaction(async (tx) => {
+    left.accountId = (await tx.profile.findUnique({ where: { user_id: userId }, select: { account_id: true } }))?.account_id ?? null
     const holding = await tx.account.create({
       data: { name: `${displayName?.trim() || 'Former member'} (removed)`, owner_user_id: userId },
     })
@@ -63,6 +66,16 @@ export async function deactivateMember(userId: string, displayName: string | nul
       })
     }
   }, { timeout: 10_000, maxWait: 5_000 })
+  // Free their Telegram link (it would keep that Telegram account "taken" in the workspace).
+  // They get no alerts either way (notifyMember checks the account); a failure here must not undo the switch-off.
+  if (left.accountId) {
+    try {
+      const { unlinkMember } = await import('@/lib/notifications/member-telegram')
+      await unlinkMember(left.accountId, userId)
+    } catch (err) {
+      console.error('[deactivate-member] could not clear the Telegram link:', err instanceof Error ? err.message : err)
+    }
+  }
   // The cached copy of their team role would otherwise outlive the move
   // by up to a minute.
   forgetCachedProfile(userId)

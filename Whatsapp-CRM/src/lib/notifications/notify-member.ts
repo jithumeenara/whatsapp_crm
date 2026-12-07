@@ -51,6 +51,8 @@ export interface NotifyMemberInput {
   urgent?: boolean
   /** The same key for the same member stores and sends once. Leave out for "always new". */
   dedupeKey?: string
+  /** Store it and push it, but send nothing on Telegram (the person already hears it there another way). */
+  skipTelegram?: boolean
   now?: Date
 }
 
@@ -83,7 +85,14 @@ function appBase(): string {
 
 /** Telegram says "forbidden" (403) or "chat not found" when the person blocked the bot or never pressed Start. */
 function isBlocked(err: unknown): boolean {
-  return err instanceof TelegramApiError && (err.status === 403 || (err.status === 400 && /chat not found/i.test(err.message)))
+  // tgCall rewrites Telegram's words into plain ones, so the original is kept in `description`.
+  return err instanceof TelegramApiError && (err.status === 403 || (err.status === 400 && /chat not found/i.test(`${err.description ?? ''} ${err.message}`)))
+}
+
+/** Busy (429), gateway errors (502-504), or the request never got an answer (status 0 / not a Telegram error): try again later, nobody to blame. */
+function isTransient(err: unknown): boolean {
+  if (!(err instanceof TelegramApiError)) return true
+  return err.status === 0 || err.status === 429 || err.status === 502 || err.status === 503 || err.status === 504
 }
 
 export async function notifyMember(input: NotifyMemberInput): Promise<NotifyMemberResult> {
@@ -118,7 +127,7 @@ async function run(input: NotifyMemberInput): Promise<NotifyMemberResult> {
   const wanted = kindOn && !quiet
   const linked = Boolean(link?.verified_at && link.telegram_chat_id)
 
-  let status: TelegramStatus = !linked ? 'not_linked' : wanted ? 'skipped' : 'muted'
+  let status: TelegramStatus = input.skipTelegram ? 'skipped' : !linked ? 'not_linked' : wanted ? 'skipped' : 'muted'
 
   const fieldLines = (input.fields ?? [])
     .map((f) => ({ label: cleanLine(f?.label, 30), value: cleanLine(maskPhones(String(f?.value ?? '')), 160) }))
@@ -152,7 +161,7 @@ async function run(input: NotifyMemberInput): Promise<NotifyMemberResult> {
   }
 
   // 3. Telegram.
-  if (linked && wanted && link) {
+  if (linked && wanted && link && !input.skipTelegram) {
     status = await sendToTelegram({
       accountId: input.accountId,
       linkId: link.id,
@@ -179,7 +188,7 @@ async function run(input: NotifyMemberInput): Promise<NotifyMemberResult> {
   }
 
   // 5. What happened on Telegram, on the row.
-  if (status !== 'skipped' || !linked) {
+  if ((status !== 'skipped' || !linked) && !input.skipTelegram) {
     await prisma.memberNotification.updateMany({ where: { id: rowId, account_id: input.accountId }, data: { telegram_status: status } }).catch(() => {})
   }
   return { stored: true, telegram: status }
@@ -215,12 +224,16 @@ async function sendToTelegram(a: {
     return 'sent'
   } catch (err) {
     console.error('[notify-member] telegram send failed:', err instanceof Error ? err.message : err)
-    await prisma.memberTelegramLink
-      .updateMany({
-        where: { id: a.linkId, account_id: a.accountId },
-        data: { last_error: isBlocked(err) ? BLOCKED_MESSAGE : FAILED_MESSAGE, last_failed_at: new Date() },
-      })
-      .catch(() => {})
+    // A block / never-pressed-Start is the member's to fix. A busy Telegram (429), a gateway error
+    // or a timeout is Telegram's or the network's: this alert failed, but the card shows no warning.
+    if (!isTransient(err)) {
+      await prisma.memberTelegramLink
+        .updateMany({
+          where: { id: a.linkId, account_id: a.accountId },
+          data: { last_error: isBlocked(err) ? BLOCKED_MESSAGE : FAILED_MESSAGE, last_failed_at: new Date() },
+        })
+        .catch(() => {})
+    }
     return 'failed'
   }
 }
