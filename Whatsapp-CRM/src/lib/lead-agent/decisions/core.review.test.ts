@@ -48,6 +48,7 @@ vi.mock('@/lib/ai/knowledge-insights/qa', () => ({
 
 import { db, decisionRow, resetDb } from './testkit'
 import { core } from './core'
+import type { DecisionActor } from './contract'
 import { handOverLead } from './handover'
 import { SAMPLE_QUESTION } from './sample'
 
@@ -65,8 +66,8 @@ const unknownQuestion = (over: Record<string, unknown> = {}) => decisionRow({
   },
   ...over,
 })
-const typed = (id: string, text: string, actor = owner) => core.answerWithText({ accountId: 'acc', decisionId: id, text, actor })
-const press = (id: string, option: never | string, actor = owner, extra: Record<string, unknown> = {}) => core.answer({ accountId: 'acc', decisionId: id, option: option as never, actor, ...extra } as never)
+const typed = (id: string, text: string, actor: DecisionActor = owner) => core.answerWithText({ accountId: 'acc', decisionId: id, text, actor })
+const press = (id: string, option: never | string, actor: DecisionActor = owner, extra: Record<string, unknown> = {}) => core.answer({ accountId: 'acc', decisionId: id, option: option as never, actor, ...extra } as never)
 const rowOf = (id: unknown) => db.leadAgentDecision.rows.find((r) => r.id === id)!
 const sends = () => h.calls.filter((c) => c.startsWith('send:'))
 
@@ -144,7 +145,7 @@ describe('L6: Telegram and WhatsApp answers are audit-logged', () => {
   })
   it('the in-app route audits for itself, so the core adds nothing for the app', async () => {
     const row = unknownQuestion(); db.leadAgentDecision.reset([row])
-    await typed(row.id as string, 'The fee is on our website.', { userId: 'owner1', firstName: 'Jithul', via: 'app' } as never)
+    await typed(row.id as string, 'The fee is on our website.', { userId: 'owner1', firstName: 'Jithul', via: 'app' })
     expect(ops()).toEqual([])
   })
 })
