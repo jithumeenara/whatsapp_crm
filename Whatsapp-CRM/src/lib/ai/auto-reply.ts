@@ -557,14 +557,14 @@ async function runAutoReply(args: AutoReplyArgs): Promise<AutoReplyOutcome> {
     // A provider refusal reaches a person rather than ending in silence.
     // Gemini's safety filter blocks exactly the messages that most need
     // one: an angry complaint, a customer asking for the third time.
+    console.error('[auto-reply] could not generate a reply:', err instanceof Error ? err.message : err)
     await handOver({
       accountId: args.accountId,
       conversationId: args.conversationId,
-      note:
-        buildHandoffNote({ reason: 'low_confidence', customerMessage: text }) +
-        `\n\nThe assistant could not generate a reply: ${err instanceof Error ? err.message : String(err)}`,
+      // Raw provider text stays in the log; the note says it in plain words.
+      note: buildHandoffNote({ reason: 'generation_failed', customerMessage: text, error: err instanceof Error ? err.message : String(err) }),
       assignTo: aiConfig.low_confidence_assign_to,
-      reason: 'low_confidence',
+      reason: 'generation_failed',
       // The assistant is stuck: a person must hear of it, not only the note.
       alertReason: 'generation_failed',
       question: text,
@@ -683,6 +683,7 @@ async function runAutoReply(args: AutoReplyArgs): Promise<AutoReplyOutcome> {
             validation: turn.validation,
             knowledgeUsed: turn.knowledgeUsed,
             toolsUsed: turn.toolsUsed,
+            error: turn.decision.error,
           }),
         })
         return 'replied'
@@ -751,6 +752,7 @@ async function runAutoReply(args: AutoReplyArgs): Promise<AutoReplyOutcome> {
         validation: turn.validation,
         knowledgeUsed: turn.knowledgeUsed,
         toolsUsed: turn.toolsUsed,
+        error: turn.decision.error,
         matchedTopic: reason === 'safety' ? turn.decision.safety?.reason : null,
         // The history already loaded for the model, reused rather than
         // re-queried, plus the message that triggered the handover —
@@ -960,7 +962,7 @@ const HANDOFF_REASONS: Record<string, HandoffReason> = {
   unsupported_details: 'unsupported_details',
   model_requested: 'assistant_requested',
   safety: 'escalation_topic',
-  generation_failed: 'low_confidence',
+  generation_failed: 'generation_failed',
 }
 
 /** How long a team member gets to answer before the assistant does. */

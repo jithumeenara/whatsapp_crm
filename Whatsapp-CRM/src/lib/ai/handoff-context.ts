@@ -27,9 +27,13 @@ export type HandoffReason =
   | 'escalation_topic'
   | 'customer_requested'
   | 'assistant_requested'
+  | 'generation_failed'
 
 const REASON_HEADLINES: Record<HandoffReason, string> = {
   low_confidence: 'The assistant was not confident enough to answer',
+  // Was labelled "not confident enough" — a usage limit then read as a
+  // knowledge problem (Hospital, 429 free-tier limit, 2026-12-07).
+  generation_failed: 'The assistant could not generate a reply — the AI service failed',
   unsupported_details: 'The assistant drafted an answer containing details it could not verify',
   escalation_topic: 'This topic is set to always go to a person',
   customer_requested: 'The customer asked to speak to someone',
@@ -58,6 +62,20 @@ function clip(text: string | null | undefined, max: number): string | null {
   return clean.length <= max ? clean : `${clean.slice(0, max - 1).trimEnd()}…`
 }
 
+/** A provider error as staff can act on it. The raw text stays in the
+ *  server log — it names endpoints and is no help on a phone. */
+export function aiErrorInPlainWords(error: string | null | undefined): string {
+  const e = error ?? ''
+  if (/\b429\b|RESOURCE_EXHAUSTED|quota|rate.?limit/i.test(e)) {
+    return 'The AI service’s usage limit was reached. On a free plan this is a daily limit — turn on billing with the AI provider (Settings → AI Config) so replies continue.'
+  }
+  if (/\b503\b|UNAVAILABLE|overloaded|high demand/i.test(e)) return 'The AI service was busy and did not answer. It usually recovers within minutes.'
+  if (/\b504\b|DEADLINE|timed? ?out|timeout|abort/i.test(e)) return 'The AI service took too long to answer.'
+  if (/SAFETY|blocked/i.test(e)) return 'The AI provider’s safety filter blocked the reply.'
+  if (/\b(401|403)\b|API key|PERMISSION_DENIED|UNAUTHENTICATED/i.test(e)) return 'The AI service refused the API key. Check it in Settings → AI Config.'
+  return 'The AI service returned an error. Details are in the server log.'
+}
+
 export function buildHandoffNote(args: {
   reason: HandoffReason
   /** What the customer actually asked. */
@@ -83,10 +101,13 @@ export function buildHandoffNote(args: {
    * thing people dislike most about being passed to someone else.
    */
   transcript?: { role: 'customer' | 'assistant'; text: string }[]
+  /** For generation_failed: the provider's error, put in plain words. */
+  error?: string | null
 }): string {
   const lines: string[] = []
 
   lines.push(REASON_HEADLINES[args.reason])
+  if (args.reason === 'generation_failed') lines.push(aiErrorInPlainWords(args.error))
 
   const question = clip(args.customerMessage, 300)
   if (question) lines.push(`\nThey asked: "${question}"`)

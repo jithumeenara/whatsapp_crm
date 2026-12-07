@@ -960,6 +960,8 @@ export async function runCustomerTurn(args: {
     timings.generation = Date.now() - generationStartedAt
   } catch (err) {
     timings.generation = Date.now() - generationStartedAt
+    // The handover note gives staff plain words; the raw error is here.
+    console.error('[customer-pipeline] generation failed:', err instanceof Error ? err.message : err)
     return {
       decision: {
         action: 'handoff',
