@@ -45,6 +45,7 @@ import { businessTimezone, humanDate } from './human-date'
 // shared with the callback slots the offer system sends.
 import { zonedInstant } from '@/lib/agents/zoned-time'
 import { anyOwner } from '@/lib/agents/ask-callback'
+import { leadOrigin } from '@/lib/leads/origin'
 import { recordContactHandover } from './handover-contact'
 import { MATCHES, type LoadedTable } from './table-search'
 import { describeTables, runTableSearch } from './table-search-store'
@@ -554,6 +555,15 @@ const TOOLS: Record<string, CustomerToolImpl> = {
           })
           .catch(() => null)
         if (contact) {
+          // The channel and number/ad it came from, like every other lead
+          // path — it was 'whatsapp' with no number or ad on every channel.
+          const conversation = ctx.conversationId
+            ? await prisma.conversation
+                .findFirst({ where: { id: ctx.conversationId, account_id: ctx.accountId }, select: { channel: true } })
+                .catch(() => null)
+            : null
+          const origin = await leadOrigin({ accountId: ctx.accountId, contactId: ctx.contactId, conversationId: ctx.conversationId })
+            .catch(() => ({ whatsapp_config_id: null, ad_id: null }))
           lead = await prisma.lead
             .create({
               data: {
@@ -561,7 +571,9 @@ const TOOLS: Record<string, CustomerToolImpl> = {
                 user_id: contact.user_id,
                 contact_id: ctx.contactId,
                 title: contact.name || contact.phone,
-                source: 'whatsapp',
+                source: conversation?.channel || 'whatsapp',
+                whatsapp_config_id: origin.whatsapp_config_id,
+                ad_id: origin.ad_id,
                 status: 'follow_up',
                 ai_reason: stated
                   ? `Asked for a call back — ${label}. They said: "${stated}"`

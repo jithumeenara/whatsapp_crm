@@ -182,6 +182,21 @@ function StatusChip({ lead }: { lead: Lead }) {
   )
 }
 
+/** The contact came back after an earlier lead closed (returning enquiry). */
+function ReturningChip({ lead }: { lead: Lead }) {
+  const r = lead.returning
+  if (!r) return null
+  const was = OUTCOME_LABEL[r.outcome] ?? r.outcome
+  return (
+    <span
+      title={`This contact had an earlier lead: ${was}, ${fmtDate(r.closed_at)}`}
+      className="inline-flex shrink-0 items-center rounded-full border border-sky-200 bg-sky-50 px-2 py-0.5 text-[10.5px] font-medium text-sky-800"
+    >
+      Returning · was {was}
+    </span>
+  )
+}
+
 function NotAnEnquiryChip({ lead }: { lead: Lead }) {
   if (lead.ai_verdict !== "not_enquiry") return null
   return (
@@ -782,6 +797,7 @@ function LeadTile({
           {(scoringMode === "score" || scoringMode === "both") && (
             <ScoreBadge lead={lead} ladder={scoreLadder} />
           )}
+          <ReturningChip lead={lead} />
           <NotAnEnquiryChip lead={lead} />
         </div>
 
@@ -945,6 +961,7 @@ function LeadRow({
           {/* A mark, not a removal. See src/lib/leads/ai-detect.ts —
               the lead keeps its place in the pool and the agent
               decides; this only says where to start. */}
+          <ReturningChip lead={lead} />
           <NotAnEnquiryChip lead={lead} />
           {isHidden && <EyeOff className="h-3.5 w-3.5 text-slate-400 shrink-0" aria-label="Hidden from agents" />}
         </div>

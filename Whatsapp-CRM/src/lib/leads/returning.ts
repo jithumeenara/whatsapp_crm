@@ -55,3 +55,28 @@ export function returningReason(
   const head = `Returning customer — earlier ${OUTCOME_LABEL[state.outcome]}${when ? ` (${when})` : ''}.`
   return reason ? `${head} ${reason}` : head
 }
+
+/** What the Leads list badge shows: the contact's newest earlier closed lead. */
+export interface EarlierClosed { outcome: LeadOutcome; closed_at: string }
+
+/**
+ * For each listed lead, the newest closed lead of the same contact created
+ * before it — computed, so leads that already exist get the badge too.
+ */
+export function earlierClosedFor(
+  listed: readonly { id: string; contact_id: string | null; created_at: Date }[],
+  closed: readonly (LeadForReturning & { contact_id: string | null; created_at: Date })[],
+): Map<string, EarlierClosed> {
+  const out = new Map<string, EarlierClosed>()
+  for (const l of listed) {
+    if (!l.contact_id) continue
+    let best: (typeof closed)[number] | null = null
+    for (const c of closed) {
+      if (c.contact_id !== l.contact_id || c.id === l.id || c.status !== 'closed') continue
+      if (c.created_at.getTime() >= l.created_at.getTime()) continue
+      if (!best || closedAtOf(c).getTime() > closedAtOf(best).getTime()) best = c
+    }
+    if (best) out.set(l.id, { outcome: outcomeOf(best) ?? 'closed', closed_at: closedAtOf(best).toISOString() })
+  }
+  return out
+}

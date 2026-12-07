@@ -48,3 +48,24 @@ describe('returningReason', () => {
     )
   })
 })
+
+describe('earlierClosedFor (the Leads list "Returning" badge)', () => {
+  const day = (n: number) => new Date(Date.UTC(2026, 10, n))
+  const closedWon = { id: 'old', contact_id: 'c1', status: 'closed', created_at: day(1), converted_at: day(5), lost_at: null, lost_reason: null, updated_at: day(5) }
+  const closedLost = { ...closedWon, id: 'older', created_at: day(0), converted_at: null, lost_at: day(2), lost_reason: 'price', updated_at: day(2) }
+
+  it('marks a lead whose contact has an earlier closed lead, with the newest earlier outcome', async () => {
+    const { earlierClosedFor } = await import('./returning')
+    const out = earlierClosedFor([{ id: 'new', contact_id: 'c1', created_at: day(20) }], [closedWon, closedLost])
+    expect(out.get('new')).toEqual({ outcome: 'won', closed_at: day(5).toISOString() })
+  })
+
+  it('never marks a lead by itself or by a later lead, nor another contact', async () => {
+    const { earlierClosedFor } = await import('./returning')
+    const out = earlierClosedFor(
+      [{ id: 'old', contact_id: 'c1', created_at: day(1) }, { id: 'x', contact_id: 'c2', created_at: day(20) }],
+      [closedWon],
+    )
+    expect(out.size).toBe(0)
+  })
+})

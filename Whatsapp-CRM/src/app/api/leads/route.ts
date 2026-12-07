@@ -12,6 +12,7 @@ import { findOrCreateContact } from '@/lib/contacts/find-or-create'
 import { normalizeEnteredPhone } from '@/lib/leads/new-follow-up'
 import { cleanContactDetails, hasContactDetails, saveContactDetails } from '@/lib/leads/contact-details'
 import { cleanPerson, createPerson, detailsAsPerson, findPerson, isPersonId, type PersonFields } from '@/lib/contacts/people'
+import { earlierClosedFor, type EarlierClosed } from '@/lib/leads/returning'
 
 const PAGE_SIZE = 25
 
@@ -227,7 +228,28 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    return NextResponse.json(withCallablePhones({ leads: visibleLeads, total }))
+    // "Returning" badge: the contact's newest closed lead created before
+    // this one. Computed, so existing leads get it too. Only this page's
+    // contacts, same account. A failure only loses the badge.
+    const contactIds = [...new Set(visibleLeads.map((l) => l.contact_id).filter((id): id is string => !!id))]
+    let earlier = new Map<string, EarlierClosed>()
+    if (contactIds.length > 0) {
+      try {
+        const closed = await prisma.lead.findMany({
+          where: { account_id: ctx.accountId, contact_id: { in: contactIds }, status: 'closed' },
+          select: { id: true, contact_id: true, status: true, created_at: true, converted_at: true, lost_at: true, lost_reason: true, updated_at: true },
+          take: 500,
+        })
+        earlier = earlierClosedFor(visibleLeads, closed)
+      } catch (err) {
+        console.error('[leads] returning badge lookup failed:', err instanceof Error ? err.message : err)
+      }
+    }
+    const withReturning = earlier.size > 0
+      ? visibleLeads.map((l) => (earlier.has(l.id) ? { ...l, returning: earlier.get(l.id) } : l))
+      : visibleLeads
+
+    return NextResponse.json(withCallablePhones({ leads: withReturning, total }))
   } catch (err) {
     return toErrorResponse(err)
   }

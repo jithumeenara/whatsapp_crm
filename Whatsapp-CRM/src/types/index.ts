@@ -964,6 +964,9 @@ export interface Lead {
    *  'enquiry' | 'not_enquiry'. A mark on the row, never a reason it
    *  disappears. */
   ai_verdict?: string | null;
+  /** From /api/leads: the contact's newest closed lead created before this
+   *  one ("Returning" badge). Absent for a first lead. */
+  returning?: { outcome: 'won' | 'lost' | 'closed'; closed_at: string } | null;
   /** In the customer's own words where it could quote them. */
   ai_reason?: string | null;
   ai_confidence?: string | null;
