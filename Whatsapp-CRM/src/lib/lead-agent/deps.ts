@@ -14,6 +14,7 @@ import { buildSummaryTranscript } from '@/lib/ai/lead-summary'
 import { generateAiReplyWithFallback } from '@/lib/ai/providers/registry'
 import { recordAiUsage } from '@/lib/ai/usage'
 import { chooseAssignee, recordAssignment } from '@/lib/agents/assign'
+import { findAgents } from '@/lib/flows/agent-routing'
 import { claimIfUnassigned } from '@/lib/leads/claim'
 import { hoursUntouched } from '@/lib/leads/sla'
 import { loadProfile } from '@/lib/ai-agents/profile-store'
@@ -21,8 +22,9 @@ import { profilePromptBlock } from '@/lib/ai-agents/profile'
 import { assessSystemPrompt, assessUserMessage, parseAssessment, type Assessment } from './assess'
 import { claimAction, finishAction } from './store'
 import { capabilitiesOf } from './modes'
-import { AGENT_CHANNELS, hasReplyWindow, NO_TEMPLATE_REASON, normalizeChannel, outsideWindowReason, TEMPLATE_WHATSAPP_ONLY_REASON, type AgentChannel } from './channels'
-import { leadRouting } from './routing'
+import { looksLikeQuestion } from './decisions/text'
+import { AGENT_CHANNELS, channelLabel, hasReplyWindow, NO_TEMPLATE_REASON, normalizeChannel, outsideWindowReason, TEMPLATE_WHATSAPP_ONLY_REASON, type AgentChannel } from './channels'
+import { DOUBT_TEXT, leadRouting, routeDoubt, type AssignMethod } from './routing'
 import type { AgentSettings } from './store'
 import type { AgentAlertRequest, RunDeps, TemplateChoice } from './run'
 import type { LeadFacts } from './plan'
@@ -257,6 +259,28 @@ export async function buildDeps(args: {
     }
   }
   const alertsOn = capabilitiesOf(args.mode).writesInternally
+  const decisionSettings = settings.decisions
+
+  /** The router is unsure: raise an "assign" decision (urgent). null = carry on as usual. */
+  const askWhoShouldTake = async (routing: { method: AssignMethod; userId?: string }): Promise<{ userId: null; reason: string } | null> => {
+    if (!decisionSettings?.enabled || !decisionSettings.askAssignWhenUnsure) return null
+    try {
+      const doubt = routeDoubt(routing.method, routing.userId, await findAgents({ accountId }))
+      if (!doubt) return null
+      const { raiseAssign } = await import('./decisions/raise')
+      const res = await raiseAssign({
+        accountId, lead: { id: lead.id, title: lead.title, source: lead.source, contact_id: lead.contact_id },
+        customerName: await firstName(), conversationId: chat.conversationId, why: DOUBT_TEXT[doubt], dayKey: today, settings: decisionSettings, now,
+      })
+      if (res === 'asked') return { userId: null, reason: `Not sure who should take it (${DOUBT_TEXT[doubt]}), so the owner was asked.` }
+      if (res === 'open') return { userId: null, reason: 'The owner was already asked who should take it and has not answered yet.' }
+      if (res === 'owner_pool') return { userId: null, reason: 'The owner chose to leave this lead in the pool.' }
+      return null
+    } catch (err) {
+      console.error('[lead-agent] could not ask who should take the lead:', err instanceof Error ? err.message : err)
+      return null
+    }
+  }
 
   return {
     channel,
@@ -313,6 +337,9 @@ export async function buildDeps(args: {
       // The agent's own "Who gets new leads" setting; presence and hours are chooseAssignee's job.
       const routing = await leadRouting(accountId, settings)
       if (routing.method === 'pool') return { userId: null, reason: 'Left in the pool by setting (Settings → AI Agents → Lead AI → Who gets new leads).' }
+      // "Ask the owner when stuck": when the router would only be guessing, ask a person instead of assigning.
+      const asked = await askWhoShouldTake(routing)
+      if (asked) return asked
       const choice = await chooseAssignee({
         accountId, method: routing.method, scope: 'lead-agent',
         ...(routing.userId ? { userId: routing.userId } : {}),
@@ -448,6 +475,22 @@ export async function buildDeps(args: {
       const p = (row?.payload ?? {}) as Record<string, unknown>
       if (!row || p.held !== 'outside_hours' || typeof p.text !== 'string') return null
       return { id: row.id, payload: p }
+    },
+
+    async onWaiting() {
+      if (!decisionSettings?.enabled || !decisionSettings.askUnknownAnswers) return false
+      // Only a question: the last thing the customer wrote, and nobody answered it.
+      const lastCustomer = chat.rows.find((r) => r.sender_type === 'customer')
+      const text = ((lastCustomer?.content_text ?? '').trim() || (lastCustomer?.transcript ?? '').trim())
+      if (!lastCustomer || chat.lastSender !== 'customer' || !chat.conversationId || !looksLikeQuestion(text)) return false
+      const { knowledgeIsWeak } = await import('./decisions/unknown')
+      if ((await knowledgeIsWeak(accountId, text)) !== true) return false
+      const { raiseUnknownAnswer } = await import('./decisions/raise')
+      const res = await raiseUnknownAnswer({
+        accountId, lead: { id: lead.id, contact_id: lead.contact_id }, customerName: await firstName(), channelLabel: channelLabel(channel),
+        conversationId: chat.conversationId, customerQuestion: text, askedAt: lastCustomer.created_at, settings: decisionSettings, now,
+      })
+      return res === 'asked'
     },
 
     async claimDraft(id) {

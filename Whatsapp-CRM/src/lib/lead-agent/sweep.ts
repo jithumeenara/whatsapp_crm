@@ -110,6 +110,16 @@ export async function sweepAccount(accountId: string, now: Date, started = Date.
     }
   }
 
+  // "Ask the owner when stuck": new chats that may be leads (one cheap AI call each, once per chat, ever).
+  if (settings.decisions?.enabled && settings.decisions.askNewChatLeads !== 'off') {
+    try {
+      const { scanNewChats } = await import('./decisions/make-lead')
+      actions += await scanNewChats({ accountId, mode, settings: settings.decisions, now })
+    } catch (err) {
+      console.error('[lead-agent] new-chat scan failed:', err instanceof Error ? err.message : err)
+    }
+  }
+
   // Staff-facing messages wait for the team's working hours.
   if (capabilitiesOf(mode).writesInternally && teamOpen) {
     if (nudges > 0) await tellAdminsOnTelegram(accountId, now, `Lead AI agent: ${nudges} lead${nudges === 1 ? '' : 's'} need${nudges === 1 ? 's' : ''} attention. Open Leads in the CRM.`, 'tg_nudge', `${dayKey(now, tz)}-${Math.floor(minutesNowIn(tz, now) / 180)}`)

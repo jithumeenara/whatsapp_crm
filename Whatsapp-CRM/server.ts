@@ -325,6 +325,15 @@ app.prepare().then(() => {
     });
   }, 5 * 60_000);
 
+  // Lead AI "ask the owner when stuck" (src/lib/lead-agent/decisions/sweep.ts): batches, snoozes, escalation and the safe
+  // defaults of open questions. Only workspaces with an open question are touched. Loaded on demand.
+  const leadDecisionsOnce = singleFlight(() => import("./src/lib/lead-agent/decisions/sweep").then((m) => m.sweepDecisions()));
+  every(() => {
+    leadDecisionsOnce().catch((err) => {
+      console.error("[lead-decisions] sweep failed:", err);
+    });
+  }, 60_000);
+
   const conversionsOnce = singleFlight(() => sendDueConversions());
   every(() => {
     conversionsOnce().catch((err) => {

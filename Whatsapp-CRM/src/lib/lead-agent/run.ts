@@ -64,6 +64,12 @@ export interface RunDeps {
   heldDraft(): Promise<{ id: string; payload: Record<string, unknown> } | null>
   /** draft -> approved, conditional. false = somebody else (staff Approve) already took it. */
   claimDraft(id: string): Promise<boolean>
+  /**
+   * A customer is waiting for a person (the 'waiting' nudge just went out). Lets "ask the owner when stuck" ask what to do
+   * when the customer's question is one the knowledge base cannot answer. true = it asked, so the plain "customer is waiting"
+   * alert is not sent as well. Never throws into the run.
+   */
+  onWaiting?(): Promise<boolean | void>
 }
 
 export interface TemplateSend { name: string; params: string[]; language?: string | null }
@@ -211,10 +217,20 @@ export async function runLead(mode: AgentMode, facts: LeadFacts, d: RunDeps): Pr
         log('nudge', 'done')
         // A customer waiting for a person, or a lead past the overdue limit: tell the team on Telegram / WhatsApp too.
         if (step.topic === 'waiting') {
-          await tell({
-            kind: 'stuck', sinceCustomer: true, title: 'A customer is waiting for a reply', why: step.why,
-            actions: ['Open the chat and reply to the customer.', 'If it is not yours, hand the lead to a colleague.'],
-          })
+          let asked = false
+          if (d.onWaiting) {
+            try {
+              asked = (await d.onWaiting()) === true
+            } catch (err) {
+              console.error('[lead-agent] could not ask about the waiting customer:', err instanceof Error ? err.message : err)
+            }
+          }
+          if (!asked) {
+            await tell({
+              kind: 'stuck', sinceCustomer: true, title: 'A customer is waiting for a reply', why: step.why,
+              actions: ['Open the chat and reply to the customer.', 'If it is not yours, hand the lead to a colleague.'],
+            })
+          }
         } else if (step.topic === 'sla') {
           await tell({
             kind: 'stuck', title: 'A lead is overdue', why: step.why,

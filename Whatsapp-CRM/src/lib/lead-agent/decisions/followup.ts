@@ -1,0 +1,38 @@
+/**
+ * What happens to a decision's lead when the answer is "not now" or when
+ * time runs out on an unknown_answer: a follow-up for the lead's owner. The
+ * customer is NEVER messaged by a default. The due time is relative to now,
+ * so no business-zone formatting is involved. No next/server imports.
+ */
+import { prisma } from '@/lib/db'
+import type { DecisionRow } from './store'
+import { questionOf } from './store'
+
+const HOUR = 3_600_000
+
+export async function createOwnerFollowUp(accountId: string, row: Pick<DecisionRow, 'lead_id' | 'contact_id' | 'question'>, now: Date): Promise<boolean> {
+  if (!row.lead_id) return false
+  const lead = await prisma.lead.findFirst({ where: { id: row.lead_id, account_id: accountId }, select: { id: true, user_id: true, assigned_to: true, contact_id: true } })
+  if (!lead) return false
+  const asked = questionOf(row).customer_question
+  await prisma.followUp.create({
+    data: {
+      account_id: accountId,
+      user_id: lead.assigned_to ?? lead.user_id,
+      contact_id: lead.contact_id,
+      lead_id: lead.id,
+      title: 'Answer the customer’s question (the AI could not)',
+      note: `The AI had no good answer${asked ? ` to: "${asked}"` : ''} and nobody replied to the question asked of the owner. No message was sent to the customer.`,
+      due_at: new Date(now.getTime() + HOUR),
+      assigned_to: lead.assigned_to,
+    },
+  })
+  return true
+}
+
+export async function leadNote(accountId: string, row: Pick<DecisionRow, 'lead_id' | 'contact_id'>, title: string, description: string): Promise<void> {
+  if (!row.lead_id) return
+  await prisma.leadActivity
+    .create({ data: { account_id: accountId, lead_id: row.lead_id, contact_id: row.contact_id, user_id: null, type: 'note', title, description: description.slice(0, 1000), metadata: { source: 'lead_agent' } } })
+    .catch((err) => console.error('[lead-decisions] could not write the note:', err instanceof Error ? err.message : err))
+}

@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { apiFetch, errorText } from '@/lib/api-fetch'
 import { everyWhileVisible } from '@/lib/visible-interval'
 import { AgentItemRow, type AgentItem } from './lead-agent-card'
+import { OpenDecisions } from './open-decisions'
 
 export function LeadAgentDrafts() {
   const [mode, setMode] = useState('off')
@@ -34,10 +35,14 @@ export function LeadAgentDrafts() {
     return everyWhileVisible(() => void load(), 60_000)
   }, [load])
 
-  if (mode === 'off' && !error) return null
-  if (!error && items.length === 0) return null
+  // Questions the agent is waiting on come first; they hide themselves when there are none (or for people who are not asked).
+  const questions = <OpenDecisions />
+  if (mode === 'off' && !error) return questions
+  if (!error && items.length === 0) return questions
   return (
-    <section aria-labelledby="lead-agent-drafts-title" className="rounded-2xl border border-indigo-100 bg-indigo-50/30 p-3">
+    <>
+    {questions}
+    <section aria-labelledby="lead-agent-drafts-title" className="mt-3 rounded-2xl border border-indigo-100 bg-indigo-50/30 p-3 first:mt-0">
       <h3 id="lead-agent-drafts-title" className="text-[13px] font-semibold text-slate-800">
         <button type="button" aria-expanded={open} onClick={() => setOpen((v) => !v)} className="flex min-h-[36px] w-full items-center justify-between rounded-lg text-left hover:text-indigo-700">
           <span>Drafts to approve ({items.length})</span>
@@ -47,5 +52,6 @@ export function LeadAgentDrafts() {
       {error && <p role="alert" className="mt-1 text-[12px] text-rose-600">{error}</p>}
       {open && <ul className="mt-2 space-y-2">{items.map((i) => <AgentItemRow key={i.id} item={i} showLead onChanged={() => void load()} />)}</ul>}
     </section>
+    </>
   )
 }

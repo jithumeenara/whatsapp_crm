@@ -1,0 +1,310 @@
+/**
+ * The decision core: what happens when somebody answers a question the Lead
+ * AI agent asked (DecisionCore in contract.ts). The Telegram, WhatsApp and
+ * in-app adapters only identify the person and call these functions.
+ *
+ * Rules that hold for every answer:
+ *  - the person must be an owner/admin of THIS workspace (a supervisor only
+ *    once the ask was escalated to supervisors);
+ *  - the answer is claimed with a conditional update on status, so exactly
+ *    one answer wins; the loser is told who won;
+ *  - the customer is never messaged except by the explicit send_reply step,
+ *    after a typed answer was shown back with Send / Edit, and only if the
+ *    chat's own rules (opt-out, do-not-disturb, window, customer-started,
+ *    channel, email) allow it. The Knowledge Base entry is made only after
+ *    that message went out.
+ * No next/server imports.
+ */
+import { prisma } from '@/lib/db'
+import { audit, auditCtx } from '@/lib/audit'
+import { accuracyRulesFor, checkAccuracyRules } from '@/lib/ai/accuracy-rules'
+import { createQaEntry, cleanQa, MAX_QUESTION } from '@/lib/ai/knowledge-insights/qa'
+import type { AnswerResult, DecisionActor, DecisionCore, OptionKey } from './contract'
+import { buildAsk, roleMayAnswer, roleOf, withSnooze } from './ask'
+import { markDecided } from './delivery'
+import { createOwnerFollowUp, leadNote } from './followup'
+import { handOverLead } from './handover'
+import { loadLeadContext } from './lead-context'
+import { createLeadFromChat } from './make-lead'
+import { recommendAssignees } from './recommend'
+import { readDecisionSettings } from './settings'
+import { textSendBlock } from './send-rules'
+import { ownerReplyProblem } from './text'
+import {
+  appendReplyRef, answerOf, claimAnswered, findOpenByMessage, firstNames, getDecision, isOpen, questionOf, revertClaim,
+  snoozeDecision, updateQuestion, type DecisionRow, type StoredAnswer, type StoredQuestion,
+} from './store'
+
+const fail = (code: Extract<AnswerResult, { ok: false }>['code'], message: string): AnswerResult => ({ ok: false, code, message })
+const ok = (message: string, next?: Extract<AnswerResult, { ok: true }>['next']): AnswerResult => ({ ok: true, message, ...(next ? { next } : {}) })
+
+/** The first word of the subject of a question ("Customer" or "Lead" field), for one-line summaries. */
+function subjectOf(q: StoredQuestion): string {
+  const f = q.fields.find((x) => /^(customer|lead)$/i.test(x.label))
+  return (f?.value ?? '').split(' ')[0] || 'the chat'
+}
+
+async function mayUserAnswer(row: DecisionRow, userId: string): Promise<boolean> {
+  return roleMayAnswer(await roleOf(row.account_id, userId), row.level)
+}
+
+/** The message for somebody who pressed after the question was closed. */
+async function closedResult(row: DecisionRow): Promise<AnswerResult | null> {
+  if (isOpen(row)) return null
+  if (row.status === 'answered') {
+    const names = row.decided_by ? await firstNames(row.account_id, [row.decided_by]) : new Map<string, string>()
+    const who = (row.decided_by && names.get(row.decided_by)) || 'someone else'
+    return fail('already_decided', `Already decided by ${who}.`)
+  }
+  if (row.status === 'defaulted') return fail('already_decided', 'Already handled: no answer came in time, so the safe default was applied.')
+  return fail('expired', row.status === 'expired' ? 'This question has expired.' : 'This question is no longer needed.')
+}
+
+/** Lost the claim: say who won. */
+async function lostResult(accountId: string, id: string): Promise<AnswerResult> {
+  const fresh = await getDecision(accountId, id)
+  return (fresh && (await closedResult(fresh))) ?? fail('already_decided', 'Already decided by someone else.')
+}
+
+async function auditAnswer(row: DecisionRow, actor: DecisionActor, what: string, extra: Record<string, unknown> = {}): Promise<void> {
+  // The in-app route audits with the request's address; Telegram and WhatsApp answers are audited here.
+  if (actor.via === 'app') return
+  try {
+    const role = (await roleOf(row.account_id, actor.userId)) ?? 'admin'
+    await audit(auditCtx(null, { accountId: row.account_id, userId: actor.userId, role }, 'admin_chat'), {
+      action: 'record.updated',
+      target: { type: 'lead_agent_decision', id: row.id },
+      meta: { op: `lead_agent_decision_${what}`, kind: row.kind, via: actor.via, ...extra },
+    })
+  } catch (err) {
+    console.error('[lead-decisions] audit failed:', err instanceof Error ? err.message : err)
+  }
+}
+
+async function finish(row: DecisionRow, actor: DecisionActor, summary: string, what: string, message: string, extra?: Record<string, unknown>): Promise<AnswerResult> {
+  await markDecided(row.account_id, row.id, `${summary} — decided by ${actor.firstName}`)
+  await auditAnswer(row, actor, what, extra)
+  return ok(message)
+}
+
+export async function answer(args: { accountId: string; decisionId: string; option: OptionKey; actor: DecisionActor }): Promise<AnswerResult> {
+  try {
+    return await answerInner(args)
+  } catch (err) {
+    console.error('[lead-decisions] answer failed:', err instanceof Error ? err.message : err)
+    return fail('error', 'Something went wrong, so nothing was changed. Try again in a minute.')
+  }
+}
+
+async function answerInner({ accountId, decisionId, option, actor }: { accountId: string; decisionId: string; option: OptionKey; actor: DecisionActor }): Promise<AnswerResult> {
+  const row = await getDecision(accountId, decisionId)
+  if (!row) return fail('not_found', 'That question was not found.')
+  if (!(await mayUserAnswer(row, actor.userId))) return fail('not_allowed', 'This question is not for you.')
+  const closed = await closedResult(row)
+  if (closed) return closed
+  const q = questionOf(row)
+  if (!q.options.some((o) => o.key === option)) return fail('bad_option', 'That choice is not on offer for this question any more.')
+  const now = new Date()
+  const by = { userId: actor.userId, via: actor.via }
+  const subject = subjectOf(q)
+
+  switch (option) {
+    case 'snooze_30':
+    case 'snooze_60': {
+      const minutes = option === 'snooze_30' ? 30 : 60
+      if (!(await snoozeDecision(accountId, row, minutes, now))) return lostResult(accountId, row.id)
+      await markDecided(accountId, row.id, `Snoozed ${minutes === 30 ? '30 min' : '1 hour'} — by ${actor.firstName}`)
+      await auditAnswer(row, actor, 'snoozed', { minutes })
+      return ok(`Okay, I will ask again in ${minutes === 30 ? '30 minutes' : 'an hour'}.`)
+    }
+
+    case 'make_lead': {
+      if (!row.contact_id) return fail('error', 'This chat has no contact, so it cannot become a lead.')
+      if (!(await claimAnswered(accountId, row.id, by, { option }, now))) return lostResult(accountId, row.id)
+      try {
+        const made = await createLeadFromChat({ accountId, contactId: row.contact_id, conversationId: row.conversation_id, userId: actor.userId, why: `${actor.firstName} said yes when the Lead AI agent asked.`, approvedBy: actor.firstName })
+        // Remember which lead this answer made (or found), so the question and the lead point at each other.
+        await prisma.leadAgentDecision.updateMany({ where: { id: row.id, account_id: accountId }, data: { lead_id: made.id, answer: { option, lead_id: made.id, lead_created: made.created } } })
+      } catch (err) {
+        console.error('[lead-decisions] could not make the lead:', err instanceof Error ? err.message : err)
+        await revertClaim(accountId, row.id, null)
+        return fail('error', 'The lead could not be made. Nothing was changed; try again.')
+      }
+      return finish(row, actor, `${subject} is now a lead`, 'answered', `Done: ${subject} is now a lead.`, { option })
+    }
+    case 'not_lead': {
+      if (!(await claimAnswered(accountId, row.id, by, { option }, now))) return lostResult(accountId, row.id)
+      return finish(row, actor, 'Not a lead', 'answered', 'Okay, not a lead.', { option })
+    }
+    case 'write_reply': {
+      if (!(await claimAnswered(accountId, row.id, by, { option }, now))) return lostResult(accountId, row.id)
+      return finish(row, actor, 'You will reply yourself', 'answered', 'Okay. Open the chat and reply to the customer yourself.', { option })
+    }
+
+    case 'pool': {
+      if (!(await claimAnswered(accountId, row.id, by, { option }, now))) return lostResult(accountId, row.id)
+      await leadNote(accountId, row, 'Left in the pool', `${actor.firstName} chose to leave this lead in the pool when the Lead AI agent asked.`)
+      return finish(row, actor, `${subject} stays in the pool`, 'answered', 'Okay, left in the pool.', { option })
+    }
+
+    case 'reply_now': {
+      // Nothing is claimed: the answer is the next thing they type or say.
+      return ok('Reply to the question message with your answer. You can type it or send a voice note. I will show it back to you before anything goes to the customer.')
+    }
+
+    case 'assign_someone': {
+      const lead = row.lead_id ? await prisma.lead.findFirst({ where: { id: row.lead_id, account_id: accountId }, select: { source: true } }) : null
+      const rec = await recommendAssignees(accountId, lead?.source ?? null, now, 6)
+      if (rec.ranked.length === 0) return fail('blocked', 'Nobody on the team can take this right now.')
+      const base = q.base_options ?? q.options
+      const options = withSnooze([
+        ...rec.options.filter((o) => o.key !== 'pool'),
+        { key: 'reply_now', label: 'Reply now' },
+        { key: 'not_now', label: 'Not now' },
+      ])
+      const next: StoredQuestion = { ...q, options, base_options: base }
+      if (!(await updateQuestion(accountId, row.id, next))) return lostResult(accountId, row.id)
+      const fresh = await getDecision(accountId, row.id)
+      return ok('Who should take this lead?', fresh ? buildAsk(fresh) : undefined)
+    }
+
+    case 'not_now': {
+      if (!(await claimAnswered(accountId, row.id, by, { option }, now))) return lostResult(accountId, row.id)
+      const made = await createOwnerFollowUp(accountId, row, now).catch(() => false)
+      return finish(row, actor, made ? 'Follow-up set for the lead owner' : 'Left for later', 'answered', made ? 'Okay. A follow-up was set for the lead owner. Nothing was sent to the customer.' : 'Okay. Nothing was sent to the customer.', { option })
+    }
+
+    case 'edit_reply': {
+      // Back to the questions it had before the typed answer; the draft is dropped.
+      const back: StoredQuestion = { ...q, options: q.base_options ?? q.options }
+      delete back.base_options
+      if (!(await updateQuestion(accountId, row.id, back, null))) return lostResult(accountId, row.id)
+      return ok('Okay. Reply to the question message with the corrected answer.')
+    }
+
+    case 'send_reply':
+      return sendReply(row, q, actor, now)
+
+    default: {
+      if (option.startsWith('agent:')) return pickAgent(row, q, option.slice('agent:'.length), actor, now)
+      return fail('bad_option', 'That choice is not on offer for this question.')
+    }
+  }
+}
+
+async function pickAgent(row: DecisionRow, q: StoredQuestion, userId: string, actor: DecisionActor, now: Date): Promise<AnswerResult> {
+  const accountId = row.account_id
+  if (!row.lead_id) return fail('error', 'This question has no lead to assign.')
+  const settings = await readDecisionSettings(accountId)
+  if (!(await claimAnswered(accountId, row.id, { userId: actor.userId, via: actor.via }, { option: `agent:${userId}`, user_id: userId }, now))) return lostResult(accountId, row.id)
+  let result
+  try {
+    result = await handOverLead({ accountId, leadId: row.lead_id, toUserId: userId, decidedBy: actor.userId, tellCustomer: settings.handoverCustomerMessage, conversationId: row.conversation_id, now })
+  } catch (err) {
+    console.error('[lead-decisions] hand-over failed:', err instanceof Error ? err.message : err)
+    await revertClaim(accountId, row.id, null)
+    return fail('error', 'The lead could not be assigned. Nothing was changed; try again.')
+  }
+  const summary = result.assigned ? `${subjectOf(q)} goes to ${result.name}` : `${subjectOf(q)} was not changed`
+  return finish(row, actor, summary, 'answered', result.note, { option: 'agent', assigned: result.assigned })
+}
+
+async function sendReply(row: DecisionRow, q: StoredQuestion, actor: DecisionActor, now: Date): Promise<AnswerResult> {
+  const accountId = row.account_id
+  const pending = answerOf(row).pending_reply
+  if (row.kind !== 'unknown_answer' || typeof pending !== 'string' || !pending.trim()) return fail('bad_option', 'There is no answer waiting to be sent. Reply to the question message first.')
+  if (!row.lead_id) return fail('error', 'This question has no lead to reply on.')
+  const text = pending.trim()
+  const problem = ownerReplyProblem(text)
+  if (problem) return fail('bad_option', problem)
+
+  const ctx = await loadLeadContext(accountId, row.lead_id, { actorUserId: actor.userId, conversationId: row.conversation_id, now })
+  if (!ctx || !ctx.chat.conversationId) return fail('blocked', 'The chat this was about is no longer there, so the answer cannot be sent.')
+  // The chat the question came from, never "whatever is newest now".
+  if (row.conversation_id && ctx.chat.conversationId !== row.conversation_id) return fail('blocked', 'The chat this was about is no longer there, so the answer cannot be sent.')
+  const facts = await ctx.deps.sendFacts('text')
+  const block = textSendBlock(facts)
+  // Blocked: the question stays open, so the owner can still choose something else (assign, not now).
+  if (block) return fail('blocked', `${block.reason} The question is still open: choose another way to handle it.`)
+
+  const wasPending: StoredAnswer = { pending_reply: text }
+  if (!(await claimAnswered(accountId, row.id, { userId: actor.userId, via: actor.via }, { option: 'send_reply', reply: text }, now))) return lostResult(accountId, row.id)
+  try {
+    await ctx.deps.send('text', text)
+  } catch (err) {
+    console.error('[lead-decisions] could not send the owner answer:', err instanceof Error ? err.message : err)
+    await revertClaim(accountId, row.id, wasPending)
+    return fail('error', 'The message could not be sent, so nothing went out. It is still waiting: try Send again in a minute.')
+  }
+  // It went out. From here nothing may make it pending again, or the customer could get it twice.
+  await ctx.deps.timeline('Owner answered the customer', `${actor.firstName} replied to a question the AI could not answer.`).catch(() => {})
+  let saved = false
+  try {
+    const asked = (q.customer_question ?? '').slice(0, MAX_QUESTION)
+    if (asked) {
+      const qa = cleanQa(asked, text)
+      await createQaEntry(accountId, qa.question, qa.answer, 'owner_answer')
+      saved = true
+    }
+  } catch (err) {
+    console.error('[lead-decisions] sent, but the Knowledge Base entry could not be saved:', err instanceof Error ? err.message : err)
+  }
+  return finish(row, actor, 'Answer sent to the customer', 'answered', saved ? 'Sent to the customer and saved to the Knowledge Base.' : 'Sent to the customer. It could not be saved to the Knowledge Base.', { option: 'send_reply', saved })
+}
+
+export async function answerWithText(args: { accountId: string; decisionId: string; text: string; actor: DecisionActor }): Promise<AnswerResult> {
+  try {
+    const { accountId, decisionId, actor } = args
+    const row = await getDecision(accountId, decisionId)
+    if (!row) return fail('not_found', 'That question was not found.')
+    if (!(await mayUserAnswer(row, actor.userId))) return fail('not_allowed', 'This question is not for you.')
+    const closed = await closedResult(row)
+    if (closed) return closed
+    if (row.kind !== 'unknown_answer') return fail('bad_option', 'This question is answered with the buttons.')
+    const text = typeof args.text === 'string' ? args.text.replace(/\s+/g, ' ').trim() : ''
+    const problem = ownerReplyProblem(text)
+    if (problem) return fail('bad_option', problem)
+    // The business's blocked phrases still apply. Prices do not: the owner may state them.
+    const rules = await accuracyRulesFor(accountId)
+    const breaches = checkAccuracyRules(text, { ...rules, price_policy: 'knowledge' })
+    if (breaches.length > 0) return fail('bad_option', `That wording is blocked in your accuracy rules: "${breaches[0].value}". Change it and send again.`)
+
+    const q = questionOf(row)
+    const next: StoredQuestion = {
+      ...q,
+      options: [{ key: 'send_reply', label: 'Send' }, { key: 'edit_reply', label: 'Edit' }],
+      base_options: q.base_options ?? q.options,
+    }
+    if (!(await updateQuestion(accountId, row.id, next, { pending_reply: text }))) return lostResult(accountId, row.id)
+    const fresh = await getDecision(accountId, row.id)
+    return ok('Send this to the customer and save it to the Knowledge Base?', fresh ? buildAsk(fresh) : undefined)
+  } catch (err) {
+    console.error('[lead-decisions] typed answer failed:', err instanceof Error ? err.message : err)
+    return fail('error', 'Something went wrong, so nothing was changed. Try again in a minute.')
+  }
+}
+
+export async function mayAnswer(args: { accountId: string; decisionId: string; userId: string }): Promise<boolean> {
+  const row = await getDecision(args.accountId, args.decisionId)
+  return row ? mayUserAnswer(row, args.userId) : false
+}
+
+export async function rememberMessage(args: { accountId: string; decisionId: string; channel: 'telegram' | 'whatsapp'; recipientKey: string; messageId: string }): Promise<void> {
+  try {
+    await appendReplyRef(args.accountId, args.decisionId, args.channel, args.recipientKey, args.messageId)
+  } catch (err) {
+    console.error('[lead-decisions] could not remember the message:', err instanceof Error ? err.message : err)
+  }
+}
+
+export async function findByMessage(args: { accountId: string; channel: 'telegram' | 'whatsapp'; recipientKey: string; messageId: string }): Promise<string | null> {
+  try {
+    return await findOpenByMessage(args.accountId, args.channel, args.recipientKey, args.messageId)
+  } catch (err) {
+    console.error('[lead-decisions] could not match the reply:', err instanceof Error ? err.message : err)
+    return null
+  }
+}
+
+/** What the channel adapters import. */
+export const core: DecisionCore = { answer, answerWithText, mayAnswer, rememberMessage, findByMessage }

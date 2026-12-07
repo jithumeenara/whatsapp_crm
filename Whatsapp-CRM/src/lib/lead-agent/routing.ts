@@ -57,3 +57,47 @@ export async function leadRouting(accountId: string, setting: { assignMethod?: s
   }
   return { method: DEFAULT_ASSIGN_METHOD }
 }
+
+/** The router could not choose with confidence: ask the owner instead of guessing. */
+export type RouteDoubt = 'nobody_available' | 'chosen_person_away' | 'tie'
+
+export interface RouteAgent {
+  userId: string
+  role: string
+  online: boolean
+  onShift: boolean
+  openConversations: number
+}
+
+/**
+ * Pure. Mirrors chooseAssignee's own rules for who is eligible (the team is the agents and supervisors, or everybody
+ * when a business has only owners and admins; eligible = signed in and on shift) and says when the pick would be a guess:
+ *  - nobody eligible;
+ *  - "one person" is chosen but is offline or off shift;
+ *  - "least busy" and two or more eligible people share the lowest load (a tie, with at least one open chat each).
+ * Round robin takes turns by design, so it is never in doubt while somebody is eligible.
+ */
+export function routeDoubt(method: AssignMethod, namedUserId: string | undefined, agents: RouteAgent[]): RouteDoubt | null {
+  if (method === 'pool') return null
+  if (method === 'specific') {
+    const named = agents.find((a) => a.userId === namedUserId)
+    if (named && !(named.online && named.onShift)) return 'chosen_person_away'
+    return null
+  }
+  const working = agents.filter((a) => a.role === 'agent' || a.role === 'supervisor')
+  const team = working.length > 0 ? working : agents
+  if (team.length === 0) return null
+  const eligible = team.filter((a) => a.online && a.onShift)
+  if (eligible.length === 0) return 'nobody_available'
+  if (method === 'least_busy') {
+    const min = Math.min(...eligible.map((a) => a.openConversations))
+    if (min > 0 && eligible.filter((a) => a.openConversations === min).length > 1) return 'tie'
+  }
+  return null
+}
+
+export const DOUBT_TEXT: Record<RouteDoubt, string> = {
+  nobody_available: 'Nobody on the team is online and on shift right now.',
+  chosen_person_away: 'The person chosen in settings is offline or off shift.',
+  tie: 'Two or more people are equally free.',
+}

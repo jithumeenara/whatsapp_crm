@@ -9,6 +9,7 @@ import { toast } from 'sonner'
 import { Bot, Check, Loader2, X } from 'lucide-react'
 import { apiFetch, errorText } from '@/lib/api-fetch'
 import { everyWhileVisible } from '@/lib/visible-interval'
+import { OpenDecisions } from './open-decisions'
 
 export interface AgentItem {
   id: string
@@ -155,6 +156,7 @@ export function LeadAgentCard({ leadId }: { leadId: string }) {
       {error && <p role="alert" className="mt-1 text-[12px] text-rose-600">{error}</p>}
       {open.length === 0 && !error && <p className="mt-1 text-[12px] text-slate-500">Nothing needs doing on this lead right now.</p>}
       {open.length > 0 && <ul className="mt-2 space-y-2">{open.map((i) => <AgentItemRow key={i.id} item={i} onChanged={() => void load()} />)}</ul>}
+      <div className="mt-2 empty:hidden"><OpenDecisions leadId={leadId} wrap={false} /></div>
       {done.length > 0 && (
         <ul className="mt-2 space-y-1 text-[11.5px] text-slate-500">
           {done.map((i) => <li key={i.id}><span className="font-medium text-slate-600">{ACTION_TEXT[i.action] ?? i.action}</span>: {i.reason}</li>)}

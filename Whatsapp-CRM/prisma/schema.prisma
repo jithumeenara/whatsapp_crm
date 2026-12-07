@@ -4711,11 +4711,60 @@ model LeadAgentSettings {
   assign_method  String   @default("round_robin")
   /// For "specific": an active member of this workspace (checked in code)
   assign_user_id String?  @db.Uuid
+  /// "Ask the owner when stuck" (mig 218). Off by default.
+  decisions_enabled         Boolean @default(false)
+  /// off | ask | auto_confident
+  ask_new_chat_leads        String  @default("off")
+  ask_assign_when_unsure    Boolean @default(true)
+  ask_unknown_answers       Boolean @default(true)
+  escalate_after_minutes    Int     @default(15)
+  default_after_minutes     Int     @default(120)
+  batch_minutes             Int     @default(30)
+  handover_customer_message Boolean @default(true)
   updated_by     String?  @db.Uuid
   created_at     DateTime @default(now()) @db.Timestamptz(6)
   updated_at     DateTime @default(now()) @updatedAt @db.Timestamptz(6)
 
   @@map("lead_agent_settings")
+}
+
+/// A question the Lead AI agent asks the owner when it is stuck (mig 218):
+/// make_lead | assign | unknown_answer. Unique per workspace on dedupe_key.
+/// An answer is claimed with a conditional update on status.
+model LeadAgentDecision {
+  id              String    @id @default(uuid()) @db.Uuid
+  account_id      String    @db.Uuid
+  lead_id         String?   @db.Uuid
+  conversation_id String?   @db.Uuid
+  contact_id      String?   @db.Uuid
+  kind            String
+  /// pending | snoozed | answered | defaulted | expired | cancelled
+  status          String    @default("pending")
+  /// owner | supervisor
+  level           String    @default("owner")
+  urgent          Boolean   @default(false)
+  question        Json      @default("{}")
+  recommendation  Json?
+  answer          Json?
+  decided_by      String?   @db.Uuid
+  /// telegram | whatsapp | app | default
+  decided_via     String?
+  decided_at      DateTime? @db.Timestamptz(6)
+  snooze_until    DateTime? @db.Timestamptz(6)
+  escalate_at     DateTime? @db.Timestamptz(6)
+  default_at      DateTime? @db.Timestamptz(6)
+  notified_at     DateTime? @db.Timestamptz(6)
+  batch_sent_at   DateTime? @db.Timestamptz(6)
+  reply_ref       Json?
+  dedupe_key      String
+  created_at      DateTime  @default(now()) @db.Timestamptz(6)
+  updated_at      DateTime  @default(now()) @updatedAt @db.Timestamptz(6)
+
+  @@unique([account_id, dedupe_key], map: "lead_agent_decisions_dedupe")
+  @@index([account_id, status, escalate_at], map: "lead_agent_decisions_escalate")
+  @@index([account_id, status, default_at], map: "lead_agent_decisions_default")
+  @@index([account_id, lead_id, kind], map: "lead_agent_decisions_lead")
+  @@map("lead_agent_decisions")
 }
 
 /// Everything the agent proposed or did. dedupe_key is unique per

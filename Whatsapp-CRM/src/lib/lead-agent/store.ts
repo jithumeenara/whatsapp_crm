@@ -6,6 +6,7 @@ import { prisma } from '@/lib/db'
 import { normalizeAssignMethod } from './routing'
 import { normalizeDailyCap, normalizeMode, type AgentMode } from './modes'
 import type { LogStatus } from './run'
+import { decisionSettingsFromRow, type DecisionSettings } from './decisions/settings'
 
 export interface AgentSettings {
   mode: AgentMode
@@ -15,6 +16,8 @@ export interface AgentSettings {
   /** Who gets new leads: round_robin | least_busy | specific | pool (see routing.ts). */
   assignMethod: string
   assignUserId: string | null
+  /** "Ask the owner when stuck" (migration 218). Absent = off. */
+  decisions?: DecisionSettings
 }
 
 export const OFF_SETTINGS: AgentSettings = { mode: 'off', dailyCap: 50, template: null, templateLanguage: null, assignMethod: 'round_robin', assignUserId: null }
@@ -30,6 +33,7 @@ export async function getAgentSettings(accountId: string): Promise<AgentSettings
       templateLanguage: row.follow_up_template_language,
       assignMethod: normalizeAssignMethod(row.assign_method),
       assignUserId: row.assign_user_id,
+      decisions: decisionSettingsFromRow(row as unknown as Record<string, unknown>),
     }
   } catch (err) {
     // A table that is not migrated yet means "off", never an error on every lead page.

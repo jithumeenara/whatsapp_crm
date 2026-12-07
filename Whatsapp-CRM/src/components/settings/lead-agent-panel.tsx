@@ -9,7 +9,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
-import { Bot, Clock, HelpCircle, Loader2 } from 'lucide-react'
+import { Bot, Clock, Loader2 } from 'lucide-react'
 import { apiFetch, errorText } from '@/lib/api-fetch'
 import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
@@ -17,6 +17,7 @@ import { everyWhileVisible } from '@/lib/visible-interval'
 import { useAuth } from '@/hooks/use-auth'
 import { TrainAgentSection } from '@/components/ai-agents/train-agent-section'
 import { AgentAlertsBlock } from '@/components/ai-agents/agent-alerts-block'
+import { LeadDecisionsTab } from './lead-decisions-tab'
 import { MODE_COPY, RECOMMENDED_MODE, MAX_DAILY_CAP, type AgentMode } from '@/lib/lead-agent/modes'
 
 interface Payload {
@@ -165,7 +166,7 @@ export function LeadAgentPanel() {
           {!canEdit && <p className="mt-3 text-[12px] text-slate-500">Only an owner or admin can change this.</p>}
 
           <Tabs defaultValue="mode" className="mt-4">
-            <div className="-mx-1 overflow-x-auto px-1">
+            <div className="-mx-1 overflow-x-auto overflow-y-hidden px-1 pb-2">
               <TabsList variant="line" className="h-10 w-max">
                 <TabsTrigger value="mode" className="px-3">Mode &amp; limits</TabsTrigger>
                 <TabsTrigger value="train" className="px-3">Train your agent</TabsTrigger>
@@ -299,16 +300,7 @@ export function LeadAgentPanel() {
             </TabsContent>
 
             <TabsContent value="decisions" keepMounted className="pt-3">
-              <section aria-labelledby="lead-decisions-title" className="rounded-xl border border-dashed border-slate-300 p-4">
-                <h4 id="lead-decisions-title" className="flex items-center gap-2 text-[13px] font-semibold text-slate-800">
-                  <HelpCircle className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
-                  Decisions when stuck
-                  <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[10.5px] font-semibold text-amber-700">Coming next</span>
-                </h4>
-                <p className="mt-1 text-[12px] leading-relaxed text-slate-500">
-                  Soon the agent will ask you before it acts when it is unsure: for example whether to make someone a lead, or who to hand a lead to, with a button to answer from the alert.
-                </p>
-              </section>
+              <LeadDecisionsTab canEdit={canEdit} agentOn={on} />
             </TabsContent>
           </Tabs>
         </div>

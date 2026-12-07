@@ -9,11 +9,15 @@ import { teamHoursNow } from '@/lib/ai/team-hours'
 import { AGENT_MODES, MAX_DAILY_CAP, normalizeDailyCap, type AgentMode } from '@/lib/lead-agent/modes'
 import { getAgentSettings, todaysCounters } from '@/lib/lead-agent/store'
 import { ASSIGN_METHODS, isAssignableMember, normalizeAssignMethod } from '@/lib/lead-agent/routing'
+import { parseDecisionPatch, readDecisionSettings, type DecisionSettings } from '@/lib/lead-agent/decisions/settings'
+import { alertsEnabledFor } from '@/lib/lead-agent/decisions/alerts-gate'
+import { decisionRecipients } from '@/lib/lead-agent/decisions/recipients'
 
 /**
  * /api/lead-agent/settings
  *   GET    supervisors and above: mode, caps, today's numbers, working hours.
- *   PATCH  admins and owners only: mode, daily cap, follow-up template, who gets new leads.
+ *   PATCH  admins and owners only: mode, daily cap, follow-up template, who gets new leads, and the
+ *          "decisions when stuck" switches and timings (each field validated, allow-listed, audited).
  */
 
 export async function GET() {
@@ -32,7 +36,15 @@ export async function GET() {
         take: 200,
       }),
     ])
+    const decisions = await readDecisionSettings(ctx.accountId)
+    const [alertsOn, recipients] = await Promise.all([
+      alertsEnabledFor(ctx.accountId).catch(() => false),
+      decisionRecipients(ctx.accountId).catch(() => []),
+    ])
     return NextResponse.json({
+      decisions: decisionsView(decisions),
+      decisions_alerts_on: alertsOn,
+      decisions_recipients: recipients,
       mode: settings.mode,
       daily_cap: settings.dailyCap,
       template: settings.template,
@@ -58,7 +70,7 @@ export async function PATCH(req: NextRequest) {
     if (!body || typeof body !== 'object') return NextResponse.json({ error: 'Send the settings as JSON.' }, { status: 400 })
 
     const before = await getAgentSettings(ctx.accountId)
-    const data: { mode?: string; daily_send_cap?: number; follow_up_template?: string | null; follow_up_template_language?: string | null; assign_method?: string; assign_user_id?: string | null } = {}
+    const data: { mode?: string; daily_send_cap?: number; follow_up_template?: string | null; follow_up_template_language?: string | null; assign_method?: string; assign_user_id?: string | null } & Record<string, unknown> = {}
 
     if (body.mode !== undefined) {
       if (typeof body.mode !== 'string' || !(AGENT_MODES as readonly string[]).includes(body.mode)) {
@@ -107,6 +119,11 @@ export async function PATCH(req: NextRequest) {
         data.assign_user_id = null
       }
     }
+    // "Decisions when stuck": every field is copied one by one after validation.
+    const decisionsBefore = await readDecisionSettings(ctx.accountId)
+    const dec = parseDecisionPatch(body, decisionsBefore)
+    if (!dec.ok) return NextResponse.json({ error: dec.error }, { status: 400 })
+    Object.assign(data, dec.data)
     if (Object.keys(data).length === 0) return NextResponse.json({ error: 'Nothing to change.' }, { status: 400 })
 
     await prisma.leadAgentSettings.upsert({
@@ -115,14 +132,34 @@ export async function PATCH(req: NextRequest) {
       update: { ...data, updated_by: ctx.userId },
     })
     const after = await getAgentSettings(ctx.accountId)
+    const decisionsAfter = await readDecisionSettings(ctx.accountId)
     await auditConfigChange(auditCtx(req, ctx), 'config.lead_settings_changed', {
       area: 'lead_agent',
-      before: { mode: before.mode, daily_cap: before.dailyCap, template: before.template, assign_method: before.assignMethod, assign_user_id: before.assignUserId },
-      after: { mode: after.mode, daily_cap: after.dailyCap, template: after.template, assign_method: after.assignMethod, assign_user_id: after.assignUserId },
+      before: { mode: before.mode, daily_cap: before.dailyCap, template: before.template, assign_method: before.assignMethod, assign_user_id: before.assignUserId, ...decisionsFlat(decisionsBefore) },
+      after: { mode: after.mode, daily_cap: after.dailyCap, template: after.template, assign_method: after.assignMethod, assign_user_id: after.assignUserId, ...decisionsFlat(decisionsAfter) },
       meta: { mode: after.mode },
     })
-    return NextResponse.json({ mode: after.mode, daily_cap: after.dailyCap, template: after.template, template_language: after.templateLanguage, assign_method: after.assignMethod, assign_user_id: after.assignUserId })
+    return NextResponse.json({ mode: after.mode, daily_cap: after.dailyCap, template: after.template, template_language: after.templateLanguage, assign_method: after.assignMethod, assign_user_id: after.assignUserId, decisions: decisionsView(decisionsAfter) })
   } catch (err) {
     return toErrorResponse(err)
   }
+}
+
+/** The screen's names for the decision settings. */
+function decisionsView(d: DecisionSettings) {
+  return {
+    decisions_enabled: d.enabled,
+    ask_new_chat_leads: d.askNewChatLeads,
+    ask_assign_when_unsure: d.askAssignWhenUnsure,
+    ask_unknown_answers: d.askUnknownAnswers,
+    escalate_after_minutes: d.escalateAfterMinutes,
+    default_after_minutes: d.defaultAfterMinutes,
+    batch_minutes: d.batchMinutes,
+    handover_customer_message: d.handoverCustomerMessage,
+  }
+}
+
+/** The same, under a prefix, for the audit entry's before/after. */
+function decisionsFlat(d: DecisionSettings): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(decisionsView(d)).map(([k, v]) => [`decisions.${k}`, v]))
 }
