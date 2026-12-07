@@ -84,16 +84,26 @@ export function relativeLink(v: unknown): string | null {
   return t
 }
 
+// Dates and times are set aside before masking and put back after: "2026-12-07 10:30" is not a number to hide.
+const DATE_OR_TIME =
+  /\b\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?)?\b|\b\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}\b|\b\d{1,2}:\d{2}(?::\d{2})?\b/g
+// A number may carry spaces inside only after "+" or "(" or as two groups of five ("98470 12345");
+// otherwise a space ends it, so "10 20 30 40 50 60" is not one number.
+const PHONE = /[+(]\d(?:[\d\s().-]{5,}\d)|\d(?:[\d().-]{8,}\d)|\b\d{5}[\s-]\d{5}\b/g
+
 /**
- * "+91 98470 12345" → "…2345". A run of 10 or more digits (spaces, dashes and
- * brackets allowed inside), or 8 or more after a "+", is shortened. A date such
- * as 2026-12-07 has 8 digits and no "+", so it is left alone.
+ * "+91 98470 12345" → "…2345". A run of 10 or more digits (dashes, dots and
+ * brackets allowed inside; spaces only after "+" or "(" or as 5 + 5), or 8 or
+ * more after a "+", is shortened. Dates and times are left alone.
  */
 export function maskPhones(text: string): string {
-  return text.replace(/\+?\d(?:[\d\s().-]{5,}\d)/g, (m) => {
+  const kept: string[] = []
+  const guarded = text.replace(DATE_OR_TIME, (m) => `\u0001${kept.push(m) - 1}\u0001`)
+  const masked = guarded.replace(PHONE, (m) => {
     const digits = m.replace(/\D/g, '')
     return digits.length >= (m.startsWith('+') ? 8 : 10) ? `…${digits.slice(-4)}` : m
   })
+  return masked.replace(/\u0001(\d+)\u0001/g, (_m, i) => kept[Number(i)] ?? '')
 }
 
 const CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g

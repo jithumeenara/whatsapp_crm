@@ -86,6 +86,7 @@ export function NotificationBell({ className, side = "bottom", align = "end" }: 
   const [open, setOpen] = useState(false)
   const pathname = usePathname()
   const loadSeq = useRef(0)
+  const readInFlight = useRef(new Set<string>())
 
   const load = useCallback(async (force = false) => {
     const seq = ++loadSeq.current
@@ -102,7 +103,15 @@ export function NotificationBell({ className, side = "bottom", align = "end" }: 
     }
     if (stored.status === "fulfilled") {
       const body = stored.value
-      setAlerts({ items: Array.isArray(body?.items) ? body.items : [], next: body?.next ?? null, unread: Number(body?.unread) || 0 })
+      const fresh = Array.isArray(body?.items) ? body.items : []
+      // The poll brings page 1: merge it in, so older pages the person already loaded stay.
+      setAlerts((prev) => {
+        const unread = Number(body?.unread) || 0
+        if (!prev) return { items: fresh, next: body?.next ?? null, unread }
+        const freshIds = new Set(fresh.map((i) => i.id))
+        const older = prev.items.filter((i) => !freshIds.has(i.id))
+        return { items: [...fresh, ...older], next: older.length > 0 ? prev.next : body?.next ?? null, unread }
+      })
       setAlertsError(null)
     } else {
       console.error("[notification-bell] alerts load failed", stored.reason)
@@ -133,15 +142,27 @@ export function NotificationBell({ className, side = "bottom", align = "end" }: 
   }
 
   async function markRead(a: StoredAlert) {
-    if (!a.unread) return
+    if (!a.unread || readInFlight.current.has(a.id)) return
+    readInFlight.current.add(a.id)
     try {
       await apiFetch(`/api/notifications/alerts/${a.id}/read`, { method: "POST" })
-      setAlerts((prev) =>
-        prev ? { ...prev, items: prev.items.map((i) => (i.id === a.id ? { ...i, unread: false } : i)), unread: Math.max(0, prev.unread - 1) } : prev,
-      )
+      setAlerts((prev) => {
+        if (!prev) return prev
+        // Take one off the count only if this alert was still unread in what is on screen now.
+        const wasUnread = prev.items.some((i) => i.id === a.id && i.unread)
+        return {
+          ...prev,
+          items: prev.items.map((i) => (i.id === a.id ? { ...i, unread: false } : i)),
+          unread: wasUnread ? Math.max(0, prev.unread - 1) : prev.unread,
+        }
+      })
+      // The shared 5-second copy still says "unread": replace it, or the next page change brings the dot back.
+      void load(true)
     } catch (err) {
       console.error("[notification-bell] mark read failed", err)
       toast.error(errorText(err, "Could not mark that alert as read."))
+    } finally {
+      readInFlight.current.delete(a.id)
     }
   }
 
@@ -151,6 +172,7 @@ export function NotificationBell({ className, side = "bottom", align = "end" }: 
     try {
       await apiFetch("/api/notifications/alerts/read-all", { method: "POST" })
       setAlerts((prev) => (prev ? { ...prev, items: prev.items.map((i) => ({ ...i, unread: false })), unread: 0 } : prev))
+      void load(true)
     } catch (err) {
       console.error("[notification-bell] mark all read failed", err)
       toast.error(errorText(err, "Could not mark your alerts as read."))
@@ -175,8 +197,10 @@ export function NotificationBell({ className, side = "bottom", align = "end" }: 
   }
 
   const unreadAlerts = alerts?.unread ?? 0
-  const total = (data?.total ?? 0) + unreadAlerts
   const items = data?.items ?? []
+  // The badge counts stored unread alerts plus follow-ups and missed calls. "New leads for you" is still listed
+  // below but not added: the stored "a lead was given to you" alert already covers the same lead.
+  const total = unreadAlerts + items.filter((i) => i.key !== "new").reduce((n, i) => n + (Number(i.count) || 0), 0)
   const storedAlerts = alerts?.items ?? []
   const label = total > 0 ? `Notifications: ${total} waiting` : "Notifications"
 
