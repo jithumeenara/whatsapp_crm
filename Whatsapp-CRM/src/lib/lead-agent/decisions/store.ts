@@ -163,6 +163,14 @@ export async function claimDefaulted(accountId: string, id: string, note: string
   return r.count > 0
 }
 
+/** The default could not be completed (its follow-up was not made): back to pending, so the next sweep tries again. */
+export async function reopenDefaulted(accountId: string, id: string): Promise<void> {
+  await prisma.leadAgentDecision.updateMany({
+    where: { id, account_id: accountId, status: 'defaulted' },
+    data: { status: 'pending', answer: Prisma.DbNull, decided_via: null, decided_at: null },
+  })
+}
+
 /** A decision that is no longer needed (the lead was assigned, won or lost, or the chat is gone). */
 export async function cancelDecision(accountId: string, id: string, status: 'cancelled' | 'expired', note: string, now: Date): Promise<boolean> {
   const r = await prisma.leadAgentDecision.updateMany({

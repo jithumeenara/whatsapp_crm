@@ -29,7 +29,7 @@ import { deliverAsks, markDecided } from './delivery'
 import { createOwnerFollowUp, leadNote } from './followup'
 import { clocks } from './raise'
 import { readDecisionSettings, type DecisionSettings } from './settings'
-import { cancelDecision, claimDefaulted, OPEN_STATUSES, type DecisionRow } from './store'
+import { cancelDecision, claimDefaulted, OPEN_STATUSES, reopenDefaulted, type DecisionRow } from './store'
 
 export const ACCOUNTS_PER_RUN = 50
 /** A default that is this much overdue means the server was down: the question expires instead. */
@@ -81,6 +81,14 @@ export async function staleReason(accountId: string, rows: DecisionRow[]): Promi
       if (r.contact_id && hasLead.has(r.contact_id)) out.set(r.id, 'This chat already became a lead.')
       continue
     }
+    if (r.kind === 'unknown_answer' && r.conversation_id) {
+      // A person already wrote in that chat after the question was asked: it was answered there.
+      const answered = await prisma.message.findFirst({
+        where: { conversation_id: r.conversation_id, sender_type: { in: ['agent', 'bot'] }, deleted_at: null, created_at: { gt: r.created_at } },
+        select: { id: true },
+      })
+      if (answered) { out.set(r.id, 'The team already replied in that chat.'); continue }
+    }
     const l = r.lead_id ? byId.get(r.lead_id) : undefined
     if (!l) out.set(r.id, 'The lead is gone.')
     else if (l.converted_at || l.lost_at || l.status === 'closed') out.set(r.id, 'The lead is already won or lost.')
@@ -102,7 +110,10 @@ async function applyDefault(accountId: string, row: DecisionRow, now: Date): Pro
     if (row.kind === 'unknown_answer') await createOwnerFollowUp(accountId, row, now)
     else if (row.kind === 'assign') await leadNote(accountId, row, 'Left in the pool', 'Nobody answered when the Lead AI agent asked who should take this lead, so it stays in the pool.')
   } catch (err) {
-    console.error('[lead-decisions] default follow-up failed:', err instanceof Error ? err.message : err)
+    console.error('[lead-decisions] default follow-up failed, will try again:', err instanceof Error ? err.message : err)
+    // The default is not done until its follow-up exists: back to open, tried again next minute.
+    await reopenDefaulted(accountId, row.id)
+    return false
   }
   await markDecided(accountId, row.id, line)
   return true
@@ -140,15 +151,22 @@ export async function sweepAccountDecisions(accountId: string, now: Date): Promi
     if (r.status !== 'snoozed' || !r.snooze_until || r.snooze_until > now) continue
     const res = await prisma.leadAgentDecision.updateMany({
       where: { id: r.id, account_id: accountId, status: 'snoozed' },
-      data: { status: 'pending', snooze_until: null, ...(r.urgent ? {} : { notified_at: null }) },
+      // A non-urgent question is sent again like a new one, so its clocks start again too (old ones would escalate and default it at once).
+      data: { status: 'pending', snooze_until: null, ...(r.urgent ? {} : { notified_at: null, escalate_at: null, default_at: null }) },
     })
     if (res.count === 0) continue
     actions++
-    const fresh = { ...r, status: 'pending', snooze_until: null, ...(r.urgent ? {} : { notified_at: null }) } as DecisionRow
+    const fresh = { ...r, status: 'pending', snooze_until: null, ...(r.urgent ? {} : { notified_at: null, escalate_at: null, default_at: null }) } as DecisionRow
     open = open.map((x) => (x.id === r.id ? fresh : x))
     if (r.urgent) reask.push(fresh)
   }
-  if (reask.length > 0 && alertsOn) await deliverAsks(accountId, reask.map(buildAsk), 'owner')
+  if (reask.length > 0 && alertsOn) {
+    // Each goes to the people it was last asked of (an escalated question stays with the supervisors).
+    for (const level of ['owner', 'supervisor'] as const) {
+      const group = reask.filter((r) => (r.level === 'supervisor' ? 'supervisor' : 'owner') === level)
+      if (group.length > 0) await deliverAsks(accountId, group.map(buildAsk), level)
+    }
+  }
 
   // 3. Questions not yet sent.
   actions += await sendUnsent(accountId, open, settings, alertsOn, now)
@@ -208,9 +226,12 @@ async function sendUnsent(accountId: string, open: DecisionRow[], settings: Deci
 
   const urgent = live.filter((r) => r.urgent)
   if (urgent.length > 0) {
-    if (alertsOn) await deliverAsks(accountId, urgent.map(buildAsk), 'owner')
-    await stamp(urgent, false)
-    n += urgent.length
+    // The clocks start only when somebody was actually reached; otherwise it is tried again next minute.
+    const reached = alertsOn ? await deliverAsks(accountId, urgent.map(buildAsk), 'owner') : 0
+    if (reached > 0) {
+      await stamp(urgent, false)
+      n += urgent.length
+    }
   }
 
   const quiet = live.filter((r) => !r.urgent)
@@ -227,9 +248,10 @@ async function sendUnsent(accountId: string, open: DecisionRow[], settings: Deci
     }
     if (due) {
       const group = quiet.slice(0, MAX_BATCH)
-      await deliverAsks(accountId, group.map(buildAsk), 'owner')
-      await stamp(group, true)
-      n += group.length
+      if ((await deliverAsks(accountId, group.map(buildAsk), 'owner')) > 0) {
+        await stamp(group, true)
+        n += group.length
+      }
     }
   }
   return n

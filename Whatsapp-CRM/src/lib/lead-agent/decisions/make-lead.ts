@@ -144,6 +144,8 @@ export async function scanNewChats(args: { accountId: string; mode: AgentMode; s
   for (const c of convs) {
     if (classified >= SCAN_PER_RUN) break
     if (done.has(`make_lead:${c.id}`)) continue
+    // One chat failing (a database blip, a bad row) must not stop the rest, nor be recorded as done.
+    try {
     const rows = await prisma.message.findMany({
       where: { conversation_id: c.id, sender_type: { in: ['customer', 'agent', 'bot'] }, deleted_at: null },
       orderBy: { created_at: 'desc' },
@@ -178,14 +180,16 @@ export async function scanNewChats(args: { accountId: string; mode: AgentMode; s
     } else if (action === 'auto') {
       const owner = await deps.ownerUserId(accountId)
       if (!owner) continue
-      const row = await insertDecision({ ...base, status: 'cancelled', answer: { option: 'auto_created', note: 'The AI was sure this was an enquiry, so it made the lead itself.' } })
-      if (row) {
-        await createLeadFromChat({ accountId, contactId: c.contact_id, conversationId: c.id, userId: owner, why: `The AI was ${verdict.confidence}% sure this chat is a sales enquiry. ${verdict.why}` })
-        made++
-      }
+      // The lead first, the record after: a failure here leaves no record, so the chat is looked at again next round.
+      await createLeadFromChat({ accountId, contactId: c.contact_id, conversationId: c.id, userId: owner, why: `The AI was ${verdict.confidence}% sure this chat is a sales enquiry. ${verdict.why}` })
+      await insertDecision({ ...base, status: 'cancelled', answer: { option: 'auto_created', note: 'The AI was sure this was an enquiry, so it made the lead itself.' } })
+      made++
     } else {
       const row = await insertDecision(base)
       if (row) made++
+    }
+    } catch (err) {
+      console.error('[lead-decisions] could not look at a new chat:', err instanceof Error ? err.message : err)
     }
   }
   return made
