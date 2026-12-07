@@ -18,7 +18,6 @@ import { prisma } from '@/lib/db'
 import { hasMinRole, isAccountRole, type AccountRole } from '@/lib/auth/roles'
 import { businessTimezone } from '@/lib/ai/human-date'
 import { localNow, windowCheck } from '@/lib/admin-chat/rules'
-import { phonesMatch } from '@/lib/whatsapp/phone-utils'
 import type { DecisionLevel } from './contract'
 
 export type StaffChannel = 'telegram' | 'whatsapp'
@@ -42,7 +41,7 @@ export function firstNameOf(fullName: string | null | undefined): string {
 }
 
 /** "2026-12-07" in the business zone, against a DATE column (UTC midnight). */
-function datesOk(m: { valid_from: Date; valid_until: Date }, today: string): boolean {
+export function datesOk(m: { valid_from: Date; valid_until: Date }, today: string): boolean {
   return today >= m.valid_from.toISOString().slice(0, 10) && today <= m.valid_until.toISOString().slice(0, 10)
 }
 
@@ -62,7 +61,7 @@ interface MemberRow {
   last_inbound_at: Date | null
 }
 
-async function profilesFor(accountId: string, userIds: string[]): Promise<Map<string, { role: AccountRole; name: string }>> {
+export async function profilesFor(accountId: string, userIds: string[]): Promise<Map<string, { role: AccountRole; name: string }>> {
   const rows = await prisma.profile.findMany({
     where: { user_id: { in: [...new Set(userIds)] } },
     select: { user_id: true, account_id: true, account_role: true, full_name: true },
@@ -99,7 +98,8 @@ export async function findStaffMember(accountId: string, channel: StaffChannel, 
     const rows = await prisma.adminChatMember.findMany({
       where: { account_id: accountId, channel, status: 'active', phone_normalized: { endsWith: digits.slice(-8) } },
     })
-    row = rows.find((r) => r.phone_normalized && phonesMatch(r.phone_normalized, digits)) ?? null
+    // The whole number, exactly: a number that only shares its last eight digits is somebody else.
+    row = rows.find((r) => r.phone_normalized && r.phone_normalized.replace(/\D/g, '') === digits) ?? null
   }
   if (!row || row.scope === 'reports') return null
   const today = localNow(await businessTimezone(accountId), now).date

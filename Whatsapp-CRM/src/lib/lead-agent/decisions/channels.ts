@@ -31,7 +31,7 @@ import { maskForLog, phonesMatch } from '@/lib/whatsapp/phone-utils'
 import type { DecisionAsk, DecisionCore, DecisionDelivery } from './contract'
 import { findStaffMember, recipientMembers, type StaffChannel, type StaffMember } from './access'
 import { rememberedMessages } from './lookup'
-import { MAX_BATCH, renderTelegram, renderWhatsApp, renderWhatsAppFallback, type Links } from './render'
+import { MAX_BATCH, renderTelegram, renderWhatsApp, renderWhatsAppFallback, type Links, type RenderOptions } from './render'
 
 /** A batch message belongs to several decisions: its id is stored with this prefix so a typed reply never matches it. */
 const BATCH_PREFIX = 'b|'
@@ -68,8 +68,8 @@ async function adminChatOn(accountId: string): Promise<boolean> {
 
 // ── Telegram ───────────────────────────────────────────────────────────
 
-async function sendTelegram(token: string, accountId: string, member: StaffMember, asks: DecisionAsk[]): Promise<boolean> {
-  const r = renderTelegram(asks, member.recipientKey, linksFor(asks))
+async function sendTelegram(token: string, accountId: string, member: StaffMember, asks: DecisionAsk[], opts: RenderOptions = {}): Promise<boolean> {
+  const r = renderTelegram(asks, member.recipientKey, linksFor(asks), opts)
   if (!r.keyboard.some((row) => row.some((b) => b.callback_data))) {
     console.warn('[lead-decisions] no answerable option for', maskForLog(member.address), '— not sent')
     return false
@@ -160,9 +160,9 @@ async function sendWhatsAppFallback(accountId: string, member: StaffMember, asks
   return r.sent > 0
 }
 
-async function sendWhatsApp(accountId: string, ctx: WaContext, member: StaffMember, asks: DecisionAsk[], now: Date): Promise<boolean> {
+async function sendWhatsApp(accountId: string, ctx: WaContext, member: StaffMember, asks: DecisionAsk[], now: Date, opts: RenderOptions = {}): Promise<boolean> {
   if (await windowOpen(accountId, member, ctx, now)) {
-    const r = renderWhatsApp(asks, member.recipientKey, linksFor(asks))
+    const r = renderWhatsApp(asks, member.recipientKey, linksFor(asks), opts)
     if (r) {
       try {
         const base = { phoneNumberId: ctx.phoneNumberId, accessToken: ctx.accessToken, to: member.address }
@@ -288,10 +288,10 @@ export async function deliverToMember(args: {
     if (args.channel === 'telegram') {
       const { botForAccount } = await import('@/lib/telegram/store')
       const bot = await botForAccount(args.accountId).catch(() => null)
-      return bot ? await sendTelegram(bot.token, args.accountId, member, [args.ask]) : false
+      return bot ? await sendTelegram(bot.token, args.accountId, member, [args.ask], { showTypedReply: true }) : false
     }
     const ctx = args.from ? { ...args.from, configId: null, open: true } : await waContext(args.accountId)
-    return ctx ? await sendWhatsApp(args.accountId, ctx, member, [args.ask], new Date()) : false
+    return ctx ? await sendWhatsApp(args.accountId, ctx, member, [args.ask], new Date(), { showTypedReply: true }) : false
   } catch (err) {
     console.error('[lead-decisions] could not show the follow-up:', err instanceof Error ? err.message : err)
     return false

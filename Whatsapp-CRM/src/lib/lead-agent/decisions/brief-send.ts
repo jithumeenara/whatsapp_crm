@@ -12,6 +12,9 @@ import { formatAlert } from '@/lib/alerts/format'
 import { resolveWhatsAppConfig } from '@/lib/whatsapp/resolve-config'
 import { decrypt } from '@/lib/whatsapp/encryption'
 import { maskForLog } from '@/lib/whatsapp/phone-utils'
+import { businessTimezone } from '@/lib/ai/human-date'
+import { localNow } from '@/lib/admin-chat/rules'
+import { datesOk, profilesFor } from './access'
 
 export async function sendBriefToAgent(args: {
   accountId: string
@@ -23,9 +26,14 @@ export async function sendBriefToAgent(args: {
   now: Date
 }): Promise<void> {
   try {
-    const members = await prisma.adminChatMember.findMany({
+    const linked = await prisma.adminChatMember.findMany({
       where: { account_id: args.accountId, user_id: args.userId, status: 'active', scope: { not: 'reports' }, channel: { in: ['telegram', 'whatsapp'] } },
     })
+    if (linked.length === 0) return
+    // The same rules as every other staff message: still in this workspace, and inside the member's access dates.
+    const still = (await profilesFor(args.accountId, [args.userId])).has(args.userId)
+    const today = localNow(await businessTimezone(args.accountId), args.now).date
+    const members = still ? linked.filter((m) => datesOk(m, today)) : []
     if (members.length === 0) return
     const links = alertLinks({ leadId: args.leadId, conversationId: args.conversationId })
     const buttons = links.chatUrl ? [{ text: 'Open chat', url: links.chatUrl }] : links.leadUrl ? [{ text: 'Open lead', url: links.leadUrl }] : []

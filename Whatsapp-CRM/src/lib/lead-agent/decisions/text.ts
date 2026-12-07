@@ -35,7 +35,7 @@ export function looksLikeQuestion(text: string): boolean {
 
 export type HandoverLanguage = 'en' | 'ml' | 'manglish' | 'hi' | 'ta'
 
-const MANGLISH = /\b(njan|ente|enikku|ningal|ningalude|venam|venda|aanu|alle|undo|ethra|entha|enthu|evide|engane|cheyyam|cheyyan|ariyan|parayam|thanks?\s?chetta|chetta|chechi|sir)\b/i
+const MANGLISH = /\b(njan|ente|enikku|ningal|ningalude|venam|venda|aanu|alle|ethra|entha|enthu|evide|engane|cheyyam|cheyyan|ariyan|parayam|thanks?\s?chetta|chetta|chechi)\b/gi
 
 /** The language to answer in, from the customer's own recent words (script first, then Manglish markers). */
 export function detectHandoverLanguage(samples: string[]): HandoverLanguage {
@@ -46,7 +46,8 @@ export function detectHandoverLanguage(samples: string[]): HandoverLanguage {
   const ta = count(/[஀-௿]/g)
   const best = Math.max(ml, hi, ta)
   if (best >= 2) return best === ml ? 'ml' : best === hi ? 'hi' : 'ta'
-  return MANGLISH.test(text) ? 'manglish' : 'en'
+  // One marker can be a name or an English word; two is a pattern.
+  return count(MANGLISH) >= 2 ? 'manglish' : 'en'
 }
 
 /** Fixed text per language, never written by the AI. `{name}` is the agent's first name. */

@@ -85,10 +85,11 @@ function alertInput(asks: DecisionAsk[], links: Links, extra?: { actions?: strin
 }
 
 /** The reply the owner wrote, shown whole (up to a limit) under the ask — formatAlert shortens its values. */
-function previewOf(asks: DecisionAsk[]): string | null {
+function previewOf(asks: DecisionAsk[], showTypedReply = false): string | null {
   const text = asks.length === 1 ? asks[0].pendingReply : undefined
   if (!text) return null
-  return maskNumbers(text).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').trim() || null
+  // The person who typed it sees exactly what will be sent; the same text shown to anybody else stays masked.
+  return (showTypedReply ? text : maskNumbers(text)).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').trim() || null
 }
 
 // ── Telegram ───────────────────────────────────────────────────────────
@@ -109,7 +110,12 @@ function callback(ask: DecisionAsk, o: DecisionOption, recipientKey: string): st
   return code === null ? null : signButton({ decisionId: ask.decisionId, code, recipientKey })
 }
 
-export function renderTelegram(asks: DecisionAsk[], recipientKey: string, links: Links): TelegramRender {
+export interface RenderOptions {
+  /** The message goes only to the person who typed the reply: show it unmasked. */
+  showTypedReply?: boolean
+}
+
+export function renderTelegram(asks: DecisionAsk[], recipientKey: string, links: Links, opts: RenderOptions = {}): TelegramRender {
   const batch = asks.slice(0, MAX_BATCH)
   const formatted = formatAlert(alertInput(batch, links))
   const keyboard: TelegramButton[][] = []
@@ -137,7 +143,7 @@ export function renderTelegram(asks: DecisionAsk[], recipientKey: string, links:
   }
   for (const row of formatted.telegram.replyMarkup?.inline_keyboard ?? []) keyboard.push(row.map((b) => ({ text: b.text, url: b.url })))
 
-  const preview = previewOf(batch)
+  const preview = previewOf(batch, opts.showTypedReply)
   const html = preview
     ? `${formatted.telegram.html}\n\n<b>Your reply:</b>\n${escapeTelegram(cut(preview, LIMITS.previewTelegram))}`
     : formatted.telegram.html
@@ -161,7 +167,7 @@ function waBody(formattedBody: string, link: { text: string; url: string } | nul
   return shortTail ? `${body}\n\n${shortTail}` : body
 }
 
-export function renderWhatsApp(asks: DecisionAsk[], recipientKey: string, links: Links): WhatsAppRender | null {
+export function renderWhatsApp(asks: DecisionAsk[], recipientKey: string, links: Links, opts: RenderOptions = {}): WhatsAppRender | null {
   const batch = asks.slice(0, MAX_BATCH)
   if (batch.length === 0) return null
   const formatted = formatAlert(alertInput(batch, links))
@@ -190,7 +196,7 @@ export function renderWhatsApp(asks: DecisionAsk[], recipientKey: string, links:
   const ask = batch[0]
   const usable = ask.options.map((o) => ({ o, id: callback(ask, o, recipientKey) })).filter((x): x is { o: DecisionOption; id: string } => Boolean(x.id))
   if (usable.length === 0) return null
-  const body = waBody(formatted.whatsapp.body, linkOf(links), previewOf(batch))
+  const body = waBody(formatted.whatsapp.body, linkOf(links), previewOf(batch, opts.showTypedReply))
   if (usable.length <= 3) {
     return { kind: 'buttons', header, body, buttons: usable.map((x) => ({ id: x.id, title: label(x.o, LIMITS.waButton) })) }
   }
