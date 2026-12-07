@@ -29,6 +29,10 @@ export interface StoredAnswer {
   option?: string
   /** unknown_answer: the owner's reply waiting for Send/Edit. */
   pending_reply?: string
+  /** Who wrote the pending reply: only they may send it. */
+  pending_by?: string
+  /** Counts the typed replies, so the buttons of an older one can be refused. */
+  pending_v?: number
   /** What was sent (after Send). */
   reply?: string
   /** The agent chosen. */
@@ -127,9 +131,13 @@ export async function wasAnsweredByPerson(accountId: string, leadId: string, kin
  * Takes the decision: pending/snoozed -> answered, only if it is still open.
  * true = this call won; false = somebody else already did.
  */
-export async function claimAnswered(accountId: string, id: string, by: { userId: string; via: 'telegram' | 'whatsapp' | 'app' }, answer: StoredAnswer, now: Date): Promise<boolean> {
+export async function claimAnswered(accountId: string, id: string, by: { userId: string; via: 'telegram' | 'whatsapp' | 'app' }, answer: StoredAnswer, now: Date, onlyIfPendingReply?: string): Promise<boolean> {
   const r = await prisma.leadAgentDecision.updateMany({
-    where: { id, account_id: accountId, status: { in: [...OPEN_STATUSES] } },
+    where: {
+      id, account_id: accountId, status: { in: [...OPEN_STATUSES] },
+      // Sending: the claim holds only while the stored reply is still the text that was checked.
+      ...(onlyIfPendingReply === undefined ? {} : { answer: { path: ['pending_reply'], equals: onlyIfPendingReply } }),
+    },
     data: { status: 'answered', answer: answer as Prisma.InputJsonValue, decided_by: by.userId, decided_via: by.via, decided_at: now, snooze_until: null },
   })
   return r.count > 0

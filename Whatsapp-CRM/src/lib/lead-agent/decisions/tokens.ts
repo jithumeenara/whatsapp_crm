@@ -23,7 +23,15 @@ import { BUTTON_PREFIX, type DecisionOption, type OptionKey } from './contract'
 const REF = /^[0-9a-f]{12}$/
 const UUID_HEX = /^[0-9a-f]{32}$/
 const SIG = /^[A-Za-z0-9_-]{10}$/
-const PAYLOAD = /^lad:([0-9a-f]{12}):(\d{1,3}):([A-Za-z0-9_-]{10})$/
+const PAYLOAD = /^lad:([0-9a-f]{12}):(\d{1,5}):([A-Za-z0-9_-]{10})$/
+
+/** The largest code in a button: the option code, plus 1000 for each typed-reply version on Send / Edit buttons. */
+export const MAX_CODE = 99_999
+
+/** Splits a button code into the option code and the typed-reply version it was made for (0 = none). */
+export function splitCode(code: number): { base: number; version: number } {
+  return { base: code % 1000, version: Math.floor(code / 1000) }
+}
 
 /** Telegram's limit on callback_data. */
 export const MAX_PAYLOAD_BYTES = 64
@@ -82,7 +90,7 @@ export function isButtonPayload(p: unknown): p is string {
 export function signButton(args: { decisionId: string; code: number; recipientKey: string; optionKey?: string }): string {
   const ref = decisionRef(args.decisionId)
   if (!ref) throw new Error('Not a decision id.')
-  if (!Number.isInteger(args.code) || args.code < 0 || args.code > 999) throw new Error('Not an option code.')
+  if (!Number.isInteger(args.code) || args.code < 0 || args.code > MAX_CODE) throw new Error('Not an option code.')
   if (!args.recipientKey) throw new Error('A button needs a recipient.')
   const payload = `${BUTTON_PREFIX}${ref}:${args.code}:${sign(args.decisionId.toLowerCase(), args.code, args.recipientKey, args.optionKey)}`
   if (Buffer.byteLength(payload) > MAX_PAYLOAD_BYTES) throw new Error('Button payload too long.')

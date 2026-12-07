@@ -23,7 +23,7 @@
 import type { AnswerChannel, DecisionAsk, DecisionCore } from './contract'
 import { findStaffMember, type StaffChannel, type StaffMember } from './access'
 import { candidatesByRef } from './lookup'
-import { optionFromCode, parseButton, verifyButton } from './tokens'
+import { optionFromCode, parseButton, splitCode, verifyButton } from './tokens'
 import { hasMinRole } from '@/lib/auth/roles'
 
 export const MAX_REPLY_CHARS = 1000
@@ -78,17 +78,18 @@ export async function handleDecisionButton(args: {
     if (candidates.length === 0) return { text: SAY.gone }
     // The button is signed for the option it meant when it was sent. One signed before that was added
     // (no option key in it) is still accepted, so questions already on people's phones keep working.
+    const { base, version } = splitCode(parts.code)
     const match = candidates.find((c) => {
-      const key = optionFromCode(parts.code, c.options)
+      const key = optionFromCode(base, c.options)
       return (key !== null && verifyButton(args.payload, c.id, member.recipientKey, key) !== null) || verifyButton(args.payload, c.id, member.recipientKey) !== null
     })
     if (!match) return { text: SAY.notForYou }
-    const option = optionFromCode(parts.code, match.options)
+    const option = optionFromCode(base, match.options)
     if (!option) return { text: SAY.badOption }
 
     const core = await getCore()
     if (!(await mayAnswer(core, args.accountId, match.id, member))) return { text: SAY.notForYou }
-    const result = await core.answer({ accountId: args.accountId, decisionId: match.id, option, actor: actorFor(member, args.channel) })
+    const result = await core.answer({ accountId: args.accountId, decisionId: match.id, option, actor: actorFor(member, args.channel), ...(version > 0 ? { pendingVersion: version } : {}) })
     if (!result.ok) return { text: result.message || SAY.failed }
     return { text: result.message, ...(result.next ? { next: result.next, clearButtons: true } : {}) }
   } catch (err) {

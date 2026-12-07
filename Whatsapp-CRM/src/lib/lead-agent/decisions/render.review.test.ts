@@ -33,3 +33,15 @@ describe('L1: a pick of a person is signed with that person', () => {
     expect(verifyButton(data, a.decisionId, '5123456789', 'agent:u2')).toBeNull()
   })
 })
+
+describe('a typed reply\'s Send / Edit buttons carry its version', () => {
+  it('Send and Edit codes change with the version; other buttons do not', async () => {
+    const { parseButton, splitCode, FIXED_BASE, FIXED_OPTION_KEYS } = await import('./tokens')
+    const a: DecisionAsk = { ...ask, pendingVersion: 3, options: [{ key: 'send_reply', label: 'Send' }, { key: 'edit_reply', label: 'Edit' }, { key: 'snooze_30', label: 'Snooze 30 min' }] }
+    const buttons = renderTelegram([a], '5123456789', none).keyboard.flat().filter((b) => b.callback_data)
+    const codes = buttons.map((b) => splitCode(parseButton(b.callback_data)!.code))
+    expect(codes[0]).toEqual({ base: FIXED_BASE + FIXED_OPTION_KEYS.indexOf('send_reply'), version: 3 })
+    expect(codes[1]).toEqual({ base: FIXED_BASE + FIXED_OPTION_KEYS.indexOf('edit_reply'), version: 3 })
+    expect(codes[2].version).toBe(0)
+  })
+})

@@ -69,3 +69,12 @@ describe('L2: a WhatsApp message delivered twice is handled once', () => {
     expect(h.seen.size).toBe(0)
   })
 })
+
+describe('a Send button made for a typed reply tells the core which reply it was for', () => {
+  it('passes the version, and the plain option, to the core', async () => {
+    const code = FIXED_BASE + FIXED_OPTION_KEYS.indexOf('send_reply') + 2000
+    const payload = signButton({ decisionId: DECISION, code, recipientKey: '919847012345' })
+    await handleDecisionButton({ accountId: ACC, channel: 'whatsapp', senderKey: '919847012345', payload })
+    expect(h.core.answer).toHaveBeenCalledWith(expect.objectContaining({ option: 'send_reply', pendingVersion: 2 }))
+  })
+})

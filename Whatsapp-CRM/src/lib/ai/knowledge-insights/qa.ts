@@ -36,7 +36,8 @@ export async function createQaEntry(accountId: string, question: string, answer:
       question,
       answer,
       audience: 'customer',
-      status: 'pending',
+      // An answer typed on a phone is not customer knowledge until somebody reviewed it: saved switched off.
+      status: source === 'owner_answer' ? 'disabled' : 'pending',
     },
     select: { id: true, name: true, ai_config_id: true },
   })

@@ -25,6 +25,7 @@ export function withSnooze(options: DecisionOption[]): DecisionOption[] {
 export function buildAsk(row: DecisionRow): DecisionAsk {
   const q = questionOf(row)
   const pending = answerOf(row).pending_reply
+  const version = answerOf(row).pending_v
   return {
     decisionId: row.id,
     accountId: row.account_id,
@@ -38,6 +39,7 @@ export function buildAsk(row: DecisionRow): DecisionAsk {
     conversationId: row.conversation_id,
     ...(q.customer_question ? { customerQuestion: q.customer_question } : {}),
     ...(typeof pending === 'string' && pending ? { pendingReply: pending } : {}),
+    ...(typeof version === 'number' && version > 0 ? { pendingVersion: version } : {}),
   }
 }
 

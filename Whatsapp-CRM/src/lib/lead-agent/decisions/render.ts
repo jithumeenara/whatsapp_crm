@@ -107,7 +107,9 @@ export interface TelegramRender {
 
 /** Fixed options mean the same wherever they sit; a pick of a person is signed with that person, so a changed list cannot re-point it. */
 function callback(ask: DecisionAsk, o: DecisionOption, recipientKey: string): string | null {
-  const code = optionCode(o.key, ask.options)
+  let code = optionCode(o.key, ask.options)
+  // Send and Edit belong to one typed reply: the version in the code lets an older message's buttons refuse.
+  if (code !== null && ask.pendingVersion && (o.key === 'send_reply' || o.key === 'edit_reply')) code += 1000 * ask.pendingVersion
   return code === null ? null : signButton({ decisionId: ask.decisionId, code, recipientKey, ...(o.key.startsWith('agent:') ? { optionKey: o.key } : {}) })
 }
 

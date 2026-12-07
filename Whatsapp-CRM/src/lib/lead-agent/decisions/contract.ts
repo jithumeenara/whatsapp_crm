@@ -43,6 +43,8 @@ export interface DecisionAsk {
   customerQuestion?: string
   /** For the Send/Edit confirmation step: the reply the owner wrote. */
   pendingReply?: string
+  /** Which typed reply the Send / Edit buttons belong to: a newer reply makes the older buttons refuse. */
+  pendingVersion?: number
 }
 
 /** Who is answering, already verified by the adapter as a linked active member. */
@@ -59,7 +61,7 @@ export type AnswerResult =
 /** Core entry points the adapters call (implemented in core.ts). */
 export interface DecisionCore {
   /** A button press / in-app click. Atomic: exactly one answer wins. */
-  answer(args: { accountId: string; decisionId: string; option: OptionKey; actor: DecisionActor }): Promise<AnswerResult>
+  answer(args: { accountId: string; decisionId: string; option: OptionKey; actor: DecisionActor; /** Send / Edit only: the reply version the pressed button was made for. */ pendingVersion?: number }): Promise<AnswerResult>
   /** A typed or transcribed reply to an unknown_answer ask (always followed by a Send/Edit confirmation). */
   answerWithText(args: { accountId: string; decisionId: string; text: string; actor: DecisionActor }): Promise<AnswerResult>
   /** Was this user one of the people asked (owner/admin, or supervisor once escalated)? */

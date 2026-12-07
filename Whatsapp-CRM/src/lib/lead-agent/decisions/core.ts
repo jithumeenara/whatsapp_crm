@@ -24,6 +24,7 @@ import { buildAsk, roleMayAnswer, roleOf, withSnooze } from './ask'
 import { markDecided } from './delivery'
 import { createOwnerFollowUp, leadNote } from './followup'
 import { handOverLead } from './handover'
+import { reassignLead } from './reassign'
 import { loadLeadContext } from './lead-context'
 import { createLeadFromChat } from './make-lead'
 import { recommendAssignees } from './recommend'
@@ -87,7 +88,7 @@ async function finish(row: DecisionRow, actor: DecisionActor, summary: string, w
   return ok(message)
 }
 
-export async function answer(args: { accountId: string; decisionId: string; option: OptionKey; actor: DecisionActor }): Promise<AnswerResult> {
+export async function answer(args: { accountId: string; decisionId: string; option: OptionKey; actor: DecisionActor; pendingVersion?: number }): Promise<AnswerResult> {
   try {
     return await answerInner(args)
   } catch (err) {
@@ -96,7 +97,7 @@ export async function answer(args: { accountId: string; decisionId: string; opti
   }
 }
 
-async function answerInner({ accountId, decisionId, option, actor }: { accountId: string; decisionId: string; option: OptionKey; actor: DecisionActor }): Promise<AnswerResult> {
+async function answerInner({ accountId, decisionId, option, actor, pendingVersion }: { accountId: string; decisionId: string; option: OptionKey; actor: DecisionActor; pendingVersion?: number }): Promise<AnswerResult> {
   const row = await getDecision(accountId, decisionId)
   if (!row) return fail('not_found', 'That question was not found.')
   if (!(await mayUserAnswer(row, actor.userId))) return fail('not_allowed', 'This question is not for you.')
@@ -107,6 +108,16 @@ async function answerInner({ accountId, decisionId, option, actor }: { accountId
   const now = new Date()
   const by = { userId: actor.userId, via: actor.via }
   const subject = subjectOf(q)
+
+  // The sample question from Settings: every button only answers that nothing changed.
+  if (row.dedupe_key.startsWith('sample:')) {
+    if (!(await claimAnswered(accountId, row.id, by, { option }, now))) return lostResult(accountId, row.id)
+    return finish(row, actor, 'Test — nothing changed', 'answered', 'Test — nothing changed', { option, sample: true })
+  }
+  // A Send / Edit button made for an older typed reply must not act on the newer one.
+  if ((option === 'send_reply' || option === 'edit_reply') && typeof pendingVersion === 'number' && pendingVersion !== (answerOf(row).pending_v ?? 0)) {
+    return fail('bad_option', "There's a newer reply — use that one.")
+  }
 
   switch (option) {
     case 'snooze_30':
@@ -164,6 +175,7 @@ async function answerInner({ accountId, decisionId, option, actor }: { accountId
       ])
       const next: StoredQuestion = { ...q, options, base_options: base }
       if (!(await updateQuestion(accountId, row.id, next))) return lostResult(accountId, row.id)
+      await auditAnswer(row, actor, 'assign_list')
       const fresh = await getDecision(accountId, row.id)
       return ok('Who should take this lead?', fresh ? buildAsk(fresh) : undefined)
     }
@@ -179,6 +191,7 @@ async function answerInner({ accountId, decisionId, option, actor }: { accountId
       const back: StoredQuestion = { ...q, options: q.base_options ?? q.options }
       delete back.base_options
       if (!(await updateQuestion(accountId, row.id, back, null))) return lostResult(accountId, row.id)
+      await auditAnswer(row, actor, 'edit_reply')
       return ok('Okay. Reply to the question message with the corrected answer.')
     }
 
@@ -199,11 +212,22 @@ async function pickAgent(row: DecisionRow, q: StoredQuestion, userId: string, ac
   if (!(await claimAnswered(accountId, row.id, { userId: actor.userId, via: actor.via }, { option: `agent:${userId}`, user_id: userId }, now))) return lostResult(accountId, row.id)
   let result
   try {
-    result = await handOverLead({ accountId, leadId: row.lead_id, toUserId: userId, decidedBy: actor.userId, tellCustomer: settings.handoverCustomerMessage, conversationId: row.conversation_id, now })
+    // A question about an answer (not a new lead) can be about a lead somebody already owns: that one is moved.
+    const current = row.kind === 'unknown_answer'
+      ? await prisma.lead.findFirst({ where: { id: row.lead_id, account_id: accountId }, select: { assigned_to: true } })
+      : null
+    result = current?.assigned_to
+      ? await reassignLead({ accountId, leadId: row.lead_id, fromUserId: current.assigned_to, toUserId: userId, decidedBy: actor.userId })
+      : await handOverLead({ accountId, leadId: row.lead_id, toUserId: userId, decidedBy: actor.userId, tellCustomer: settings.handoverCustomerMessage, conversationId: row.conversation_id, now })
   } catch (err) {
     console.error('[lead-decisions] hand-over failed:', err instanceof Error ? err.message : err)
     await revertClaim(accountId, row.id, null)
     return fail('error', 'The lead could not be assigned. Nothing was changed; try again.')
+  }
+  // That person cannot take it (a lead somebody else already took is different: there is nothing left to decide).
+  if (!result.assigned && !/^The lead already has an owner/.test(result.note)) {
+    await revertClaim(accountId, row.id, null)
+    return fail('blocked', `${result.note} The question is still open: choose someone else.`)
   }
   const summary = result.assigned ? `${subjectOf(q)} goes to ${result.name}` : `${subjectOf(q)} was not changed`
   return finish(row, actor, summary, 'answered', result.note, { option: 'agent', assigned: result.assigned })
@@ -217,6 +241,12 @@ async function sendReply(row: DecisionRow, q: StoredQuestion, actor: DecisionAct
   const text = pending.trim()
   const problem = ownerReplyProblem(text)
   if (problem) return fail('bad_option', problem)
+  // Only the person who wrote the reply may send it: Send must not send words its presser never saw.
+  const writer = answerOf(row).pending_by
+  if (writer !== actor.userId) {
+    const who = typeof writer === 'string' ? (await firstNames(accountId, [writer])).get(writer) : undefined
+    return fail('not_allowed', `This reply was written by ${who ?? 'someone else'} — they need to send it.`)
+  }
 
   const ctx = await loadLeadContext(accountId, row.lead_id, { actorUserId: actor.userId, conversationId: row.conversation_id, now })
   if (!ctx || !ctx.chat.conversationId) return fail('blocked', 'The chat this was about is no longer there, so the answer cannot be sent.')
@@ -227,8 +257,10 @@ async function sendReply(row: DecisionRow, q: StoredQuestion, actor: DecisionAct
   // Blocked: the question stays open, so the owner can still choose something else (assign, not now).
   if (block) return fail('blocked', `${block.reason} The question is still open: choose another way to handle it.`)
 
-  const wasPending: StoredAnswer = { pending_reply: text }
-  if (!(await claimAnswered(accountId, row.id, { userId: actor.userId, via: actor.via }, { option: 'send_reply', reply: text }, now))) return lostResult(accountId, row.id)
+  const prior = answerOf(row)
+  const wasPending: StoredAnswer = { pending_reply: text, pending_by: actor.userId, ...(typeof prior.pending_v === 'number' ? { pending_v: prior.pending_v } : {}) }
+  // The claim also requires the stored reply to still be exactly this text.
+  if (!(await claimAnswered(accountId, row.id, { userId: actor.userId, via: actor.via }, { option: 'send_reply', reply: text }, now, pending))) return lostResult(accountId, row.id)
   try {
     await ctx.deps.send('text', text)
   } catch (err) {
@@ -249,7 +281,7 @@ async function sendReply(row: DecisionRow, q: StoredQuestion, actor: DecisionAct
   } catch (err) {
     console.error('[lead-decisions] sent, but the Knowledge Base entry could not be saved:', err instanceof Error ? err.message : err)
   }
-  return finish(row, actor, 'Answer sent to the customer', 'answered', saved ? 'Sent to the customer and saved to the Knowledge Base.' : 'Sent to the customer. It could not be saved to the Knowledge Base.', { option: 'send_reply', saved })
+  return finish(row, actor, 'Answer sent to the customer', 'answered', saved ? 'Sent to the customer. It was saved to the Knowledge Base as disabled, for you to review and switch on.' : 'Sent to the customer. It could not be saved to the Knowledge Base.', { option: 'send_reply', saved })
 }
 
 export async function answerWithText(args: { accountId: string; decisionId: string; text: string; actor: DecisionActor }): Promise<AnswerResult> {
@@ -275,7 +307,10 @@ export async function answerWithText(args: { accountId: string; decisionId: stri
       options: [{ key: 'send_reply', label: 'Send' }, { key: 'edit_reply', label: 'Edit' }],
       base_options: q.base_options ?? q.options,
     }
-    if (!(await updateQuestion(accountId, row.id, next, { pending_reply: text }))) return lostResult(accountId, row.id)
+    // Each typed reply counts up: the Send / Edit buttons of an older one then refuse to act.
+    const version = ((answerOf(row).pending_v ?? 0) % 90) + 1
+    if (!(await updateQuestion(accountId, row.id, next, { pending_reply: text, pending_by: actor.userId, pending_v: version }))) return lostResult(accountId, row.id)
+    await auditAnswer(row, actor, 'typed_answer')
     const fresh = await getDecision(accountId, row.id)
     return ok('Send this to the customer and save it to the Knowledge Base?', fresh ? buildAsk(fresh) : undefined)
   } catch (err) {

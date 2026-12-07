@@ -25,6 +25,11 @@ function matchValue(actual: unknown, cond: unknown): boolean {
       if (actual === null || actual === undefined) return false
       return (!('lte' in c) || cmp(actual, c.lte) <= 0) && (!('lt' in c) || cmp(actual, c.lt) < 0) && (!('gt' in c) || cmp(actual, c.gt) > 0) && (!('gte' in c) || cmp(actual, c.gte) >= 0)
     }
+    if ('path' in c && 'equals' in c) {
+      let cur: unknown = actual
+      for (const k of c.path as string[]) cur = cur && typeof cur === 'object' ? (cur as Record<string, unknown>)[k] : undefined
+      return cur === c.equals
+    }
     if ('startsWith' in c) return typeof actual === 'string' && actual.startsWith(c.startsWith as string)
     if ('endsWith' in c) return typeof actual === 'string' && actual.endsWith(c.endsWith as string)
     return false
