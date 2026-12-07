@@ -41,6 +41,8 @@ export type TelegramEvent =
       /** The customer shared a phone number with the "Share my number" button. */
       contact: { phone: string; ownNumber: boolean } | null
       businessConnectionId: string | null
+      /** The message this one answers (swipe-reply), when it is one. */
+      replyToMessageId?: number
     }
   | {
       kind: 'button'
@@ -160,6 +162,8 @@ export function parseUpdate(raw: unknown): TelegramEvent {
   const contact = c && typeof c.phone_number === 'string'
     ? { phone: c.phone_number, ownNumber: c.user_id !== undefined && String(c.user_id) === from.id }
     : null
+  const replyMsg = obj(m.reply_to_message)
+  const replyTo = replyMsg && typeof replyMsg.message_id === 'number' ? replyMsg.message_id : 0
   return {
     kind: 'message',
     updateId,
@@ -171,5 +175,6 @@ export function parseUpdate(raw: unknown): TelegramEvent {
     startPayload: start ? (start[1] ?? '') : null,
     contact,
     businessConnectionId: business ? str(m.business_connection_id) : null,
+    ...(replyTo ? { replyToMessageId: replyTo } : {}),
   }
 }

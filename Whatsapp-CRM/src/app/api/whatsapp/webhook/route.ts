@@ -747,9 +747,47 @@ async function processMessage(
   const senderPhone = normalizePhone(message.from)
   const contactName = contact.profile.name
 
+  const adminAudioId = message.type === 'audio' ? message.audio?.id : undefined
+
+  // Lead AI "ask the owner": a staff number's tap on one of its signed
+  // buttons ("lad:…"), or a text / voice note quoting one of its asks, is the
+  // answer — checked before Admin Chat and the customer path. Anything else
+  // (every customer reply, any other text) goes on exactly as before.
+  const decisionButtonId =
+    message.type === 'interactive' ? (message.interactive?.button_reply?.id ?? message.interactive?.list_reply?.id) : undefined
+  const quoted = message.context?.id
+  if (decisionButtonId?.startsWith('lad:') || (quoted && ((message.type === 'text' && message.text?.body) || adminAudioId))) {
+    const { handleWhatsAppStaffMessage } = await import('@/lib/lead-agent/decisions/inbound')
+    const consumed = await handleWhatsAppStaffMessage({
+      accountId,
+      senderPhone,
+      buttonId: decisionButtonId,
+      repliedToMessageId: quoted,
+      text: message.text?.body,
+      ...(adminAudioId
+        ? {
+            audio: async () => {
+              const { getMediaUrl, downloadMedia } = await import('@/lib/whatsapp/meta-api')
+              const { url, mimeType } = await getMediaUrl({ mediaId: adminAudioId, accessToken })
+              const { buffer } = await downloadMedia({ downloadUrl: url, accessToken })
+              return { buffer, mimeType }
+            },
+          }
+        : {}),
+      send: async (text) => {
+        const { sendTextMessage } = await import('@/lib/whatsapp/meta-api')
+        await sendTextMessage({ phoneNumberId, accessToken, to: message.from, text })
+      },
+      from: { phoneNumberId, accessToken },
+    }).catch((err) => {
+      console.error('[lead-decisions] whatsapp handling failed:', err instanceof Error ? err.message : err)
+      return false
+    })
+    if (consumed) return
+  }
+
   // Admin Chat first: an enrolled admin's keyword, code or question is
   // answered there and never becomes a contact, lead or chat.
-  const adminAudioId = message.type === 'audio' ? message.audio?.id : undefined
   if ((message.type === 'text' && message.text?.body) || adminAudioId) {
     const { handleAdminChatInbound } = await import('@/lib/admin-chat/engine')
     const consumed = await handleAdminChatInbound({

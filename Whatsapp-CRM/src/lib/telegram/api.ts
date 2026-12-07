@@ -101,6 +101,17 @@ export function answerCallbackQuery(token: string, id: string): Promise<true> {
   return tgCall<true>(token, 'answerCallbackQuery', { callback_query_id: id })
 }
 
+/** Replaces a sent message's text and removes its inline keyboard (HTML text). */
+export function editMessageText(token: string, args: { chatId: string; messageId: number; html: string }): Promise<unknown> {
+  return tgCall(token, 'editMessageText', {
+    chat_id: args.chatId,
+    message_id: args.messageId,
+    text: args.html,
+    parse_mode: 'HTML',
+    reply_markup: { inline_keyboard: [] },
+  })
+}
+
 /** A file's download path (Telegram serves files up to 20 MB to bots). */
 export async function fileDownloadUrl(token: string, fileId: string): Promise<{ url: string; size: number | null }> {
   const f = await tgCall<{ file_path?: string; file_size?: number }>(token, 'getFile', { file_id: fileId })

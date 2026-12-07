@@ -19,6 +19,7 @@
 
 import crypto from 'crypto'
 import type { Prisma } from '@prisma/client'
+import type { DecisionAsk } from '@/lib/lead-agent/decisions/contract'
 import { prisma } from '@/lib/db'
 import { emitToAccount } from '@/lib/socket'
 import { dispatchInboundToFlows } from '@/lib/flows/engine'
@@ -33,6 +34,7 @@ import { mergeContacts } from '@/lib/contacts/merge'
 import { handleAdminChatInbound } from '@/lib/admin-chat/engine'
 import { answerCallbackQuery, fileDownloadUrl, tgCall } from './api'
 import { toTelegramHtml } from './format'
+import { escapeTelegram } from '@/lib/alerts/format'
 import { buttonFor, isLegacyStartPayload, verifyStartPayload } from './links'
 import { displayName, mediaLabel, parseUpdate, type TelegramEvent, type TelegramUser } from './parse'
 import { startLinkSecret, TELEGRAM_CHANNEL, type LiveBot } from './store'
@@ -145,6 +147,9 @@ export async function handleTelegramUpdate(bot: LiveBot, raw: unknown): Promise<
   }
   if (event.kind === 'button') {
     await answerCallbackQuery(bot.token, event.callbackQueryId).catch(() => {})
+    // Lead AI's "ask the owner" buttons (signed, "lad:…") are staff answers,
+    // never a customer's button: handled first, everything else as before.
+    if (event.data.startsWith('lad:') && !event.businessConnectionId) return handleDecisionButtonPress(bot, event)
     return handleButton(bot, event)
   }
   // Linking a Telegram number for handover alerts (Settings → AI): the
@@ -174,9 +179,14 @@ export async function handleTelegramUpdate(bot: LiveBot, raw: unknown): Promise<
       return { handled: true, reason: 'alert_number' }
     }
   }
+  const voice = event.media && (event.media.kind === 'voice' || event.media.kind === 'audio') ? event.media : null
+  // A staff member's typed or voice reply to one of Lead AI's ask messages
+  // is their answer — checked before Admin Chat; any other message falls through.
+  if (event.replyToMessageId && !event.businessConnectionId && !event.contact && ((event.text && !event.media) || voice)) {
+    if (await handleDecisionReplyMessage(bot, event, voice)) return { handled: true, reason: 'lead_decision' }
+  }
   // Admin Chat first (private chats with the bot itself, text only): an
   // enrolled admin's keyword, code or question never becomes a contact.
-  const voice = event.media && (event.media.kind === 'voice' || event.media.kind === 'audio') ? event.media : null
   if ((event.text && !event.media) || voice) {
     if (event.businessConnectionId || event.contact) return handleMessage(bot, event)
     const consumed = await handleAdminChatInbound({
@@ -216,6 +226,65 @@ export async function handleTelegramUpdate(bot: LiveBot, raw: unknown): Promise<
     if (consumed) return { handled: true, reason: 'admin_chat' }
   }
   return handleMessage(bot, event)
+}
+
+/** Lead AI ask answers (src/lib/lead-agent/decisions). The sender is verified there; this only talks to Telegram. */
+async function tellStaff(bot: LiveBot, chatId: string, text: string) {
+  await tgCall(bot.token, 'sendMessage', { chat_id: chatId, text: escapeTelegram(text), parse_mode: 'HTML', protect_content: true }).catch((err) =>
+    console.error('[lead-decisions] telegram reply failed:', err instanceof Error ? err.message : err),
+  )
+}
+
+async function showNextAsk(bot: LiveBot, event: { from: TelegramUser }, next: DecisionAsk) {
+  const { deliverToMember } = await import('@/lib/lead-agent/decisions/channels')
+  await deliverToMember({ accountId: bot.accountId, ask: next, channel: 'telegram', senderKey: event.from.id })
+}
+
+async function handleDecisionButtonPress(bot: LiveBot, event: Extract<TelegramEvent, { kind: 'button' }>) {
+  const { handleDecisionButton } = await import('@/lib/lead-agent/decisions/inbound')
+  const out = await handleDecisionButton({ accountId: bot.accountId, channel: 'telegram', senderKey: event.from.id, payload: event.data })
+  await tellStaff(bot, event.chatId, out.text)
+  if (out.next) {
+    if (out.clearButtons && event.messageId) {
+      await tgCall(bot.token, 'editMessageReplyMarkup', { chat_id: event.chatId, message_id: event.messageId, reply_markup: { inline_keyboard: [] } }).catch(() => {})
+    }
+    await showNextAsk(bot, event, out.next)
+  }
+  return { handled: true, reason: 'lead_decision' }
+}
+
+async function handleDecisionReplyMessage(
+  bot: LiveBot,
+  event: Extract<TelegramEvent, { kind: 'message' }>,
+  voice: { fileId: string; mimeType: string | null } | null,
+): Promise<boolean> {
+  try {
+    const { handleDecisionReply } = await import('@/lib/lead-agent/decisions/inbound')
+    const out = await handleDecisionReply({
+      accountId: bot.accountId,
+      channel: 'telegram',
+      senderKey: event.from.id,
+      repliedToMessageId: String(event.replyToMessageId),
+      text: voice ? '' : event.text,
+      ...(voice
+        ? {
+            audio: async () => {
+              const { url } = await fileDownloadUrl(bot.token, voice.fileId)
+              const res = await fetch(url, { signal: AbortSignal.timeout(30_000) })
+              if (!res.ok) throw new Error(`Telegram file download ${res.status}`)
+              return { buffer: Buffer.from(await res.arrayBuffer()), mimeType: voice.mimeType || 'audio/ogg' }
+            },
+          }
+        : {}),
+    })
+    if (!out.handled) return false
+    await tellStaff(bot, event.chatId, out.text)
+    if (out.next) await showNextAsk(bot, event, out.next)
+    return true
+  } catch (err) {
+    console.error('[lead-decisions] telegram reply handling failed:', err instanceof Error ? err.message : err)
+    return false
+  }
 }
 
 async function rememberBusinessConnection(bot: LiveBot, event: Extract<TelegramEvent, { kind: 'business_connection' }>) {
