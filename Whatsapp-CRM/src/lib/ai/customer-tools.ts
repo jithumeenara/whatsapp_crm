@@ -129,6 +129,47 @@ function leadStatusLabel(status: string): string {
 import { REGISTRATION_TOOLS, REGISTRATION_INSTRUCTION } from './registration-tools'
 import { listRegistrationForms } from './registration'
 
+const NO_CALLBACK_NOTE =
+  'There is no call back booked for this customer, so nothing was changed. Say so plainly; if they want one, ask for a time and use schedule_callback.'
+
+/** This contact's next pending call back in this account — the assistant's or an agent's. */
+async function pendingCallback(ctx: CustomerToolContext) {
+  if (!ctx.contactId) return null
+  return prisma.followUp
+    .findFirst({
+      where: { account_id: ctx.accountId, contact_id: ctx.contactId, status: 'pending', title: { startsWith: 'Call back' } },
+      orderBy: { due_at: 'asc' },
+      select: { id: true, lead_id: true, assigned_to: true, due_at: true, title: true },
+    })
+    .catch(() => null)
+}
+
+/** A date and time the customer named, read in the account's zone, with the same checks as schedule_callback. */
+async function callbackTime(ctx: CustomerToolContext, args: ToolArgs): Promise<{ at: Date; label: string } | { note: string }> {
+  const date = typeof args.date === 'string' ? args.date : ''
+  const time = typeof args.time === 'string' ? args.time : ''
+  const profile = await prisma.companyProfile
+    .findUnique({ where: { account_id: ctx.accountId }, select: { timezone: true } })
+    .catch(() => null)
+  const timezone = profile?.timezone?.trim() || 'Asia/Kolkata'
+  const at = zonedInstant(timezone, date, time)
+  if (!at) return { note: 'That date and time could not be read. Ask the customer to say the day and hour plainly; nothing was changed.' }
+  if (at.getTime() <= Date.now()) return { note: 'That time has already passed. Check what day the customer meant; nothing was changed.' }
+  if (at.getTime() - Date.now() > 365 * 86_400_000) return { note: 'That is more than a year away. Ask the customer to confirm the date; nothing was changed.' }
+  const label = new Intl.DateTimeFormat('en-GB', {
+    timeZone: timezone, weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  }).format(at)
+  return { at, label }
+}
+
+/** The lead's timeline line for a changed call back. Nobody as user: the assistant did it. */
+async function callbackActivity(ctx: CustomerToolContext, leadId: string | null, title: string, description: string, metadata: Record<string, string>) {
+  if (!leadId) return
+  await prisma.leadActivity
+    .create({ data: { account_id: ctx.accountId, lead_id: leadId, contact_id: ctx.contactId, user_id: null, type: 'follow_up', title, description, metadata } })
+    .catch((err: unknown) => console.error('[callback-change] activity not written:', err instanceof Error ? err.message : err))
+}
+
 const TOOLS: Record<string, CustomerToolImpl> = {
   my_enquiries: {
     declaration: {
@@ -695,6 +736,80 @@ const TOOLS: Record<string, CustomerToolImpl> = {
     },
   },
 
+  // A customer who booked a call back and then says "cancel it" or "make
+  // it 4 instead". Before these the assistant could only add a second one,
+  // and staff rang at the old time. Only this contact's own pending call
+  // back, in this account; the change is a conditional update, so one
+  // someone already closed is never claimed as changed.
+  cancel_callback: {
+    declaration: {
+      name: 'cancel_callback',
+      description:
+        'Cancel the call back this customer arranged earlier, when they say they no longer want it. Only for a call back already booked; to change its time use reschedule_callback instead.',
+      parameters: {
+        type: SchemaType.OBJECT,
+        properties: {
+          reason: { type: SchemaType.STRING, description: 'What the customer said, in their own words, if they gave a reason.' },
+        },
+      },
+    },
+    async run(args, ctx) {
+      const f = await pendingCallback(ctx)
+      if (!f) return { cancelled: false, note: NO_CALLBACK_NOTE }
+      const reason = typeof args.reason === 'string' ? args.reason.trim().slice(0, 300) : ''
+      const done = await prisma.followUp.updateMany({
+        where: { id: f.id, account_id: ctx.accountId, status: 'pending' },
+        data: { status: 'skipped', completed_at: new Date() },
+      })
+      if (done.count === 0) return { cancelled: false, note: NO_CALLBACK_NOTE }
+      await callbackActivity(ctx, f.lead_id, 'Customer cancelled the call back', reason ? `They said: "${reason}"` : `Was ${f.title.replace(/^Call back — /, '')}.`, { follow_up_id: f.id, by: 'assistant' })
+      void agentRecordWritten(ctx.accountId, auditOf(ctx), {
+        tool: 'cancel_callback', op: 'update', target: { type: 'follow_up', id: f.id }, fields: ['status'],
+      })
+      // TODO(notifyMember, WEBb 2b2c995 — swap in once on master):
+      // if (f.assigned_to) void notifyMember({ accountId: ctx.accountId, userId: f.assigned_to, kind: 'callback_cancelled',
+      //   title: 'Call back cancelled by the customer', leadId: f.lead_id ?? undefined, conversationId: ctx.conversationId, dedupeKey: `callback_cancelled:${f.id}` })
+      return { cancelled: true, note: 'The call back is cancelled. Tell the customer briefly, in their own language.' }
+    },
+  },
+
+  reschedule_callback: {
+    declaration: {
+      name: 'reschedule_callback',
+      description:
+        'Move the call back this customer arranged earlier to a new time they name. Give the date and time in the business time zone, as for schedule_callback. If no call back is booked, use schedule_callback instead.',
+      parameters: {
+        type: SchemaType.OBJECT,
+        properties: {
+          date: { type: SchemaType.STRING, description: 'The new calendar date, YYYY-MM-DD, in the business time zone.' },
+          time: { type: SchemaType.STRING, description: 'The new 24-hour time, HH:MM.' },
+          note: { type: SchemaType.STRING, description: 'What the customer said about it, in their own words.' },
+        },
+        required: ['date', 'time'],
+      },
+    },
+    async run(args, ctx) {
+      const when = await callbackTime(ctx, args)
+      if ('note' in when) return { moved: false, note: when.note }
+      const f = await pendingCallback(ctx)
+      if (!f) return { moved: false, note: NO_CALLBACK_NOTE }
+      const stated = typeof args.note === 'string' ? args.note.trim().slice(0, 300) : ''
+      const done = await prisma.followUp.updateMany({
+        where: { id: f.id, account_id: ctx.accountId, status: 'pending' },
+        data: { due_at: when.at, title: `Call back — ${when.label}` },
+      })
+      if (done.count === 0) return { moved: false, note: NO_CALLBACK_NOTE }
+      await callbackActivity(ctx, f.lead_id, `Customer moved the call back — ${when.label}`, stated ? `They said: "${stated}"` : `Was ${f.title.replace(/^Call back — /, '')}.`, { follow_up_id: f.id, due_at: when.at.toISOString(), by: 'assistant' })
+      void agentRecordWritten(ctx.accountId, auditOf(ctx), {
+        tool: 'reschedule_callback', op: 'update', target: { type: 'follow_up', id: f.id }, fields: ['due_at', 'title'],
+      })
+      // TODO(notifyMember, WEBb 2b2c995 — swap in once on master):
+      // if (f.assigned_to) void notifyMember({ accountId: ctx.accountId, userId: f.assigned_to, kind: 'callback_moved',
+      //   title: `Call back moved to ${when.label}`, leadId: f.lead_id ?? undefined, conversationId: ctx.conversationId, dedupeKey: `callback_moved:${f.id}:${when.at.toISOString()}` })
+      return { moved: true, when: when.label, note: `Moved to ${when.label}. Confirm the new time to the customer briefly, in their own language.` }
+    },
+  },
+
   contact_handed_over: {
     declaration: {
       name: 'contact_handed_over',
@@ -894,6 +1009,8 @@ const READ_ONLY_TOOLS = new Set(['search_records', 'product_catalog', 'registrat
 const SIDE_EFFECT_TOOLS = new Set([
   'start_chatbot',
   'schedule_callback',
+  'cancel_callback',
+  'reschedule_callback',
   'contact_handed_over',
   'submit_registration',
   'add_registration_details',
@@ -961,7 +1078,7 @@ export async function runCustomerTool(
 function toolFailed(out: unknown): boolean {
   if (!out || typeof out !== 'object') return false
   const o = out as Record<string, unknown>
-  return 'error' in o || o.saved === false || o.scheduled === false || o.booked === false || o.started === false || o.recorded === false
+  return 'error' in o || o.saved === false || o.scheduled === false || o.cancelled === false || o.moved === false || o.booked === false || o.started === false || o.recorded === false
 }
 
 /** Appended to the prompt when tools are available, so the model knows
@@ -982,6 +1099,7 @@ export const CUSTOMER_TOOL_INSTRUCTION = [
   // handed to a person, and no reminder was created anywhere — the
   // agent had to notice the message and type it in by hand.
   '- If the customer names a time they want to be called — "tomorrow at 9", "this evening", "Monday morning" — record it with schedule_callback. Do this even when you are also passing the conversation to a colleague; the two are not alternatives.',
+  '- If they want a call back they already booked cancelled, use cancel_callback; if they want it at another time, use reschedule_callback — never book a second one. Say it is done only when the tool says so.',
   // Confirming a time nobody wrote down is worse than not offering one.
   // The tool reports whether it saved, and that is what to go on.
   '- Only tell them a time is arranged after the tool says it was. If it reports a failure, say a colleague will be in touch and do not name a time.',
