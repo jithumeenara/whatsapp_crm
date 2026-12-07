@@ -763,6 +763,7 @@ async function processMessage(
       senderPhone,
       buttonId: decisionButtonId,
       repliedToMessageId: quoted,
+      messageKey: `lad:${message.id}`,
       text: message.text?.body,
       ...(adminAudioId
         ? {

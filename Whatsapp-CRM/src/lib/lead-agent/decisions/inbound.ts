@@ -76,7 +76,12 @@ export async function handleDecisionButton(args: {
 
     const candidates = await candidatesByRef(args.accountId, parts.ref)
     if (candidates.length === 0) return { text: SAY.gone }
-    const match = candidates.find((c) => verifyButton(args.payload, c.id, member.recipientKey) !== null)
+    // The button is signed for the option it meant when it was sent. One signed before that was added
+    // (no option key in it) is still accepted, so questions already on people's phones keep working.
+    const match = candidates.find((c) => {
+      const key = optionFromCode(parts.code, c.options)
+      return (key !== null && verifyButton(args.payload, c.id, member.recipientKey, key) !== null) || verifyButton(args.payload, c.id, member.recipientKey) !== null
+    })
     if (!match) return { text: SAY.notForYou }
     const option = optionFromCode(parts.code, match.options)
     if (!option) return { text: SAY.badOption }
@@ -106,6 +111,8 @@ export async function handleDecisionReply(args: {
   text?: string | null
   /** A voice note's bytes, loaded only when the reply turns out to be to an ask. */
   audio?: () => Promise<{ buffer: Buffer; mimeType: string }>
+  /** Called once the reply is known to be for an ask: false means this very message was already handled. */
+  claim?: () => Promise<boolean>
   now?: Date
 }): Promise<{ handled: false } | ({ handled: true } & HandledAnswer)> {
   try {
@@ -120,6 +127,7 @@ export async function handleDecisionReply(args: {
       messageId: args.repliedToMessageId,
     })
     if (!decisionId) return { handled: false }
+    if (args.claim && !(await args.claim())) return { handled: true, text: '' }
 
     let text = (args.text ?? '').trim()
     if (!text && args.audio) {
@@ -159,6 +167,8 @@ export async function handleWhatsAppStaffMessage(args: {
   repliedToMessageId?: string | null
   text?: string | null
   audio?: () => Promise<{ buffer: Buffer; mimeType: string }>
+  /** Meta's id for this message with a "lad:" prefix: a webhook delivered twice is acted on once. */
+  messageKey?: string
   /** Plain text back to the sender, from the number they wrote to. */
   send: (text: string) => Promise<void>
   /** That number's credentials, for the follow-up ask. */
@@ -166,7 +176,10 @@ export async function handleWhatsAppStaffMessage(args: {
 }): Promise<boolean> {
   try {
     let outcome: HandledAnswer | null = null
+    const key = args.messageKey
+    const claim = key ? async () => (await import('./seen')).claimWhatsAppMessage(args.accountId, key) : undefined
     if (args.buttonId && args.buttonId.startsWith('lad:')) {
+      if (claim && !(await claim())) return true
       outcome = await handleDecisionButton({ accountId: args.accountId, channel: 'whatsapp', senderKey: args.senderPhone, payload: args.buttonId })
     } else if (args.repliedToMessageId) {
       const r = await handleDecisionReply({
@@ -176,12 +189,13 @@ export async function handleWhatsAppStaffMessage(args: {
         repliedToMessageId: args.repliedToMessageId,
         text: args.text,
         audio: args.audio,
+        claim,
       })
       if (!r.handled) return false
       outcome = r
     }
     if (!outcome) return false
-    await args.send(outcome.text).catch((err) => console.error('[lead-decisions] WhatsApp reply failed:', err instanceof Error ? err.message : err))
+    if (outcome.text) await args.send(outcome.text).catch((err) => console.error('[lead-decisions] WhatsApp reply failed:', err instanceof Error ? err.message : err))
     if (outcome.next) {
       const { deliverToMember } = await import('./channels')
       await deliverToMember({ accountId: args.accountId, ask: outcome.next, channel: 'whatsapp', senderKey: args.senderPhone, from: args.from })

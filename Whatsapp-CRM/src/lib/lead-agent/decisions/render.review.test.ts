@@ -22,3 +22,14 @@ describe('the Send / Edit preview', () => {
     expect(JSON.stringify(renderWhatsApp([ask], '919000000001', none, { showTypedReply: true }))).toContain('9847012345')
   })
 })
+
+describe('L1: a pick of a person is signed with that person', () => {
+  it('the Telegram button for an agent verifies only for that agent', async () => {
+    const { verifyButton } = await import('./tokens')
+    const a: DecisionAsk = { ...ask, pendingReply: undefined, options: [{ key: 'agent:u1', label: 'Anu · 1 lead' }, { key: 'pool', label: 'Leave in pool' }] }
+    const r = renderTelegram([a], '5123456789', none)
+    const data = r.keyboard.flat().find((b) => b.text.startsWith('Anu'))!.callback_data!
+    expect(verifyButton(data, a.decisionId, '5123456789', 'agent:u1')).not.toBeNull()
+    expect(verifyButton(data, a.decisionId, '5123456789', 'agent:u2')).toBeNull()
+  })
+})

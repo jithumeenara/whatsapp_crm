@@ -62,8 +62,11 @@ function key(): Buffer {
   return crypto.createHash('sha256').update(`${secret}:lead-agent-decision-button`).digest()
 }
 
-function sign(decisionId: string, code: number, recipientKey: string): string {
-  return crypto.createHmac('sha256', key()).update(`${decisionId}:${code}:${recipientKey}`).digest('base64url').slice(0, 10)
+function sign(decisionId: string, code: number, recipientKey: string, optionKey?: string): string {
+  // With an option key the signature also covers WHO or WHAT the button means, so a stored list that was
+  // changed after the button was sent cannot point the same position at somebody else.
+  const input = optionKey ? `${decisionId}:${code}:${recipientKey}:${optionKey}` : `${decisionId}:${code}:${recipientKey}`
+  return crypto.createHmac('sha256', key()).update(input).digest('base64url').slice(0, 10)
 }
 
 /** The 12-character reference of a decision uuid, or null if it is not a uuid. */
@@ -76,12 +79,12 @@ export function isButtonPayload(p: unknown): p is string {
   return typeof p === 'string' && p.startsWith(BUTTON_PREFIX)
 }
 
-export function signButton(args: { decisionId: string; code: number; recipientKey: string }): string {
+export function signButton(args: { decisionId: string; code: number; recipientKey: string; optionKey?: string }): string {
   const ref = decisionRef(args.decisionId)
   if (!ref) throw new Error('Not a decision id.')
   if (!Number.isInteger(args.code) || args.code < 0 || args.code > 999) throw new Error('Not an option code.')
   if (!args.recipientKey) throw new Error('A button needs a recipient.')
-  const payload = `${BUTTON_PREFIX}${ref}:${args.code}:${sign(args.decisionId.toLowerCase(), args.code, args.recipientKey)}`
+  const payload = `${BUTTON_PREFIX}${ref}:${args.code}:${sign(args.decisionId.toLowerCase(), args.code, args.recipientKey, args.optionKey)}`
   if (Buffer.byteLength(payload) > MAX_PAYLOAD_BYTES) throw new Error('Button payload too long.')
   return payload
 }
@@ -98,13 +101,13 @@ export function parseButton(payload: unknown): { ref: string; code: number; sig:
  * The option code when the signature is right for this decision and this
  * recipient; null for anything else, without saying which check failed.
  */
-export function verifyButton(payload: unknown, decisionId: string, recipientKey: string): number | null {
+export function verifyButton(payload: unknown, decisionId: string, recipientKey: string, optionKey?: string): number | null {
   try {
     const parts = parseButton(payload)
     if (!parts || !recipientKey) return null
     const ref = decisionRef(decisionId)
     if (!ref || ref !== parts.ref) return null
-    const expected = Buffer.from(sign(decisionId.toLowerCase(), parts.code, recipientKey))
+    const expected = Buffer.from(sign(decisionId.toLowerCase(), parts.code, recipientKey, optionKey))
     const given = Buffer.from(parts.sig)
     if (expected.length !== given.length || !crypto.timingSafeEqual(expected, given)) return null
     return parts.code

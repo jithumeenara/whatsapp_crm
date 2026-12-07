@@ -105,9 +105,10 @@ export interface TelegramRender {
   keyboard: TelegramButton[][]
 }
 
+/** Fixed options mean the same wherever they sit; a pick of a person is signed with that person, so a changed list cannot re-point it. */
 function callback(ask: DecisionAsk, o: DecisionOption, recipientKey: string): string | null {
   const code = optionCode(o.key, ask.options)
-  return code === null ? null : signButton({ decisionId: ask.decisionId, code, recipientKey })
+  return code === null ? null : signButton({ decisionId: ask.decisionId, code, recipientKey, ...(o.key.startsWith('agent:') ? { optionKey: o.key } : {}) })
 }
 
 export interface RenderOptions {
