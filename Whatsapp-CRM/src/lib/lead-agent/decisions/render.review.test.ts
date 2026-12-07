@@ -45,3 +45,39 @@ describe('a typed reply\'s Send / Edit buttons carry its version', () => {
     expect(codes[2].version).toBe(0)
   })
 })
+
+describe('low: snooze buttons on a Telegram batch', () => {
+  it('each item row ends with a snooze button that is signed for that item', async () => {
+    const { verifyButton, parseButton, splitCode, FIXED_BASE, FIXED_OPTION_KEYS } = await import('./tokens')
+    const opts = [{ key: 'make_lead' as const, label: 'Make it a lead' }, { key: 'not_lead' as const, label: 'Not a lead' }, { key: 'write_reply' as const, label: 'Write a reply' }, { key: 'snooze_30' as const, label: 'Snooze 30 min' }, { key: 'snooze_60' as const, label: 'Snooze 1 hour' }]
+    const asks = [1, 2].map((n): DecisionAsk => ({ ...ask, decisionId: `6f1c2a40-1111-4b5e-9c3d-00000000000${n}`, pendingReply: undefined, options: opts }))
+    const r = renderTelegram(asks, '5123456789', none)
+    expect(r.keyboard).toHaveLength(2)
+    r.keyboard.forEach((row, i) => {
+      expect(row.length).toBeLessThanOrEqual(3)
+      const snooze = row[row.length - 1]
+      expect(splitCode(parseButton(snooze.callback_data)!.code).base).toBe(FIXED_BASE + FIXED_OPTION_KEYS.indexOf('snooze_30'))
+      expect(verifyButton(snooze.callback_data, asks[i].decisionId, '5123456789')).not.toBeNull()
+    })
+  })
+})
+
+describe('low: who is offered on WhatsApp and on Telegram', () => {
+  const agents = [
+    { key: 'agent:u1' as const, label: 'Anu · 1 lead', online: true }, { key: 'agent:u2' as const, label: 'Biju · 2 leads', online: true },
+    { key: 'agent:u3' as const, label: 'Cini · 3 leads' }, { key: 'agent:u4' as const, label: 'Dev · 4 leads', online: true },
+    { key: 'agent:u5' as const, label: 'Eli · 5 leads', online: true }, { key: 'agent:u6' as const, label: 'Fay · 6 leads' },
+    { key: 'pool' as const, label: 'Leave in pool' },
+  ]
+  const a: DecisionAsk = { ...ask, kind: 'assign', pendingReply: undefined, options: agents }
+  it('WhatsApp shows at most three online people, and the pool', () => {
+    const r = renderWhatsApp([a], '919000000001', none)
+    const titles = r && 'rows' in r ? r.rows.map((x) => x.title) : []
+    expect(titles.filter((t) => /leads?$/.test(t))).toEqual(['Anu · 1 lead', 'Biju · 2 leads', 'Dev · 4 leads'])
+    expect(titles).toContain('Leave in pool')
+  })
+  it('Telegram shows all six', () => {
+    const r = renderTelegram([a], '5123456789', none)
+    expect(r.keyboard.flat().filter((b) => /leads?$/.test(b.text))).toHaveLength(6)
+  })
+})

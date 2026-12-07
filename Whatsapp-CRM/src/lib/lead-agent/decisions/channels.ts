@@ -195,12 +195,17 @@ export const delivery: DecisionDelivery = {
         return { delivered: 0 }
       }
       const now = new Date()
-      const members = await recipientMembers(accountId, recipients, { urgent: live.some((a) => a.urgent), now })
+      // Hours apply question by question: an urgent question reaches people at any time, a quiet one only inside
+      // their hours, so one urgent item cannot carry the others through the night.
+      const anyTime = await recipientMembers(accountId, recipients, { urgent: true, now })
+      const inHours = live.some((a) => !a.urgent) ? await recipientMembers(accountId, recipients, { urgent: false, now }) : []
+      const inHoursKeys = new Set(inHours.map((m) => `${m.channel}:${m.recipientKey}`))
+      const asksFor = (m: StaffMember): DecisionAsk[] => live.filter((a) => a.urgent || inHoursKeys.has(`${m.channel}:${m.recipientKey}`))
+      const members = anyTime.filter((m) => asksFor(m).length > 0)
       if (members.length === 0) {
         console.warn(`[lead-decisions] not sent for ${accountId}: nobody is linked, active and in hours with alerts on.`)
         return { delivered: 0 }
       }
-      const groups = chunk(live, MAX_BATCH)
 
       const tgMembers = members.filter((m) => m.channel === 'telegram')
       if (tgMembers.length > 0 && (await telegramAlertsOn(accountId))) {
@@ -208,7 +213,7 @@ export const delivery: DecisionDelivery = {
         const bot = await botForAccount(accountId).catch(() => null)
         if (!bot) console.warn(`[lead-decisions] no Telegram bot connected for ${accountId}.`)
         else {
-          for (const m of tgMembers) for (const g of groups) if (await sendTelegram(bot.token, accountId, m, g)) delivered += 1
+          for (const m of tgMembers) for (const g of chunk(asksFor(m), MAX_BATCH)) if (await sendTelegram(bot.token, accountId, m, g)) delivered += 1
         }
       }
 
@@ -216,7 +221,7 @@ export const delivery: DecisionDelivery = {
       if (waMembers.length > 0) {
         const ctx = await waContext(accountId)
         if (ctx) {
-          for (const m of waMembers) for (const g of groups) if (await sendWhatsApp(accountId, ctx, m, g, now)) delivered += 1
+          for (const m of waMembers) for (const g of chunk(asksFor(m), MAX_BATCH)) if (await sendWhatsApp(accountId, ctx, m, g, now)) delivered += 1
         }
       }
     } catch (err) {

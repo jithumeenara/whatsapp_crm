@@ -61,6 +61,7 @@ export function assignOptions(ranked: RankedAgent[], max: number): DecisionOptio
   const opts: DecisionOption[] = picks.map((r, i) => ({
     key: `agent:${r.userId}` as const,
     label: `${r.firstName.slice(0, 10)} · ${r.openLeads} lead${r.openLeads === 1 ? '' : 's'}`,
+    ...(r.available ? { online: true } : {}),
     ...(i === 0 && r.available ? { recommended: true, ...(r.why ? { why: r.why } : {}) } : {}),
   }))
   opts.push({ key: 'pool', label: 'Leave in pool' })

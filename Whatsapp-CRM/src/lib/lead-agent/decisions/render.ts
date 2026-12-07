@@ -137,9 +137,12 @@ export function renderTelegram(asks: DecisionAsk[], recipientKey: string, links:
   } else {
     batch.forEach((ask, i) => {
       const row: TelegramButton[] = []
-      for (const o of ask.options.filter((x) => !isSnooze(x)).slice(0, 3)) {
+      // Two choices and a snooze: the row stays within three buttons.
+      const choices = ask.options.filter((x) => !isSnooze(x)).slice(0, 2)
+      const snooze = ask.options.find((x) => x.key === 'snooze_30')
+      for (const o of snooze ? [...choices, snooze] : ask.options.filter((x) => !isSnooze(x)).slice(0, 3)) {
         const data = callback(ask, o, recipientKey)
-        if (data) row.push({ text: label({ ...o, label: `${i + 1}. ${o.label}` }, LIMITS.tgButton), callback_data: data })
+        if (data) row.push({ text: label(isSnooze(o) ? o : { ...o, label: `${i + 1}. ${o.label}` }, LIMITS.tgButton), callback_data: data })
       }
       if (row.length) keyboard.push(row)
     })
@@ -170,6 +173,15 @@ function waBody(formattedBody: string, link: { text: string; url: string } | nul
   return shortTail ? `${body}\n\n${shortTail}` : body
 }
 
+/** WhatsApp has little room: of the people offered, the online ones (three at most; the best three when nobody is online). */
+function waOptions(options: DecisionOption[]): DecisionOption[] {
+  const people = options.filter((o) => o.key.startsWith('agent:'))
+  if (people.length <= 3) return options
+  const online = people.filter((o) => o.online)
+  const keep = new Set((online.length > 0 ? online : people).slice(0, 3))
+  return options.filter((o) => !o.key.startsWith('agent:') || keep.has(o))
+}
+
 export function renderWhatsApp(asks: DecisionAsk[], recipientKey: string, links: Links, opts: RenderOptions = {}): WhatsAppRender | null {
   const batch = asks.slice(0, MAX_BATCH)
   if (batch.length === 0) return null
@@ -197,7 +209,7 @@ export function renderWhatsApp(asks: DecisionAsk[], recipientKey: string, links:
   }
 
   const ask = batch[0]
-  const usable = ask.options.map((o) => ({ o, id: callback(ask, o, recipientKey) })).filter((x): x is { o: DecisionOption; id: string } => Boolean(x.id))
+  const usable = waOptions(ask.options).map((o) => ({ o, id: callback(ask, o, recipientKey) })).filter((x): x is { o: DecisionOption; id: string } => Boolean(x.id))
   if (usable.length === 0) return null
   const body = waBody(formatted.whatsapp.body, linkOf(links), previewOf(batch, opts.showTypedReply))
   if (usable.length <= 3) {

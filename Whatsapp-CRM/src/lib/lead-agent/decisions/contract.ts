@@ -23,6 +23,8 @@ export interface DecisionOption {
   /** Short label that fits a WhatsApp button (≤20 chars) — adapters may trim. */
   label: string
   recommended?: boolean
+  /** An agent pick: this person is online and on shift now (WhatsApp offers only these, at most three). */
+  online?: boolean
   /** One short reason shown with the recommended option. */
   why?: string
 }
