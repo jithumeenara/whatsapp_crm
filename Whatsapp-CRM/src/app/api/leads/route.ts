@@ -215,13 +215,14 @@ export async function GET(req: NextRequest) {
 
     // Filter out leads hidden from agents (column may not exist yet — catch gracefully)
     let visibleLeads = leads
+    let hiddenSet = new Set<string>()
     if (!isPrivileged) {
       try {
         const hiddenIds = await prisma.$queryRaw<{ id: string }[]>`
           SELECT id FROM leads
           WHERE account_id = ${ctx.accountId}::uuid AND is_hidden = true
         `
-        const hiddenSet = new Set(hiddenIds.map((r) => r.id))
+        hiddenSet = new Set(hiddenIds.map((r) => r.id))
         visibleLeads = leads.filter((l) => !hiddenSet.has(l.id))
       } catch {
         // Column doesn't exist yet — show all leads for agents
@@ -238,9 +239,11 @@ export async function GET(req: NextRequest) {
         const closed = await prisma.lead.findMany({
           where: { account_id: ctx.accountId, contact_id: { in: contactIds }, status: 'closed' },
           select: { id: true, contact_id: true, status: true, created_at: true, converted_at: true, lost_at: true, lost_reason: true, updated_at: true },
+          orderBy: { created_at: 'desc' },
           take: 500,
         })
-        earlier = earlierClosedFor(visibleLeads, closed)
+        // A lead hidden from agents does not show through as a badge either.
+        earlier = earlierClosedFor(visibleLeads, closed.filter((c) => !hiddenSet.has(c.id)))
       } catch (err) {
         console.error('[leads] returning badge lookup failed:', err instanceof Error ? err.message : err)
       }

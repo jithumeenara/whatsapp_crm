@@ -132,16 +132,44 @@ import { listRegistrationForms } from './registration'
 const NO_CALLBACK_NOTE =
   'There is no call back booked for this customer, so nothing was changed. Say so plainly; if they want one, ask for a time and use schedule_callback.'
 
-/** This contact's next pending call back in this account — the assistant's or an agent's. */
-async function pendingCallback(ctx: CustomerToolContext) {
-  if (!ctx.contactId) return null
-  return prisma.followUp
-    .findFirst({
-      where: { account_id: ctx.accountId, contact_id: ctx.contactId, status: 'pending', title: { startsWith: 'Call back' } },
+/** A call back missed by more than this is staff's to close, not the customer's to move. */
+const CALLBACK_OVERDUE_GRACE_MS = 2 * 60 * 60_000
+
+/**
+ * The call back the customer means. Only ones the customer arranged
+ * (schedule_callback's note, or a time they tapped in ask-callback) — never
+ * a reminder staff typed, which may start "Call back" too — and not long
+ * overdue. Several booked and none named: nothing changes, the customer is
+ * asked which (ask-callback.ts warns against "newest pending" guessing).
+ */
+async function chooseCallback(ctx: CustomerToolContext, which: unknown) {
+  if (!ctx.contactId) return { note: NO_CALLBACK_NOTE }
+  const rows = await prisma.followUp
+    .findMany({
+      where: {
+        account_id: ctx.accountId,
+        contact_id: ctx.contactId,
+        status: 'pending',
+        due_at: { gte: new Date(Date.now() - CALLBACK_OVERDUE_GRACE_MS) },
+        OR: [
+          { title: { startsWith: 'Call back — ' }, note: { startsWith: 'The customer asked' } },
+          { title: 'Call back — the customer chose this time' },
+        ],
+      },
       orderBy: { due_at: 'asc' },
+      take: 5,
       select: { id: true, lead_id: true, assigned_to: true, due_at: true, title: true },
     })
-    .catch(() => null)
+    .catch(() => [])
+  if (rows.length === 0) return { note: NO_CALLBACK_NOTE }
+  const named = typeof which === 'string' ? which.trim().toLowerCase() : ''
+  const picked = rows.length === 1 ? rows : named ? rows.filter((r) => r.title.toLowerCase().includes(named)) : []
+  const one = picked.length === 1 ? picked[0] : undefined
+  if (one) return { f: one }
+  const list = rows.map((r) => r.title.replace(/^Call back — /, '')).join('; ')
+  return {
+    note: `There are ${rows.length} call backs booked: ${list}. Nothing was changed. Ask the customer which one, then call again with "which" set to that one exactly as written here.`,
+  }
 }
 
 /** A date and time the customer named, read in the account's zone, with the same checks as schedule_callback. */
@@ -164,7 +192,16 @@ async function callbackTime(ctx: CustomerToolContext, args: ToolArgs): Promise<{
 
 /** The lead's timeline line for a changed call back. Nobody as user: the assistant did it. */
 async function callbackActivity(ctx: CustomerToolContext, leadId: string | null, title: string, description: string, metadata: Record<string, string>) {
-  if (!leadId) return
+  if (!leadId) {
+    // No lead (an ask-callback row): a system line on the chat, so the
+    // change is seen there and not only in the audit log. Staff-only.
+    if (ctx.conversationId) {
+      await prisma.message
+        .create({ data: { conversation_id: ctx.conversationId, sender_type: 'system', content_type: 'text', content_text: `${title}. ${description}`, status: 'sent' } })
+        .catch((err: unknown) => console.error('[callback-change] chat note not written:', err instanceof Error ? err.message : err))
+    }
+    return
+  }
   await prisma.leadActivity
     .create({ data: { account_id: ctx.accountId, lead_id: leadId, contact_id: ctx.contactId, user_id: null, type: 'follow_up', title, description, metadata } })
     .catch((err: unknown) => console.error('[callback-change] activity not written:', err instanceof Error ? err.message : err))
@@ -750,12 +787,14 @@ const TOOLS: Record<string, CustomerToolImpl> = {
         type: SchemaType.OBJECT,
         properties: {
           reason: { type: SchemaType.STRING, description: 'What the customer said, in their own words, if they gave a reason.' },
+          which: { type: SchemaType.STRING, description: 'Only when several call backs are booked: the one the customer means, copied exactly from the list the tool gave.' },
         },
       },
     },
     async run(args, ctx) {
-      const f = await pendingCallback(ctx)
-      if (!f) return { cancelled: false, note: NO_CALLBACK_NOTE }
+      const chosen = await chooseCallback(ctx, args.which)
+      const f = chosen.f
+      if (!f) return { cancelled: false, note: chosen.note ?? NO_CALLBACK_NOTE }
       const reason = typeof args.reason === 'string' ? args.reason.trim().slice(0, 300) : ''
       const done = await prisma.followUp.updateMany({
         where: { id: f.id, account_id: ctx.accountId, status: 'pending' },
@@ -781,6 +820,7 @@ const TOOLS: Record<string, CustomerToolImpl> = {
       parameters: {
         type: SchemaType.OBJECT,
         properties: {
+          which: { type: SchemaType.STRING, description: 'Only when several call backs are booked: the one the customer means, copied exactly from the list the tool gave.' },
           date: { type: SchemaType.STRING, description: 'The new calendar date, YYYY-MM-DD, in the business time zone.' },
           time: { type: SchemaType.STRING, description: 'The new 24-hour time, HH:MM.' },
           note: { type: SchemaType.STRING, description: 'What the customer said about it, in their own words.' },
@@ -791,8 +831,9 @@ const TOOLS: Record<string, CustomerToolImpl> = {
     async run(args, ctx) {
       const when = await callbackTime(ctx, args)
       if ('note' in when) return { moved: false, note: when.note }
-      const f = await pendingCallback(ctx)
-      if (!f) return { moved: false, note: NO_CALLBACK_NOTE }
+      const chosen = await chooseCallback(ctx, args.which)
+      const f = chosen.f
+      if (!f) return { moved: false, note: chosen.note ?? NO_CALLBACK_NOTE }
       const stated = typeof args.note === 'string' ? args.note.trim().slice(0, 300) : ''
       const done = await prisma.followUp.updateMany({
         where: { id: f.id, account_id: ctx.accountId, status: 'pending' },

@@ -13,7 +13,7 @@ import { teamHoursNow } from './team-hours'
 
 export const HANDOVER_REASONS = [
   'low_confidence', 'unsupported_details', 'assistant_requested', 'escalation_topic',
-  'turn_limit', 'asked_for_person', 'registration', 'flow_step', 'other',
+  'turn_limit', 'asked_for_person', 'registration', 'flow_step', 'generation_failed', 'other',
 ] as const
 export type HandoverReason = (typeof HANDOVER_REASONS)[number]
 

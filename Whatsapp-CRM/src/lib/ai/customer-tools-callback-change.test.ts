@@ -11,6 +11,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const pending = { id: 'f1', lead_id: 'l1', assigned_to: 'a1', due_at: new Date(Date.now() + 86_400_000), title: 'Call back — Tue 8 Dec, 10:00' }
 const db = {
   found: pending as typeof pending | null,
+  /** When set, every pending call back the lookup returns (several = ambiguous). */
+  list: null as null | Array<typeof pending>,
   findWhere: null as Record<string, unknown> | null,
   updateWhere: null as Record<string, unknown> | null,
   updateData: null as Record<string, unknown> | null,
@@ -26,7 +28,7 @@ vi.mock('@/lib/db', () => ({
   prisma: new Proxy({
     companyProfile: model({ findUnique: async () => ({ timezone: 'Asia/Kolkata' }) }),
     followUp: model({
-      findFirst: async ({ where }: { where: Record<string, unknown> }) => { db.findWhere = where; return db.found },
+      findMany: async ({ where }: { where: Record<string, unknown> }) => { db.findWhere = where; return db.list ?? (db.found ? [db.found] : []) },
       updateMany: async ({ where, data }: { where: Record<string, unknown>; data: Record<string, unknown> }) => {
         db.updateWhere = where
         db.updateData = data
@@ -46,6 +48,7 @@ const inDays = (n: number) => new Date(Date.now() + n * 86_400_000).toISOString(
 
 beforeEach(() => {
   db.found = pending
+  db.list = null
   db.findWhere = null
   db.updateWhere = null
   db.updateData = null
@@ -77,6 +80,34 @@ describe('cancel_callback', () => {
     const out = (await runCustomerTool('cancel_callback', {}, ctx)) as Record<string, unknown>
     expect(out.cancelled).toBe(false)
     expect(db.activities).toHaveLength(0)
+  })
+})
+
+describe('which call back (security review, 2026-12-07)', () => {
+  const second = { ...pending, id: 'f2', title: 'Call back — Fri 11 Dec, 16:00' }
+
+  it("only the customer's own call backs, not long overdue ones nor staff reminders", async () => {
+    await runCustomerTool('cancel_callback', {}, ctx)
+    const w = JSON.stringify(db.findWhere)
+    expect(w).toContain('due_at')
+    expect(w).toContain('The customer asked')
+    expect(w).toContain('the customer chose this time')
+  })
+
+  it('two booked: changes nothing and asks which', async () => {
+    db.list = [pending, second]
+    const out = (await runCustomerTool('cancel_callback', {}, ctx)) as Record<string, unknown>
+    expect(out.cancelled).toBe(false)
+    expect(String(out.note)).toContain('Tue 8 Dec, 10:00')
+    expect(String(out.note)).toContain('Fri 11 Dec, 16:00')
+    expect(db.updateWhere).toBeNull()
+  })
+
+  it('two booked and the customer named one: changes that one', async () => {
+    db.list = [pending, second]
+    const out = (await runCustomerTool('reschedule_callback', { which: 'Fri 11 Dec, 16:00', date: inDays(3), time: '11:00' }, ctx)) as Record<string, unknown>
+    expect(out.moved).toBe(true)
+    expect(db.updateWhere).toMatchObject({ id: 'f2' })
   })
 })
 

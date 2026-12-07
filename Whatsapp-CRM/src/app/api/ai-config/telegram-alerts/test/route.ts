@@ -40,11 +40,15 @@ export async function POST(req: Request) {
     let message = telegramTestMessage({ sent, numbers: [], botConnected: true })
     if (sent === 0) {
       const { botForAccount } = await import('@/lib/telegram/store')
-      const [numbers, bot] = await Promise.all([
-        listAlertNumbers(ctx.accountId).catch(() => []),
-        botForAccount(ctx.accountId).catch(() => null),
-      ])
-      message = telegramTestMessage({ sent, numbers, botConnected: !!bot })
+      // A failed lookup must not turn into wrong advice ("connect a bot").
+      const [numbers, bot] = await Promise.all([listAlertNumbers(ctx.accountId), botForAccount(ctx.accountId)])
+        .catch((err: unknown) => {
+          console.error('[telegram-alerts/test] could not check why:', err instanceof Error ? err.message : err)
+          return [null, null] as const
+        })
+      message = numbers
+        ? telegramTestMessage({ sent, numbers, botConnected: !!bot })
+        : 'Not sent, and the reason could not be checked. Try again in a minute.'
     }
     return NextResponse.json({ sent, message })
   } catch (err) {

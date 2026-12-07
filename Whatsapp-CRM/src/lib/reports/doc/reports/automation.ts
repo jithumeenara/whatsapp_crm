@@ -15,7 +15,7 @@ import { cell, kpi, MINUTES, num, pct, PERCENT, periodInfo, pctText, type Report
 const REASON: Record<string, string> = {
   low_confidence: 'Not sure of the answer', unsupported_details: 'Answer not in its knowledge', assistant_requested: 'Decided a person should take it',
   escalation_topic: 'A sensitive topic', turn_limit: 'Too many replies without resolving', asked_for_person: 'Customer asked for a person',
-  registration: 'Registration needed a person', flow_step: 'Chatbot flow step', other: 'Other',
+  registration: 'Registration needed a person', flow_step: 'Chatbot flow step', generation_failed: 'AI service failed', other: 'Other',
 }
 
 export async function automationReport(c: ReportContext): Promise<ReportDoc> {
