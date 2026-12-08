@@ -102,8 +102,10 @@ export async function recordAssignment(args: {
   source: string
   method?: string | null
   reason: string
-}): Promise<void> {
-  await prisma.assignmentEvent
+}): Promise<string | null> {
+  // The id of the recorded event (one per assignment), or null when it could not be recorded.
+  // Alerts use it as part of their dedupe key, so the same lead given to the same person twice alerts twice.
+  const row = await prisma.assignmentEvent
     .create({
       data: {
         account_id: args.accountId,
@@ -116,6 +118,11 @@ export async function recordAssignment(args: {
         method: args.method ?? null,
         reason: args.reason.slice(0, 500),
       },
+      select: { id: true },
     })
-    .catch((err) => console.error('[assign] could not record the assignment:', err instanceof Error ? err.message : err))
+    .catch((err) => {
+      console.error('[assign] could not record the assignment:', err instanceof Error ? err.message : err)
+      return null
+    })
+  return row?.id ?? null
 }

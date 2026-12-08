@@ -17,6 +17,7 @@ import { chooseAssignee, recordAssignment } from '@/lib/agents/assign'
 import { findAgents } from '@/lib/flows/agent-routing'
 import { claimIfUnassigned } from '@/lib/leads/claim'
 import { hoursUntouched } from '@/lib/leads/sla'
+import { assignedAlertKey } from '@/lib/notifications/member-alerts'
 import { loadProfile } from '@/lib/ai-agents/profile-store'
 import { profilePromptBlock } from '@/lib/ai-agents/profile'
 import { assessSystemPrompt, assessUserMessage, parseAssessment, type Assessment } from './assess'
@@ -348,16 +349,16 @@ export async function buildDeps(args: {
       // keepUpdatedAt: the agent's own claim must not make a stale lead look worked.
       const ok = await claimIfUnassigned({ accountId, leadId: lead.id, userId: choice.userId, how: 'by the Lead AI agent', keepUpdatedAt: true })
       if (!ok) return null
-      await recordAssignment({
+      const eventId = await recordAssignment({
         accountId, recordType: 'lead', recordId: lead.id, previousUserId: null, newUserId: choice.userId,
         source: 'lead_agent', method: routing.method, reason: choice.reason,
       })
-      // Tell the person (their own Telegram, the bell and push): one message, never throws.
+      // Tell the person (their own Telegram, the bell and push): one message per assignment, never throws.
       await import('@/lib/notifications/notify-member')
         .then((m) => m.notifyMember({
           accountId, userId: choice.userId as string, kind: 'lead_assigned',
           title: 'A new lead was given to you', body: lead.title,
-          link: `/leads/${lead.id}`, leadId: lead.id, dedupeKey: `lead_assigned:${lead.id}`,
+          link: `/leads/${lead.id}`, leadId: lead.id, dedupeKey: assignedAlertKey(lead.id, eventId),
         }))
         .catch(() => {})
       return { userId: choice.userId, name: choice.name ?? '', reason: choice.reason }
@@ -388,7 +389,6 @@ export async function buildDeps(args: {
     },
 
     async nudge({ topic, text }) {
-      const { sendPushToUser } = await import('@/lib/push')
       const people = new Set<string>()
       if (lead.assigned_to) people.add(lead.assigned_to)
       if (topic === 'sla' || !lead.assigned_to) {
@@ -398,8 +398,15 @@ export async function buildDeps(args: {
         })
         sups.forEach((s) => people.add(s.user_id))
       }
+      // Each person: stored in their bell, on their own Telegram, and pushed (notifyMember does all three and never throws).
+      // One per person, lead, topic and business day.
+      const { notifyMember } = await import('@/lib/notifications/notify-member')
       await Promise.all([...people].map((id) =>
-        sendPushToUser(id, { title: 'Lead needs attention', body: `${lead.title}: ${text}`.slice(0, 180), tag: `lead-agent-${lead.id}`, data: { url: `/leads/${lead.id}` } }).catch(() => {}),
+        notifyMember({
+          accountId, userId: id, kind: 'lead_ai_decision',
+          title: 'Lead needs attention', body: `${lead.title}: ${text}`.slice(0, 180),
+          link: `/leads/${lead.id}`, leadId: lead.id, dedupeKey: `lead_attention:${lead.id}:${topic}:${today}`,
+        }).catch(() => {}),
       ))
     },
 

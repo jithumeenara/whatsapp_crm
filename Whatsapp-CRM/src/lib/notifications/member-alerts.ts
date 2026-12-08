@@ -52,6 +52,15 @@ export const KIND_GROUPS: Array<{ id: string; title: string; kinds: AlertKind[] 
   { id: 'other', title: 'Other', kinds: ['reminder'] },
 ]
 
+/**
+ * The dedupe key of a "lead given to you" alert: one per assignment event (the id
+ * recordAssignment returns), so the same lead handed to the same person twice alerts
+ * twice. Without an event id (it could not be recorded) it falls back to one per lead.
+ */
+export function assignedAlertKey(leadId: string, eventId: string | null | undefined): string {
+  return eventId ? `lead_assigned:${leadId}:${eventId}` : `lead_assigned:${leadId}`
+}
+
 /** Kinds that always count as urgent unless the caller says otherwise. */
 export const URGENT_BY_DEFAULT: ReadonlySet<AlertKind> = new Set<AlertKind>(['customer_wants_person'])
 

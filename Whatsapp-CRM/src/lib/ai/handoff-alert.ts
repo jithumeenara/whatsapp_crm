@@ -185,16 +185,19 @@ async function deliver(input: HandoffAlertInput): Promise<HandoffAlertResult> {
     // business that only wants to hear about refusals is not woken by
     // every unanswered opening-hours question. Applies to both channels.
     const wanted = asStringArray(aiConfig?.handoff_alert_reasons)
-    if (wanted.length > 0 && !wanted.includes(input.reason)) {
-      return { ...empty, skipped: 'reason_filtered' }
-    }
+    const filtered = wanted.length > 0 && !wanted.includes(input.reason)
 
     const who = input.contact?.name?.trim() || input.contact?.phone || 'a customer'
     const phone = input.contact?.phone ?? 'unknown'
     const quote = templateSafe(input.customerMessage)
     const reason = reasonText(input.reason)
-    // The agent who owns this customer's lead hears it too, on their own Telegram and bell.
-    await import('@/lib/notifications/member-handoff').then((m) => m.notifyLeadOwnerOfHandover({ accountId: input.accountId, conversationId: input.conversationId, who, reason }))
+    // The agent who owns this customer's lead always hears it, on their own Telegram and in their bell:
+    // the owner's "which reasons" filter is about the owner list. Started on its own and not waited for,
+    // so a slow or failing one can never hold up or break the owner-list alerts below.
+    void import('@/lib/notifications/member-handoff')
+      .then((m) => m.notifyLeadOwnerOfHandover({ accountId: input.accountId, conversationId: input.conversationId, who, reason, ownerListTelegram: !filtered }))
+      .catch((err) => console.error('[handoff-alert] could not tell the lead owner:', err instanceof Error ? err.message : err))
+    if (filtered) return { ...empty, skipped: 'reason_filtered' }
     const plain = [
       '🔔 A customer needs a person.',
       '',

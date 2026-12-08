@@ -23,6 +23,7 @@ import { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/db'
 import { isAccountRole } from '@/lib/auth/roles'
 import { tgCall } from '@/lib/telegram/api'
+import { notifyMember } from './notify-member'
 import {
   cleanLine, kindsToStored, linkStatusOf, parseKinds,
   type AlertKind, type LinkStatus,
@@ -233,7 +234,6 @@ export async function handleMemberLinkMessage(
       // So a link made with somebody else's hands cannot stay quiet: the member sees it in their bell.
       // Bell only: the new Telegram already got its own "Linked" reply below.
       try {
-        const { notifyMember } = await import('./notify-member')
         await notifyMember({
           accountId: bot.accountId,
           userId: result.userId,

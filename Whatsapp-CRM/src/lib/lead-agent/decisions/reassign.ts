@@ -22,11 +22,19 @@ export async function reassignLead(args: { accountId: string; leadId: string; fr
   })
   if (moved.count === 0) return none('The lead changed hands while you were choosing, so nothing was changed.')
   const { recordAssignment } = await import('@/lib/agents/assign')
-  await recordAssignment({
+  const eventId = await recordAssignment({
     accountId: args.accountId, recordType: 'lead', recordId: args.leadId, previousUserId: args.fromUserId, newUserId: args.toUserId,
     actorUserId: args.decidedBy, source: 'lead_agent', method: 'decision', reason: `${name} was chosen after the owner was asked about a customer's question`,
-  }).catch((err) => console.error('[lead-decisions] could not record the move:', err instanceof Error ? err.message : err))
-  const { sendPushToUser } = await import('@/lib/push')
-  await sendPushToUser(args.toUserId, { title: 'A lead was handed to you', body: 'A customer is waiting for your answer.', tag: `lead-agent-${args.leadId}`, data: { url: `/leads/${args.leadId}` } }).catch(() => {})
+  }).catch((err) => {
+    console.error('[lead-decisions] could not record the move:', err instanceof Error ? err.message : err)
+    return null
+  })
+  // Stored in their bell, sent on their own Telegram, and pushed: all through notifyMember (never throws).
+  const [{ notifyMember }, { assignedAlertKey }] = await Promise.all([import('@/lib/notifications/notify-member'), import('@/lib/notifications/member-alerts')])
+  await notifyMember({
+    accountId: args.accountId, userId: args.toUserId, kind: 'lead_assigned',
+    title: 'A lead was handed to you', body: 'A customer is waiting for your answer.',
+    link: `/leads/${args.leadId}`, leadId: args.leadId, dedupeKey: assignedAlertKey(args.leadId, eventId),
+  })
   return { assigned: true, name, customerMessaged: false, note: `Moved to ${name}.` }
 }
