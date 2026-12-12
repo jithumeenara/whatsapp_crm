@@ -225,13 +225,13 @@ export function stripImageMetadata(bytes: Buffer, mime: string): Buffer {
 
 // --- Re-encoding with sharp ---------------------------------------------------
 
-type Sharp = typeof import('sharp')
+type Sharp = typeof import('sharp').default
 let sharpLoad: Promise<Sharp | null> | null = null
 
 function loadSharp(): Promise<Sharp | null> {
   sharpLoad ??= import('sharp')
     .then((m) => {
-      const s = (m.default ?? m) as unknown as Sharp
+      const s = ((m as { default?: Sharp }).default ?? m) as unknown as Sharp
       s.cache(false)
       s.concurrency(1)
       return s
@@ -262,7 +262,12 @@ function isAnimated(bytes: Buffer, mime: string): boolean {
  * larger than what came in. Throws ImageRejected (message is for the user)
  * for a file that is not a readable picture or is absurdly large.
  */
-export async function cleanImage(bytes: Buffer, mime: string): Promise<Buffer> {
+export async function cleanImage(bytes: Buffer, mime: string): Promise<Buffer<ArrayBuffer>> {
+  // A copy: one plain-memory Buffer, whatever sharp or the strip handed back.
+  return Buffer.from(await clean(bytes, mime))
+}
+
+async function clean(bytes: Buffer, mime: string): Promise<Buffer> {
   const size = readImageSize(bytes, mime)
   if (!size || size.width < 1 || size.height < 1) throw new ImageRejected(UNREADABLE)
   if (size.width * size.height > MAX_IMAGE_PIXELS) {
@@ -300,13 +305,13 @@ export async function cleanImage(bytes: Buffer, mime: string): Promise<Buffer> {
  * this existed: nothing is lost, and a readable picture is always cleaned).
  * An absurdly large picture is still refused (ImageRejected, kind 'too_large').
  */
-export async function cleanUploadedImage(bytes: Buffer, mime: string): Promise<Buffer> {
+export async function cleanUploadedImage(bytes: Buffer, mime: string): Promise<Buffer<ArrayBuffer>> {
   try {
     return await cleanImage(bytes, mime)
   } catch (err) {
     if (err instanceof ImageRejected && err.kind === 'unreadable') {
       console.warn('[clean-image] stored as sent, not readable as a picture:', mime)
-      return bytes
+      return Buffer.from(bytes)
     }
     throw err
   }
