@@ -96,13 +96,14 @@ export function relativeLink(v: unknown): string | null {
 // Dates and times are set aside before masking and put back after: "2026-12-07 10:30" is not a number to hide.
 const DATE_OR_TIME =
   /\b\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?)?\b|\b\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}\b|\b\d{1,2}:\d{2}(?::\d{2})?\b/g
-// A number may carry spaces inside only after "+" or "(" or as two groups of five ("98470 12345");
-// otherwise a space ends it, so "10 20 30 40 50 60" is not one number.
-const PHONE = /[+(]\d(?:[\d\s().-]{5,}\d)|\d(?:[\d().-]{8,}\d)|\b\d{5}[\s-]\d{5}\b/g
+// A number may be written in groups: "984 701 2345", "9847 012 345", "0484 2345678", "98 47 01 23 45",
+// "91 9847 012345" (up to 5 groups, one space between). A longer run of small groups ("10 20 30 40 50 60")
+// is a list, not a number, so the spaced form must not touch another digit group on either side.
+const PHONE = /[+(]\d(?:[\d\s().-]{5,}\d)|\d(?:[\d().-]{8,}\d)|(?<!\d[ ]?)\d+(?: \d+){1,4}(?![ ]?\d)/g
 
 /**
  * "+91 98470 12345" → "…2345". A run of 10 or more digits (dashes, dots and
- * brackets allowed inside; spaces only after "+" or "(" or as 5 + 5), or 8 or
+ * brackets allowed inside; single spaces between up to 5 groups), or 8 or
  * more after a "+", is shortened. Dates and times are left alone.
  */
 export function maskPhones(text: string): string {

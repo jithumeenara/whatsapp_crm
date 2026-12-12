@@ -67,7 +67,7 @@ import { RequireRole } from '@/components/auth/require-role';
 import { MyAlertsCard } from './my-alerts-card';
 import { useAuth } from '@/hooks/use-auth';
 import { useConfirm } from '@/hooks/use-confirm';
-import type { AccountRole } from '@/lib/auth/roles';
+import { hasMinRole, type AccountRole } from '@/lib/auth/roles';
 import { InviteMemberDialog } from './invite-member-dialog';
 import { AddAgentDialog } from './add-agent-dialog';
 import { AgentCredentialsDialog } from './agent-credentials-dialog';
@@ -188,11 +188,12 @@ function fmtExpiresIn(iso: string): string {
  * endpoints answer 403 for them (the tab used to be admin-only).
  */
 export function MembersTab() {
-  const { isAdmin } = useAuth();
+  const { accountRole } = useAuth();
+  const isAdminOrOwner = accountRole ? hasMinRole(accountRole, 'admin') : false;
   return (
     <div className="space-y-5">
       <MyAlertsCard />
-      {isAdmin ? <TeamMembers /> : null}
+      {isAdminOrOwner ? <TeamMembers /> : null}
     </div>
   );
 }
@@ -205,7 +206,8 @@ const TELEGRAM_BADGE = {
 } as const;
 
 function TeamMembers() {
-  const { userId, canManageMembers, isAdmin } = useAuth();
+  const { userId, canManageMembers, accountRole } = useAuth();
+  const isAdminOrOwner = accountRole ? hasMinRole(accountRole, 'admin') : false;
   const confirm = useConfirm();
 
   // Presence is only worth showing if it stays true. Without a ticking
@@ -788,7 +790,7 @@ function TeamMembers() {
                     )}
 
                     {/* Telegram alerts: remind a member to connect, or disconnect theirs. */}
-                    {isAdmin && (tgLinked || tgBroken || botConnected) && (
+                    {isAdminOrOwner && (tgLinked || tgBroken || botConnected) && (
                       <DropdownMenu>
                         <DropdownMenuTrigger
                           disabled={isBusy}
