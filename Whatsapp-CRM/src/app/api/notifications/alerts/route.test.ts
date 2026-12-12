@@ -71,7 +71,7 @@ describe('GET /api/notifications/alerts', () => {
   })
 
   it('a database without migration 219 gives an empty list, not an error', async () => {
-    h.db.prisma.memberNotification.findMany = () => Promise.reject(Object.assign(new Error('The table does not exist'), { code: 'P2021' }))
+    h.db.prisma.$queryRaw = () => Promise.reject(Object.assign(new Error('The table does not exist'), { code: 'P2021' }))
     expect(await (await get()).json()).toMatchObject({ items: [], unread: 0 })
   })
 })

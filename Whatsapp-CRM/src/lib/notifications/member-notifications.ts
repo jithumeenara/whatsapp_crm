@@ -5,6 +5,7 @@
  * signed-in session, never from the request, so nobody can read or mark
  * somebody else's alerts by guessing an id.
  */
+import { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/db'
 import { isAlertKind, type AlertKind, type TelegramStatus } from './member-alerts'
 
@@ -34,16 +35,23 @@ export interface AlertPage {
 /** A real uuid. 36 hex characters and dashes in the wrong places would reach the database, which cannot cast them (a 500). */
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
-/** "<iso time>|<id>" — keyset paging, stable while new alerts arrive at the top. */
-export function encodeCursor(createdAt: Date, id: string): string {
-  return `${createdAt.toISOString()}|${id}`
+/**
+ * "<time>|<id>" — keyset paging, stable while new alerts arrive at the top.
+ * The time is the database's own, with its microseconds, as text: a JS Date
+ * keeps only milliseconds, and a cursor cut to the millisecond skipped or
+ * repeated alerts created within the same millisecond.
+ */
+export function encodeCursor(createdAt: string, id: string): string {
+  return `${createdAt}|${id}`
 }
 
-export function decodeCursor(raw: unknown): { at: Date; id: string } | null {
+/** 2026-12-07T10:00:00Z, with up to six fractional digits. */
+const CURSOR_TIME_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?Z$/
+
+export function decodeCursor(raw: unknown): { at: string; id: string } | null {
   if (typeof raw !== 'string') return null
-  const [iso, id] = raw.split('|')
-  const at = new Date(iso ?? '')
-  if (!iso || Number.isNaN(at.getTime()) || !id || !UUID_RE.test(id)) return null
+  const [at, id] = raw.split('|')
+  if (!at || !CURSOR_TIME_RE.test(at) || Number.isNaN(new Date(at).getTime()) || !id || !UUID_RE.test(id)) return null
   return { at, id }
 }
 
@@ -54,17 +62,21 @@ export async function unreadAlertCount(accountId: string, userId: string): Promi
 export async function listAlerts(a: { accountId: string; userId: string; before?: string | null; limit?: number }): Promise<AlertPage> {
   const limit = Math.min(Math.max(a.limit ?? PAGE_SIZE, 1), 50)
   const cursor = decodeCursor(a.before)
-  const rows = await prisma.memberNotification.findMany({
-    where: {
-      account_id: a.accountId,
-      user_id: a.userId,
-      ...(cursor
-        ? { OR: [{ created_at: { lt: cursor.at } }, { created_at: cursor.at, id: { lt: cursor.id } }] }
-        : {}),
-    },
-    orderBy: [{ created_at: 'desc' }, { id: 'desc' }],
-    take: limit + 1,
-  })
+  // Compared in the database on (created_at, id), at the database's own precision.
+  // "::int": Prisma sends a JS number as bigint. cursor_at is the time as text for the next cursor.
+  const rows = await prisma.$queryRaw<
+    Array<{
+      id: string; kind: string; title: string; body: string; link: string | null; urgent: boolean
+      read_at: Date | null; created_at: Date; telegram_status: string; cursor_at: string
+    }>
+  >(Prisma.sql`
+    SELECT id::text AS id, kind, title, body, link, urgent, read_at, created_at, telegram_status,
+           to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_at
+    FROM member_notifications
+    WHERE account_id = ${a.accountId}::uuid AND user_id = ${a.userId}::uuid
+      ${cursor ? Prisma.sql`AND (created_at, id) < (${cursor.at}::timestamptz, ${cursor.id}::uuid)` : Prisma.empty}
+    ORDER BY created_at DESC, id DESC
+    LIMIT ${limit + 1}::int`)
   const page = rows.slice(0, limit)
   const last = page[page.length - 1]
   const unread = await unreadAlertCount(a.accountId, a.userId)
@@ -80,7 +92,7 @@ export async function listAlerts(a: { accountId: string; userId: string; before?
       created_at: r.created_at.toISOString(),
       telegram_status: r.telegram_status as TelegramStatus,
     })),
-    next: rows.length > limit && last ? encodeCursor(last.created_at, last.id) : null,
+    next: rows.length > limit && last ? encodeCursor(last.cursor_at, last.id) : null,
     unread,
   }
 }

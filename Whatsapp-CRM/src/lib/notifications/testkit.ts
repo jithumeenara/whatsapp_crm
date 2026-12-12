@@ -117,7 +117,22 @@ export function makeFakeDb() {
   const bots = table('bot', () => ({ status: 'connected' }), [])
   const companies = table('company', () => ({}), [])
   const accounts = table('account', () => ({}), [])
+  // The alert list's one raw query: [account, user, (cursor time, cursor id)?, limit + 1].
+  const queryRaw = async (q: { sql: string; values: any[] }) => {
+    if (!/FROM member_notifications/.test(q.sql)) throw new Error('unexpected raw query in the fake database')
+    const [account, user, ...rest] = q.values
+    const limit = rest[rest.length - 1] as number
+    const cursor = rest.length === 3 ? { at: rest[0] as string, id: rest[1] as string } : null
+    const micro = (d: Date) => d.toISOString().replace('Z', '000Z')
+    return notifications.rows
+      .filter((r) => r.account_id === account && r.user_id === user)
+      .map((r) => ({ ...r, cursor_at: micro(r.created_at) }))
+      .filter((r) => !cursor || r.cursor_at < cursor.at || (r.cursor_at === cursor.at && r.id < cursor.id))
+      .sort((x, y) => (x.cursor_at === y.cursor_at ? (x.id < y.id ? 1 : -1) : x.cursor_at < y.cursor_at ? 1 : -1))
+      .slice(0, limit)
+  }
   const prisma = {
+    $queryRaw: queryRaw,
     memberTelegramLink: links,
     memberNotification: notifications,
     profile: profiles,
