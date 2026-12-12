@@ -16,6 +16,8 @@ Rules for every item: AGENTS.md, test-first, security (Opus) and accuracy review
 6. Remove `@google/generative-ai` from package.json (no src imports left).
 7. Upload hardening: re-encode images (sharp, if the VPS build memory allows; otherwise a pure-JS fallback, decided by measuring) and a per-minute upload limit per user.
 8. 1c leftovers: members list returns `telegram` status to admins only; alert cursor compared in SQL. Owner approved the test changes.
+8b. Peer session 73's known gaps, in its own files: product_catalog uses word-start matching (the urology/neurology bug class); a closed lead's close time comes from status history, not updated_at; the Telegram "New link" race just after linking; autoCreateLead lock (needs an owner OK to change its test).
+8c. Replace the loose `/^[0-9a-f-]{36}$/` id check with a real UUID check in the remaining 9 routes (admin-chat/actions/[id], contacts/[id]/channels, telegram/media/[messageId], …) — 404 not 500.
 9. Lead AI owner reply gets two buttons, "Send" and "Send + save to knowledge". Save goes to the suggestions queue, never to usable knowledge directly.
 
 ## Phase 2 — alerts and forms
