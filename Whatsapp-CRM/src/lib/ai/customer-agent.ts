@@ -28,6 +28,7 @@ import {
   type AiReplyResult,
 } from './providers/registry'
 import { decrypt } from '@/lib/whatsapp/encryption'
+import { fence, neutralizeFence } from './prompt-fence'
 import {
   customerToolDeclarations,
   runCustomerTool,
@@ -164,7 +165,8 @@ const FOUND_MAX_CHARS = 12_000
 /** The system prompt plus what the lookups returned this turn. */
 export function withFound(systemPrompt: string, toolOutputs: readonly string[]): string {
   if (toolOutputs.length === 0) return systemPrompt
-  const found = toolOutputs.join('\n').slice(0, FOUND_MAX_CHARS)
+  // Fenced: a row from a table or sheet is the account's data, and may hold a sentence addressed to the model (prompt-fence.ts).
+  const found = fence('LOOKUP', neutralizeFence(toolOutputs.join('\n').slice(0, FOUND_MAX_CHARS)))
   // Only when a search returned rows: [[records]] is filled from those.
   const list = toolOutputs.some((o) => o.includes('"kind":"records"') && !o.includes('"records":[]'))
     ? ' Write [[records]] on its own line where the found list should appear.'

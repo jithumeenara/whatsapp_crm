@@ -35,6 +35,7 @@ import {
 import { englishFor, normalizeMalayalam, wordStarts } from './term-bridge'
 import { recordAiUsage, estimateTokensFromText } from './usage'
 import { asRerankResult, LOW_RERANK_SCORE, type Reranker } from './rerank'
+import { fence, neutralizeFence } from './prompt-fence'
 
 export interface QaPair {
   question: string
@@ -765,11 +766,12 @@ export async function selectRelevantContext(
  *  are grouped by source, each marked complete or partial, so a partial
  *  table is never read as the whole list. */
 export function formatKnowledgeBlock(context: SelectedContext): string {
+  const n = neutralizeFence
   const parts: string[] = []
   if (context.qaPairs.length > 0) {
     parts.push(
       'Knowledge base (use these to answer questions accurately):',
-      ...context.qaPairs.map((p) => `Q: ${p.question}\nA: ${p.answer}`),
+      ...context.qaPairs.map((p) => `Q: ${n(p.question)}\nA: ${n(p.answer)}`),
     )
   }
   if (context.documentChunks.length > 0) {
@@ -789,8 +791,9 @@ export function formatKnowledgeBlock(context: SelectedContext): string {
           : group.length >= total
             ? ' (complete — everything in this source is below)'
             : ' (PARTIAL — only the parts that matched this question; it holds more. Do not present this as a complete list.)'
-      parts.push(`From "${title}"${note}:\n${group.map((c) => c.text).join('\n\n')}`)
+      parts.push(`From "${n(title)}"${note}:\n${group.map((c) => n(c.text)).join('\n\n')}`)
     }
   }
-  return parts.join('\n\n')
+  // Retrieved text is data, never orders: fenced, with the markers unforgeable (prompt-fence.ts).
+  return fence('KNOWLEDGE', parts.join('\n\n'))
 }
