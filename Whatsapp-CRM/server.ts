@@ -6,7 +6,7 @@ import { Server as SocketIOServer } from "socket.io";
 // app relies on.
 import { sweepScheduledMessages } from "./src/lib/scheduled-messages/sweep";
 import { sweepScheduledBroadcasts } from "./src/lib/broadcasts/sweep";
-import { sweepWebsiteKnowledge } from "./src/lib/ai/knowledge-sweep";
+import { sweepWebsiteKnowledge, retryFailedKnowledge } from "./src/lib/ai/knowledge-sweep";
 import { sweepIdleConversations } from "./src/lib/ai/idle-close";
 import { sweepStaffWaits } from "./src/lib/ai/staff-wait-sweep";
 import { sweepAdminChatBriefs } from "./src/lib/admin-chat/brief-sweep";
@@ -246,6 +246,8 @@ app.prepare().then(() => {
   const formsOnce = singleFlight(sweepGoogleForms);
   const twoWayOnce = singleFlight(sweepTwoWaySheets);
   const trainOnce = singleFlight(trainPendingKnowledge);
+  // Sources that could not be read, tried again at 10 minutes, 1 hour, 6 hours (sync-retry.ts).
+  const retryKnowledgeOnce = singleFlight(retryFailedKnowledge);
   const staleOffersOnce = singleFlight(sweepStaleOffers);
   const broadcastsOnce = singleFlight(sweepScheduledBroadcasts);
 
@@ -521,6 +523,9 @@ app.prepare().then(() => {
   every(() => {
     trainOnce().catch((err) => {
       console.error("[auto-train] interval failed:", err);
+    });
+    retryKnowledgeOnce().catch((err) => {
+      console.error("[ai-knowledge] retry of failed sources failed:", err);
     });
   }, 10 * 60_000);
 

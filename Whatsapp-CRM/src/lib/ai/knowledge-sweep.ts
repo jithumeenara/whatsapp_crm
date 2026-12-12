@@ -47,6 +47,7 @@ import { serializeChatbot } from './chatbot-source'
 import { saveSheetSync, summarizeTextChange } from './sheet-rows'
 import { invalidateKnowledge } from './knowledge-store'
 import { geminiCredentials } from './providers/registry'
+import { clearRetry, failedItemReady, failureMessage, loadRetryRows, nextAfterFailure, saveFailure } from './sync-retry'
 
 const WEBSITE_RESYNC_AFTER_MS = 24 * 60 * 60 * 1000
 /** Sheets are cheap to read and are edited far more often than a
@@ -91,13 +92,29 @@ export async function sweepWebsiteKnowledge(): Promise<KnowledgeSweepResult> {
   return withJobAudit('website-knowledge', () => sweepWebsiteKnowledgeRun(), (r) => r.resynced)
 }
 
-async function sweepWebsiteKnowledgeRun(): Promise<KnowledgeSweepResult> {
+/**
+ * Only the entries whose source could not be read and whose retry time has
+ * come (sync-retry.ts: 10 minutes, 1 hour, 6 hours, then stop). Runs every
+ * ten minutes beside the training timer, because the hourly sweep alone
+ * could not honour a ten-minute wait.
+ */
+export async function retryFailedKnowledge(): Promise<KnowledgeSweepResult> {
+  return withJobAudit('website-knowledge-retry', () => sweepWebsiteKnowledgeRun({ onlyFailed: true }), (r) => r.resynced)
+}
+
+/** A failed entry is retried whatever its normal cadence; the readiness check decides when. */
+const FAILED_RETRY_CLAUSE = {
+  status: 'failed',
+  OR: [
+    { kind: { in: ['sheet', 'chatbot', 'database'] } },
+    { kind: 'website', ai_config: { auto_sync_website: true }, NOT: { source_url: { endsWith: '.pdf', mode: 'insensitive' as const } } },
+  ],
+}
+
+async function sweepWebsiteKnowledgeRun(opts: { onlyFailed?: boolean } = {}): Promise<KnowledgeSweepResult> {
   const result: KnowledgeSweepResult = { checked: 0, resynced: 0, failed: 0, unchanged: 0 }
 
-  const due = await prisma.aiKnowledgeItem.findMany({
-    where: {
-      status: { not: 'disabled' },
-      OR: [
+  const normallyDue = [
         {
           kind: 'website',
           ai_config: { auto_sync_website: true },
@@ -149,12 +166,19 @@ async function sweepWebsiteKnowledgeRun(): Promise<KnowledgeSweepResult> {
             { last_synced_at: { lt: new Date(Date.now() - TABLE_RESYNC_AFTER_MS) } },
           ],
         },
-      ],
+  ]
+
+  const candidates = await prisma.aiKnowledgeItem.findMany({
+    where: {
+      status: { not: 'disabled' },
+      OR: opts.onlyFailed ? [FAILED_RETRY_CLAUSE] : [...normallyDue, FAILED_RETRY_CLAUSE],
     },
     orderBy: { last_synced_at: { sort: 'asc', nulls: 'first' } },
     take: CANDIDATES,
     select: {
       id: true,
+      status: true,
+      last_synced_at: true,
       kind: true,
       source_url: true,
       source_ref: true,
@@ -164,6 +188,12 @@ async function sweepWebsiteKnowledgeRun(): Promise<KnowledgeSweepResult> {
       description: true,
     },
   })
+
+  // A failed entry is read again only when its retry time has come.
+  const now = new Date()
+  const failedIds = candidates.filter((c) => c.status === 'failed').map((c) => c.id)
+  const retryRows = await loadRetryRows(failedIds)
+  const due = candidates.filter((c) => c.status !== 'failed' || failedItemReady(c, retryRows.get(c.id), now))
 
   const picked = fairPick(due, (r) => r.account_id, MAX_PER_ACCOUNT, MAX_PER_PASS)
   result.checked = picked.length
@@ -215,10 +245,14 @@ async function sweepWebsiteKnowledgeRun(): Promise<KnowledgeSweepResult> {
         // Nothing changed — record that it was checked and leave the
         // status alone, so an already-trained entry stays trained rather
         // than being needlessly re-embedded on the account's own key.
+        // A failed entry whose source reads fine again goes back to
+        // pending (the training run turns it green), not left on "failed"
+        // with no error.
         await prisma.aiKnowledgeItem.update({
           where: { id: item.id },
-          data: { last_synced_at: new Date(), last_error: null },
+          data: { last_synced_at: new Date(), last_error: null, ...(item.status === 'failed' ? { status: 'pending' } : {}) },
         })
+        if (item.status === 'failed') await clearRetry(item.id)
         result.unchanged++
         continue
       }
@@ -235,6 +269,7 @@ async function sweepWebsiteKnowledgeRun(): Promise<KnowledgeSweepResult> {
             : {}),
         },
       })
+      if (item.status === 'failed') await clearRetry(item.id)
       // Content actually changed, so the copy the reply path is holding
       // is now wrong rather than merely old.
       invalidateKnowledge(item.ai_config_id)
@@ -242,15 +277,19 @@ async function sweepWebsiteKnowledgeRun(): Promise<KnowledgeSweepResult> {
     } catch (err) {
       // The previous content stays. A sheet that was un-shared, or a
       // site that is down, shows as failed on the Training tab with the
-      // reason on the row — visible, and not destructive.
+      // reason on the row — visible, and not destructive. It is tried
+      // again on its own a few times (sync-retry.ts), then stays failed.
+      const before = retryRows.get(item.id)
+      const next = nextAfterFailure(item.status === 'failed' ? (before?.attempts ?? 0) : 0, new Date())
       await prisma.aiKnowledgeItem.update({
         where: { id: item.id },
         data: {
           status: 'failed',
-          last_error: err instanceof Error ? err.message : 'Re-sync failed.',
+          last_error: failureMessage(err instanceof Error ? err.message : 'Re-sync failed.', next.attempts, next.nextRetryAt === null),
           last_synced_at: new Date(),
         },
       })
+      await saveFailure(item, next.attempts, next.nextRetryAt)
       result.failed++
     }
   }

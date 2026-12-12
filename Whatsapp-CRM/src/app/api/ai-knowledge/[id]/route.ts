@@ -10,6 +10,7 @@ import { saveSheetSync, summarizeTextChange } from '@/lib/ai/sheet-rows'
 import { serializeDataTable } from '@/lib/ai/data-store-source'
 import { serializeChatbot } from '@/lib/ai/chatbot-source'
 import { invalidateKnowledge } from '@/lib/ai/knowledge-store'
+import { clearRetry } from '@/lib/ai/sync-retry'
 
 /** One knowledge entry: read its full content, edit it, re-sync it from
  *  its source, or delete it. */
@@ -196,6 +197,8 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
       scheduleKnowledgeRefresh(accountId)
       return NextResponse.json({ error: message }, { status: 400 })
     }
+    // It read fine: the automatic-retry record (sync-retry.ts) is no longer true.
+    await clearRetry(id)
   }
 
   if (typeof body.name === 'string' && body.name.trim()) data.name = body.name.trim().slice(0, 200)
