@@ -45,6 +45,7 @@ import { recordAiUsage, tokensFromGemini } from '@/lib/ai/usage'
 import { thinkingConfigFor } from '@/lib/ai/reasoning'
 import { leadOrigin } from './origin'
 import { returningReason, returningState } from './returning'
+import { attachCloseTimes } from './close-time'
 import { businessTimezone } from '@/lib/ai/human-date'
 
 /** How long a rejected suggestion keeps the contact from being offered again. */
@@ -197,6 +198,8 @@ export async function detectLead(args: {
       },
     })
     .catch(() => [])
+    // A plain "closed" lead's close time comes from its status history.
+    .then((rows) => attachCloseTimes(prisma, args.accountId, rows))
   const now = new Date()
 
   // Every lead closed: a returning customer. Their new enquiry gets its

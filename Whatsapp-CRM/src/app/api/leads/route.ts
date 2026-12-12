@@ -13,6 +13,7 @@ import { normalizeEnteredPhone } from '@/lib/leads/new-follow-up'
 import { cleanContactDetails, hasContactDetails, saveContactDetails } from '@/lib/leads/contact-details'
 import { cleanPerson, createPerson, detailsAsPerson, findPerson, isPersonId, type PersonFields } from '@/lib/contacts/people'
 import { earlierClosedFor, type EarlierClosed } from '@/lib/leads/returning'
+import { attachCloseTimes } from '@/lib/leads/close-time'
 
 const PAGE_SIZE = 25
 
@@ -243,7 +244,8 @@ export async function GET(req: NextRequest) {
           take: 500,
         })
         // A lead hidden from agents does not show through as a badge either.
-        earlier = earlierClosedFor(visibleLeads, closed.filter((c) => !hiddenSet.has(c.id)))
+        const withTimes = await attachCloseTimes(prisma, ctx.accountId, closed.filter((c) => !hiddenSet.has(c.id)))
+        earlier = earlierClosedFor(visibleLeads, withTimes)
       } catch (err) {
         console.error('[leads] returning badge lookup failed:', err instanceof Error ? err.message : err)
       }

@@ -56,8 +56,9 @@ export function TelegramAlertNumbers() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name, phone }),
       });
-      const body = (await res.json()) as { link?: string };
-      if (body.link) setLink({ name: name.trim(), url: body.link });
+      const body = (await res.json()) as { link?: string; already_linked?: boolean };
+      if (body.already_linked) toast.success('That number is already linked');
+      else if (body.link) setLink({ name: name.trim(), url: body.link });
       setName('');
       setPhone('');
       await load();
@@ -80,8 +81,9 @@ export function TelegramAlertNumbers() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name: r.name, phone: r.phone }),
       });
-      const body = (await res.json()) as { link?: string };
-      if (body.link) setLink({ name: r.name, url: body.link });
+      const body = (await res.json()) as { link?: string; already_linked?: boolean };
+      if (body.already_linked) toast.success(`${r.name} is already linked`);
+      else if (body.link) setLink({ name: r.name, url: body.link });
       await load();
     } catch (err) {
       console.error('[telegram-alert-numbers] new link failed:', err);

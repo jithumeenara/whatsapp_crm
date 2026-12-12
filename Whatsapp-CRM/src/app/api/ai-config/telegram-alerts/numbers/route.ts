@@ -47,6 +47,7 @@ export async function POST(req: Request) {
 
     const added = await addAlertNumber({ accountId: ctx.accountId, userId: ctx.userId, name, phone })
     if (!added.ok) return NextResponse.json({ error: added.error }, { status: 400 })
+    if (added.alreadyLinked) return NextResponse.json({ already_linked: true })
     await auditConfigChange(auditCtx(req, ctx), 'config.ai_changed', {
       area: 'ai_telegram_alert_numbers',
       fields: ['telegram_alert_numbers'],

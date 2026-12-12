@@ -21,6 +21,8 @@ export interface LeadForReturning {
   lost_at: Date | null
   lost_reason: string | null
   updated_at: Date
+  /** From the status history (attachCloseTimes) for a lead closed with no outcome. */
+  closed_at?: Date | null
 }
 
 export type ReturningState =
@@ -29,9 +31,10 @@ export type ReturningState =
   | { kind: 'grace'; lead: LeadForReturning; closedAt: Date }
   | { kind: 'returning'; lead: LeadForReturning; closedAt: Date; outcome: LeadOutcome }
 
-/** When a closed lead was closed: the recorded outcome time, else its last change. */
+/** When a closed lead was closed: the recorded outcome time, else the
+ *  status history, else (no history at all) its last change. */
 function closedAtOf(l: LeadForReturning): Date {
-  return l.converted_at ?? l.lost_at ?? l.updated_at
+  return l.converted_at ?? l.lost_at ?? l.closed_at ?? l.updated_at
 }
 
 export function returningState(leads: readonly LeadForReturning[], now: Date): ReturningState {

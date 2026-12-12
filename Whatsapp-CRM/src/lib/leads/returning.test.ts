@@ -69,3 +69,43 @@ describe('earlierClosedFor (the Leads list "Returning" badge)', () => {
     expect(out.size).toBe(0)
   })
 })
+
+/**
+ * Review finding (2026-12-07): a lead closed with no outcome took updated_at
+ * as its close time, so any later edit restarted the 3-day grace and hid
+ * the customer's messages before the edit. The status history (the newest
+ * stage_change activity) is the close time.
+ */
+describe('close time of a lead closed with no outcome', () => {
+  it('comes from the status history, not the last edit', async () => {
+    const { returningState } = await import('./returning')
+    const closedOn = new Date('2026-11-01T10:00:00Z')
+    const editedOn = new Date('2026-12-11T10:00:00Z')
+    const lead = { id: 'x', status: 'closed', converted_at: null, lost_at: null, lost_reason: null, updated_at: editedOn, closed_at: closedOn }
+    const s = returningState([lead], new Date('2026-12-12T10:00:00Z'))
+    expect(s.kind).toBe('returning')
+    if (s.kind === 'returning') expect(s.closedAt.toISOString()).toBe(closedOn.toISOString())
+  })
+})
+
+describe('attachCloseTimes', () => {
+  it('reads the newest stage change of closed leads without an outcome, in this account only', async () => {
+    const { attachCloseTimes } = await import('./close-time')
+    let where: Record<string, unknown> | null = null
+    const db = {
+      leadActivity: {
+        groupBy: async (a: { where: Record<string, unknown> }) => {
+          where = a.where
+          return [{ lead_id: 'x', _max: { created_at: new Date('2026-11-01T10:00:00Z') } }]
+        },
+      },
+    }
+    const leads: import('./returning').LeadForReturning[] = [
+      { id: 'x', status: 'closed', converted_at: null, lost_at: null, lost_reason: null, updated_at: new Date('2026-12-11T10:00:00Z') },
+      { id: 'won', status: 'closed', converted_at: new Date('2026-10-01T10:00:00Z'), lost_at: null, lost_reason: null, updated_at: new Date('2026-12-11T10:00:00Z') },
+    ]
+    const out = await attachCloseTimes(db as never, 'acc', leads)
+    expect(where).toMatchObject({ account_id: 'acc', lead_id: { in: ['x'] }, type: 'stage_change' })
+    expect(out.find((l) => l.id === 'x')?.closed_at?.toISOString()).toBe('2026-11-01T10:00:00.000Z')
+  })
+})

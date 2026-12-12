@@ -81,7 +81,9 @@ export async function listAlertNumbers(accountId: string): Promise<AlertNumberRo
 }
 
 /** Adds (or re-links) a number. Returns the start payload to put in the link. */
-export async function addAlertNumber(a: { accountId: string; userId: string; name: string; phone: string }): Promise<{ ok: true; id: string; payload: string; expiresAt: Date } | { ok: false; error: string }> {
+export async function addAlertNumber(a: { accountId: string; userId: string; name: string; phone: string }): Promise<
+  { ok: true; alreadyLinked?: false; id: string; payload: string; expiresAt: Date } | { ok: true; alreadyLinked: true } | { ok: false; error: string }
+> {
   const count = await prisma.$queryRaw<Array<{ n: number }>>(
     Prisma.sql`SELECT count(*)::int AS n FROM telegram_alert_numbers WHERE account_id = ${a.accountId}::uuid AND phone <> ${a.phone}`,
   )
@@ -94,9 +96,14 @@ export async function addAlertNumber(a: { accountId: string; userId: string; nam
                ON CONFLICT (account_id, phone) DO UPDATE SET
                  name = EXCLUDED.name, code_hash = EXCLUDED.code_hash, code_expires_at = EXCLUDED.code_expires_at,
                  telegram_user_id = NULL, telegram_chat_id = NULL, verified_at = NULL, updated_at = now()
+               WHERE telegram_alert_numbers.verified_at IS NULL
                RETURNING id::text AS id`,
   )
-  return { ok: true, id: rows[0].id, payload: `${START_PREFIX}${code}`, expiresAt }
+  // No row back: the number is already linked (perhaps a moment ago, after
+  // the list loaded). Leave it linked — "New link" must never unlink it.
+  const row = rows[0]
+  if (!row) return { ok: true, alreadyLinked: true }
+  return { ok: true, id: row.id, payload: `${START_PREFIX}${code}`, expiresAt }
 }
 
 export async function removeAlertNumber(accountId: string, id: string): Promise<boolean> {

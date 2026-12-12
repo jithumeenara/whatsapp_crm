@@ -47,7 +47,7 @@ import { zonedInstant } from '@/lib/agents/zoned-time'
 import { anyOwner } from '@/lib/agents/ask-callback'
 import { leadOrigin } from '@/lib/leads/origin'
 import { recordContactHandover } from './handover-contact'
-import { MATCHES, type LoadedTable } from './table-search'
+import { MATCHES, textHas, type LoadedTable } from './table-search'
 import { describeTables, runTableSearch } from './table-search-store'
 import { agentRecordWritten, agentToolCalled, type AgentAuditInfo } from '@/lib/audit/actors'
 
@@ -331,7 +331,7 @@ const TOOLS: Record<string, CustomerToolImpl> = {
     },
     async run(args, ctx) {
       const search = typeof args.search === 'string' ? args.search.trim() : ''
-      const products = await prisma.product.findMany({
+      const candidates = await prisma.product.findMany({
         where: {
           account_id: ctx.accountId,
           ...(search
@@ -346,8 +346,14 @@ const TOOLS: Record<string, CustomerToolImpl> = {
         },
         select: { name: true, description: true, price: true, currency: true, availability: true, category: true },
         orderBy: { name: 'asc' },
-        take: 8,
+        // The database narrows by letters; the word check below decides.
+        take: search ? 40 : 8,
       })
+      // From the start of a word only: "urology" must not find
+      // "Neurology consultation" (same bug as table search, 2026-12-12).
+      const products = search
+        ? candidates.filter((p) => textHas([p.name, p.category ?? '', p.description ?? ''].join(' | '), search)).slice(0, 8)
+        : candidates
       if (products.length === 0) {
         return {
           found: false,

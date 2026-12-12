@@ -306,7 +306,7 @@ function hasFromWordStart(h: string, needle: string): boolean {
   return false
 }
 
-function textHas(haystack: string, needle: string): boolean {
+export function textHas(haystack: string, needle: string): boolean {
   const h = norm(haystack)
   const n = norm(needle)
   if (!n) return true
