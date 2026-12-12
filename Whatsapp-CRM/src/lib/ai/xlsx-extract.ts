@@ -32,9 +32,15 @@ const MAX_COLUMNS = 100
 const MAX_SHEETS = 30
 /** One cell. A pasted essay in a cell would swamp the sheet's other rows. */
 const MAX_CELL_CHARS = 1_000
-/** What one part of the workbook may inflate to, and what all of them may. */
-const MAX_PART_BYTES = 40 * 1024 * 1024
-const MAX_TOTAL_BYTES = 60 * 1024 * 1024
+/**
+ * What one part of the workbook (a sheet, the shared strings) may inflate
+ * to, and what all of them may. Far above a real price list, far below
+ * what hurts the server: a 3.4 MB upload holding a 38.8 MB sheet blocked
+ * Node for 24 s and used about 890 MB, because the workbook library reads a
+ * whole part into memory.
+ */
+const MAX_PART_BYTES = 6 * 1024 * 1024
+const MAX_TOTAL_BYTES = 12 * 1024 * 1024
 
 const NOT_EXCEL = 'That file is not really an Excel (.xlsx) workbook, whatever its name says. Check it is the right file.'
 const UNREADABLE = 'That Excel file could not be opened. It may be damaged or password-protected.'
