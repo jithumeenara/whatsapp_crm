@@ -58,6 +58,7 @@ import { checkSafetyGuard } from "@/lib/ai/safety-guard";
 import { speak } from "@/lib/ai/speech";
 import { engineSendVoiceNote } from "@/lib/flows/meta-send";
 import { hasUnspeakableDetail } from "@/lib/ai/tts";
+import { splitForVoice, voiceSpokenLimit } from "@/lib/ai/voice-split";
 import { markdownToWhatsApp, WHATSAPP_REPLY_STYLE } from "@/lib/whatsapp/markdown-to-whatsapp";
 import { selectRelevantContext, formatKnowledgeBlock } from "@/lib/ai/knowledge";
 import { loadKnowledge } from "@/lib/ai/knowledge-store";
@@ -2381,18 +2382,17 @@ async function advanceFromNodeKey(
           void recordReplyMeta({ conversationId: run.conversation_id!, providerMessageId, meta: replyMeta });
 
         let voiceSent = false;
-        if (
-          inboundWasVoice &&
-          aiConfig.voice_reply_enabled &&
-          reply.length <= aiConfig.voice_max_chars
-        ) {
+        if (inboundWasVoice && aiConfig.voice_reply_enabled) {
+          // Speak one or two sentences; the whole reply follows as text
+          // when there is more (voice-split.ts).
+          const voice = splitForVoice(reply, voiceSpokenLimit(aiConfig.voice_max_chars));
           try {
             // Cloud TTS when the server has it — a Malayalam reply then
             // gets a Malayalam voice, and the audio arrives as a real
             // voice note rather than a file attachment. Falls back to the
             // account's own Gemini key automatically.
             const speech = await speak({
-              text: reply,
+              text: voice.spoken,
               accountId: run.account_id,
               geminiApiKey,
               cloudVoice: aiConfig.cloud_voice,
@@ -2405,7 +2405,7 @@ async function advanceFromNodeKey(
               contactId: run.contact_id!,
               audio: speech.buffer,
               mimeType: speech.mimeType,
-              transcript: reply,
+              transcript: voice.spoken,
             });
             explain(sent.whatsapp_message_id);
             await logEvent(run.id, "message_sent", node.node_key, {
@@ -2421,7 +2421,7 @@ async function advanceFromNodeKey(
             // A link, a phone number or a reference cannot be heard —
             // the same reason auto-reply sends the written copy too.
             // Best effort: the answer has already arrived as audio.
-            if (hasUnspeakableDetail(reply)) {
+            if (voice.sendText || hasUnspeakableDetail(reply)) {
               await engineSendText({
                 accountId: run.account_id,
                 userId: run.user_id,

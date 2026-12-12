@@ -712,26 +712,10 @@ export function AdvancedFeatures(props: AdvancedFeaturesProps) {
                     )}
                   </div>
                   <div className="space-y-1.5">
-                    <AiLabel htmlFor="voice-max-chars">
-                      Speak replies up to
-                      <span className="ml-2 text-[11px] font-normal text-slate-400">
-                        {props.voiceMaxChars} characters
-                      </span>
-                    </AiLabel>
-                    <input
-                      id="voice-max-chars"
-                      autoComplete="off"
-                      type="range"
-                      min={200}
-                      max={2000}
-                      step={50}
-                      value={props.voiceMaxChars}
-                      onChange={(e) => props.onVoiceMaxCharsChange(Number(e.target.value))}
-                      className="w-full accent-[#5B6CF9]"
-                    />
                     <AiHint>
-                      Longer answers are sent as text instead. A spoken reply full of fees and dates can&apos;t be
-                      skimmed or screenshotted, which is exactly what people do with those.
+                      The voice note says one or two sentences. When the answer is longer — a list, fees, timings —
+                      the whole answer follows as a text message they can read and screenshot. Short voice notes
+                      also cost less to make.
                     </AiHint>
                   </div>
                 </div>

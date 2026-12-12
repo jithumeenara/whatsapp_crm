@@ -39,6 +39,7 @@ import { buildHandoffNote, type HandoffReason } from './handoff-context'
 import { recordAiUsage } from './usage'
 import { speak } from './speech'
 import { hasUnspeakableDetail } from './tts'
+import { splitForVoice, voiceSpokenLimit } from './voice-split'
 import { getProviderKeys } from './providers/registry'
 import { alertHandover } from './handover-alert-send'
 import { promisesPerson } from './promise-person'
@@ -875,11 +876,14 @@ async function runAutoReply(args: AutoReplyArgs): Promise<AutoReplyOutcome> {
   // Answer a voice note with a voice note, exactly as the flow node
   // does. Best effort: a synthesis failure costs the nicer format, never
   // the reply.
-  if (args.wasVoice && aiConfig.voice_reply_enabled && reply.length <= aiConfig.voice_max_chars) {
+  if (args.wasVoice && aiConfig.voice_reply_enabled) {
+    // One or two sentences spoken; the whole reply follows as text when
+    // there is more (voice-split.ts) — the owner's request, 2026-12-12.
+    const voice = splitForVoice(reply, voiceSpokenLimit(aiConfig.voice_max_chars))
     try {
       const geminiEntry = getProviderKeys(aiConfig).gemini
       const speech = await speak({
-        text: reply,
+        text: voice.spoken,
         accountId: args.accountId,
         geminiApiKey: geminiEntry?.api_key ? decrypt(geminiEntry.api_key) : null,
         cloudVoice: aiConfig.cloud_voice,
@@ -892,7 +896,7 @@ async function runAutoReply(args: AutoReplyArgs): Promise<AutoReplyOutcome> {
         contactId: args.contactId,
         audio: speech.buffer,
         mimeType: speech.mimeType,
-        transcript: reply,
+        transcript: voice.spoken,
       })
       await markAsAssistantReply(sent.whatsapp_message_id)
       explain(sent.whatsapp_message_id)
@@ -910,7 +914,7 @@ async function runAutoReply(args: AutoReplyArgs): Promise<AutoReplyOutcome> {
       // the part that sounds like a person; the text is the part they
       // can tap. Best effort on the text: the answer has already
       // arrived, and a failure here must not look like no reply at all.
-      if (hasUnspeakableDetail(reply)) {
+      if (voice.sendText || hasUnspeakableDetail(reply)) {
         await engineSendText({
           accountId: args.accountId,
           userId: args.userId,
