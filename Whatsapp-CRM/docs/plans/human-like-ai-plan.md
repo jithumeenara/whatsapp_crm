@@ -66,6 +66,30 @@ This applies whenever the AI tells a customer that a person will contact them, f
 - Reuse what exists: `alertHandover`, `team-hours` handover, `schedule_callback`, and the per-member alerts once WEBb's 1c lands. Check each one end to end before adding anything new.
 - **Night-time wording:** waiting for the owner to finish this part.
 
+### Code check, 2026-12-12 (read-only, before the build)
+
+Already in place:
+
+- `alertHandover` (handover-alert-send.ts) does not depend on the channel. It is called from:
+  - every auto-reply handover;
+  - the reply check `promisesPerson` (auto-reply.ts:824 and flows/engine.ts:2479);
+  - `ask-callback`;
+  - flow handovers.
+- So WhatsApp, Instagram, Messenger, Telegram and Website all reach it.
+- Telegram alerts are sent first, and whatever the WhatsApp alert settings are.
+- WhatsApp alert numbers get the alert when "handover alert" is switched on and at least one number is set.
+
+Gaps to fix:
+
+1. **No agent notification on an AI handover.** No in-app or push notification is sent from `alertHandover`. The only push is in one flow-engine path (engine.ts:1024). Add it for the assigned agent, or for the team when nobody is assigned. Use WEBb's per-member alerts (1c, `notifyMember`) once they are on master.
+2. **The promise check misses some languages.** It reads English and Malayalam script only. It misses:
+   - Manglish ("vilikkum", "contact cheyyum", "bandhappedum");
+   - Hindi;
+   - Tamil.
+   A promise in those languages sends no alert. Add patterns and tests.
+3. **Two senders never run the promise check:** comment replies (`meta/comment-concierge.ts`) and the customer agent (`customer-agent.ts`). A promise sent from either one alerts nobody. Run `promisesPerson` there too.
+4. **Test every promise path end to end.** The test asserts that the alert is called, once per exchange.
+
 ## Rules for the build
 
 - Write a test first for each behaviour.
