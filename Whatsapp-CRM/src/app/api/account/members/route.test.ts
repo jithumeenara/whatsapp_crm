@@ -31,7 +31,8 @@ beforeEach(() => {
 })
 
 describe('GET /api/account/members', () => {
-  it('adds a telegram status word per member and whether a bot is connected', async () => {
+  it('an admin gets a telegram status word per member and whether a bot is connected', async () => {
+    h.role = 'admin'
     h.db.bots.rows.push({ account_id: ACC, username: 'acme_bot', status: 'connected' })
     h.db.links.rows.push({ id: '1', account_id: ACC, user_id: USER_A, verified_at: new Date(), code_hash: null, code_expires_at: null, last_error: null, telegram_user_id: '5551234', telegram_chat_id: '5551234', telegram_name: 'Anu (@anu_k)' })
     const body = await (await GET()).json()
@@ -40,13 +41,27 @@ describe('GET /api/account/members', () => {
     expect(body.telegram_bot_connected).toBe(true)
   })
 
+  it('anyone below admin gets no telegram status for other members', async () => {
+    h.db.bots.rows.push({ account_id: ACC, username: 'acme_bot', status: 'connected' })
+    h.db.links.rows.push({ id: '1', account_id: ACC, user_id: USER_B, verified_at: new Date(), code_hash: null, code_expires_at: null, last_error: null, telegram_user_id: '5551234', telegram_chat_id: '5551234', telegram_name: 'Binu' })
+    for (const role of ['agent', 'supervisor']) {
+      h.role = role
+      const body = await (await GET()).json()
+      expect(body.members.length).toBe(2)
+      for (const m of body.members) expect(m, role).not.toHaveProperty('telegram')
+      expect(body, role).not.toHaveProperty('telegram_bot_connected')
+    }
+  })
+
   it('never carries a Telegram id, chat id or name', async () => {
+    h.role = 'admin'
     h.db.links.rows.push({ id: '1', account_id: ACC, user_id: USER_A, verified_at: new Date(), code_hash: 'hash', code_expires_at: null, last_error: null, telegram_user_id: '5551234', telegram_chat_id: '5559999', telegram_name: 'Anu (@anu_k)' })
     const raw = JSON.stringify(await (await GET()).json())
     for (const secret of ['5551234', '5559999', 'anu_k', 'hash']) expect(raw).not.toContain(secret)
   })
 
   it('without a bot, the flag is false', async () => {
+    h.role = 'admin'
     expect((await (await GET()).json()).telegram_bot_connected).toBe(false)
   })
 })

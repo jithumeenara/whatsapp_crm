@@ -9,7 +9,7 @@
 import { NextResponse } from "next/server";
 
 import { getCurrentAccount, toErrorResponse } from "@/lib/auth/account";
-import { canManageMembers, isAccountRole } from "@/lib/auth/roles";
+import { canManageMembers, hasMinRole, isAccountRole } from "@/lib/auth/roles";
 import { prisma } from "@/lib/db";
 import { parseWorkingHours } from "@/lib/agents/working-hours";
 import { botUsername, memberTelegramBadges } from "@/lib/notifications/member-telegram";
@@ -56,12 +56,14 @@ export async function GET() {
       .catch(() => []);
     const teamOf = new Map(teamRows.map((t) => [t.user_id, t.team]));
 
-    // Only a status word per member (never a Telegram id), and whether the
-    // business has a bot at all. A server without migration 219 shows "not connected".
-    const [badges, bot] = await Promise.all([
-      memberTelegramBadges(ctx.accountId),
-      botUsername(ctx.accountId),
-    ]);
+    // Telegram status is the admin's view of the team: only a status word per
+    // member (never a Telegram id), and whether the business has a bot at all.
+    // Everybody else sees no one's status; their own comes from
+    // /api/me/telegram-link. A server without migration 219 shows "not connected".
+    const isAdmin = hasMinRole(ctx.role, "admin");
+    const [badges, bot] = isAdmin
+      ? await Promise.all([memberTelegramBadges(ctx.accountId), botUsername(ctx.accountId)])
+      : [null, null];
 
     const canSeeEmails = canManageMembers(ctx.role);
 
@@ -99,7 +101,7 @@ export async function GET() {
           // resolved list loses that difference.
           page_access: Array.isArray(row.page_access) ? row.page_access : null,
           team: teamOf.get(row.user_id) ?? null,
-          telegram: badges.get(row.user_id) ?? "not_linked",
+          ...(badges ? { telegram: badges.get(row.user_id) ?? "not_linked" } : {}),
           handles_categories: Array.isArray(row.handles_categories)
             ? (row.handles_categories as unknown[]).filter(
                 (h): h is string => typeof h === "string",
@@ -112,7 +114,7 @@ export async function GET() {
     return NextResponse.json({
       members,
       account_timezone: company?.timezone ?? null,
-      telegram_bot_connected: bot !== null,
+      ...(isAdmin ? { telegram_bot_connected: bot !== null } : {}),
     });
   } catch (err) {
     console.error("[GET /api/account/members] error:", err)
