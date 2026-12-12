@@ -12,6 +12,7 @@ import { fetchLead, getLeadField, fetchAdTargeting } from "@/lib/meta-ads/api"
 import { runAutomationsForTrigger } from "@/lib/automations/engine"
 import { autoReplyToMessage } from "@/lib/ai/auto-reply"
 import { logAutoReplyOutcome } from "@/lib/ai/auto-reply-log"
+import { fetchMetaCdnAudio, transcribeStoredAudio } from "@/lib/ai/inbound-voice"
 import { isUniqueViolation } from "@/lib/contacts/dedupe"
 import { openStoredSecret } from "@/lib/whatsapp/encryption"
 import { webhookRejected, webhookWrote } from "@/lib/audit/actors"
@@ -684,6 +685,7 @@ async function processFbMessage({
 
   if (!contentText && !mediaUrl) contentText = "[message]"
 
+  let savedRowId: string | null = null
   try {
     const replyToId = await replyTargetId(conversation.id, replyToMid)
     const savedMsg = await prisma.message.create({
@@ -699,6 +701,7 @@ async function processFbMessage({
         ...(replyToId ? { reply_to_message_id: replyToId } : {}),
       },
     })
+    savedRowId = savedMsg.id
     emitToAccount(accountId, "message", { eventType: "INSERT", new: savedMsg, old: {} })
   } catch (err: unknown) {
     if ((err as { code?: string }).code === "P2002") return
@@ -739,6 +742,17 @@ async function processFbMessage({
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ recipient: { id: senderPsid }, sender_action: "mark_seen" }),
     }).catch(() => {})
+  }
+
+  // A voice note becomes its words (inbound-voice.ts), answered like typed
+  // text — before this, a voice note on Messenger got no answer.
+  if (contentType === "audio" && mediaUrl && savedRowId && !text) {
+    const audioUrl = mediaUrl
+    const words = await transcribeStoredAudio({ accountId, messageId: savedRowId, getAudio: () => fetchMetaCdnAudio(audioUrl) })
+    if (words) {
+      text = words
+      contentText = words
+    }
   }
 
   const replyId = postbackPayload ?? quickReplyPayload

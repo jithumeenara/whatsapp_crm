@@ -11,6 +11,7 @@ import { dispatchInboundToFlows } from "@/lib/flows/engine"
 import { runAutomationsForTrigger } from "@/lib/automations/engine"
 import { autoReplyToMessage } from "@/lib/ai/auto-reply"
 import { logAutoReplyOutcome } from "@/lib/ai/auto-reply-log"
+import { fetchMetaCdnAudio, transcribeStoredAudio } from "@/lib/ai/inbound-voice"
 import { openStoredSecret } from "@/lib/whatsapp/encryption"
 import { maskForLog } from "@/lib/whatsapp/phone-utils"
 import { webhookRejected } from "@/lib/audit/actors"
@@ -522,6 +523,7 @@ async function processIgMessage({
   const replyToId = storyReply ? null : await replyTargetId(conversation.id, replyToMid)
 
   // --- Save message ---
+  let savedRowId: string | null = null
   try {
     const savedMsg = await prisma.message.create({
       data: {
@@ -538,6 +540,7 @@ async function processIgMessage({
         created_at:      new Date(timestamp),
       },
     })
+    savedRowId = savedMsg.id
     emitToAccount(accountId, "message", { eventType: "INSERT", new: savedMsg, old: {} })
   } catch (err: unknown) {
     // Duplicate mid — Instagram sometimes re-delivers
@@ -583,6 +586,18 @@ async function processIgMessage({
         body: JSON.stringify({ recipient: { id: senderIgsid }, sender_action: 'mark_seen' }),
       }
     ).catch(() => {})
+  }
+
+  // --- A voice note becomes its words (inbound-voice.ts) ---
+  // Answered like typed text by the gate, flows, automations and the
+  // assistant — before this, a voice note on Instagram got no answer.
+  if (contentType === "audio" && mediaUrl && savedRowId && !text) {
+    const audioUrl = mediaUrl
+    const words = await transcribeStoredAudio({ accountId, messageId: savedRowId, getAudio: () => fetchMetaCdnAudio(audioUrl) })
+    if (words) {
+      text = words
+      contentText = words
+    }
   }
 
   // --- Dispatch to chatbot flow engine (Instagram channel only) ---

@@ -28,6 +28,7 @@ import { isContactBlocked, checkForFlood } from '@/lib/whatsapp/spam-guard'
 import { shouldReleaseOnReturn } from '@/lib/agents/presence'
 import { autoReplyToMessage } from '@/lib/ai/auto-reply'
 import { logAutoReplyOutcome } from '@/lib/ai/auto-reply-log'
+import { transcribeStoredAudio } from '@/lib/ai/inbound-voice'
 import { autoCreateLead } from '@/lib/leads/auto-create'
 import { normalizePhone } from '@/lib/whatsapp/phone-utils'
 import { findExistingContact } from '@/lib/contacts/dedupe'
@@ -385,8 +386,23 @@ async function handleMessage(bot: LiveBot, event: Extract<TelegramEvent, { kind:
   if (event.contact?.ownNumber) {
     await sendToTelegram({ accountId: bot.accountId, conversationId: thread.conversationId, senderType: 'bot', text: 'Thank you — your number is saved.' }).catch(() => {})
   }
+  // A customer's voice note becomes its words (inbound-voice.ts), answered
+  // like typed text — before this, it got no answer on Telegram.
+  const customerVoice = event.media && (event.media.kind === 'voice' || event.media.kind === 'audio') && !event.text ? event.media : null
+  const voiceWords = customerVoice && stored.row?.id
+    ? await transcribeStoredAudio({
+        accountId: bot.accountId,
+        messageId: stored.row.id,
+        getAudio: async () => {
+          const { url } = await fileDownloadUrl(bot.token, customerVoice.fileId)
+          const res = await fetch(url, { signal: AbortSignal.timeout(30_000) })
+          if (!res.ok) throw new Error(`Telegram file download ${res.status}`)
+          return { buffer: Buffer.from(await res.arrayBuffer()), mimeType: customerVoice.mimeType || 'audio/ogg' }
+        },
+      })
+    : null
   // "/start" is a greeting, not a question: chatbots and the assistant see "Hi".
-  await react(bot, thread, { text: isStart ? 'Hi' : event.contact ? '' : event.text, key, stored: text })
+  await react(bot, thread, { text: isStart ? 'Hi' : event.contact ? '' : voiceWords ?? event.text, key, stored: voiceWords ?? text })
   return { handled: true }
 }
 
