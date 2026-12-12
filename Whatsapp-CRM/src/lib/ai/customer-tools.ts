@@ -50,6 +50,7 @@ import { recordContactHandover } from './handover-contact'
 import { MATCHES, textHas, type LoadedTable } from './table-search'
 import { describeTables, runTableSearch } from './table-search-store'
 import { agentRecordWritten, agentToolCalled, type AgentAuditInfo } from '@/lib/audit/actors'
+import { notifyMember } from '@/lib/notifications/notify-member'
 
 export interface CustomerToolContext {
   accountId: string
@@ -829,9 +830,14 @@ const TOOLS: Record<string, CustomerToolImpl> = {
       void agentRecordWritten(ctx.accountId, auditOf(ctx), {
         tool: 'cancel_callback', op: 'update', target: { type: 'follow_up', id: f.id }, fields: ['status'],
       })
-      // TODO(notifyMember, WEBb 2b2c995 — swap in once on master):
-      // if (f.assigned_to) void notifyMember({ accountId: ctx.accountId, userId: f.assigned_to, kind: 'callback_cancelled',
-      //   title: 'Call back cancelled by the customer', leadId: f.lead_id ?? undefined, conversationId: ctx.conversationId, dedupeKey: `callback_cancelled:${f.id}` })
+      // The agent who would have rung hears of it (never throws).
+      if (f.assigned_to) {
+        await notifyMember({
+          accountId: ctx.accountId, userId: f.assigned_to, kind: 'callback_cancelled',
+          title: 'Call back cancelled by the customer', body: reason ? `They said: "${reason}"` : undefined,
+          leadId: f.lead_id ?? undefined, conversationId: ctx.conversationId, dedupeKey: `callback_cancelled:${f.id}`,
+        })
+      }
       return { cancelled: true, note: 'The call back is cancelled. Tell the customer briefly, in their own language.' }
     },
   },
@@ -868,9 +874,13 @@ const TOOLS: Record<string, CustomerToolImpl> = {
       void agentRecordWritten(ctx.accountId, auditOf(ctx), {
         tool: 'reschedule_callback', op: 'update', target: { type: 'follow_up', id: f.id }, fields: ['due_at', 'title'],
       })
-      // TODO(notifyMember, WEBb 2b2c995 — swap in once on master):
-      // if (f.assigned_to) void notifyMember({ accountId: ctx.accountId, userId: f.assigned_to, kind: 'callback_moved',
-      //   title: `Call back moved to ${when.label}`, leadId: f.lead_id ?? undefined, conversationId: ctx.conversationId, dedupeKey: `callback_moved:${f.id}:${when.at.toISOString()}` })
+      if (f.assigned_to) {
+        await notifyMember({
+          accountId: ctx.accountId, userId: f.assigned_to, kind: 'callback_moved',
+          title: `Call back moved to ${when.label}`, body: stated ? `They said: "${stated}"` : undefined,
+          leadId: f.lead_id ?? undefined, conversationId: ctx.conversationId, dedupeKey: `callback_moved:${f.id}:${when.at.toISOString()}`,
+        })
+      }
       return { moved: true, when: when.label, note: `Moved to ${when.label}. Confirm the new time to the customer briefly, in their own language.` }
     },
   },
