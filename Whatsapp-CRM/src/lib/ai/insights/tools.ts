@@ -25,6 +25,7 @@ import {
 import { prisma } from '@/lib/db'
 import { loadKnowledge } from '../knowledge-store'
 import { selectRelevantContext } from '../knowledge'
+import { fence } from '../prompt-fence'
 
 export interface ToolContext {
   accountId: string
@@ -321,11 +322,14 @@ const TOOLS: Record<string, ToolImpl> = {
         maxQaPairs: 5,
         maxDocChunks: 3,
       })
+      const matches = [
+        ...selected.qaPairs.map((p) => ({ type: 'Q&A', question: p.question, answer: p.answer })),
+        ...selected.documentChunks.map((c) => ({ type: 'Document', source: c.title, text: c.text })),
+      ]
       return {
-        matches: [
-          ...selected.qaPairs.map((p) => ({ type: 'Q&A', question: p.question, answer: p.answer })),
-          ...selected.documentChunks.map((c) => ({ type: 'Document', source: c.title, text: c.text })),
-        ],
+        // The entries are the account's own text, which may hold a sentence
+        // addressed to the model: fenced as data (prompt-fence.ts).
+        matches: matches.length > 0 ? fence('KNOWLEDGE', JSON.stringify(matches)) : [],
         relevance: Number(selected.confidence.toFixed(2)),
       }
     },

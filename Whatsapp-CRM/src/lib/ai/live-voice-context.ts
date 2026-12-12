@@ -20,6 +20,7 @@ import { prisma } from '@/lib/db'
 import { decrypt } from '@/lib/whatsapp/encryption'
 import { getProviderKeys } from './providers/registry'
 import { loadKnowledge } from './knowledge-store'
+import { fence } from './prompt-fence'
 import { loadCompanyProfile, formatCompanyBlock } from './company-profile'
 import { VOICE_NO_TOOLS_INSTRUCTION } from './customer-tools'
 import { currentLiveModel } from './live-model'
@@ -214,7 +215,7 @@ async function composeInstruction(
   return parts.join('\n\n').replace(/\s*\[cite:[^\]]*\]/gi, '')
 }
 
-function formatKnowledgeForSpeech(knowledge: {
+export function formatKnowledgeForSpeech(knowledge: {
   qaPairs: { question: string; answer: string }[]
   documents: { title: string; content: string }[]
 }): string {
@@ -236,5 +237,6 @@ function formatKnowledgeForSpeech(knowledge: {
     budget -= entry.length
   }
 
-  return lines.length > 1 ? lines.join('\n\n') : ''
+  // The heading is ours; what follows is the account's own text, fenced as data (prompt-fence.ts).
+  return lines.length > 1 ? `${lines[0]}\n${fence('KNOWLEDGE', lines.slice(1).join('\n\n'))}` : ''
 }

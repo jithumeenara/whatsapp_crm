@@ -54,6 +54,7 @@ import type { HistoryTurn } from './history'
 import { TEAM_MEMBER_RULE } from './history'
 import { expandedQuery, rewriteQuery } from './query-rewrite'
 import { shouldSkipRetrieval } from './small-talk'
+import { fenceCustomerContext } from './prompt-fence'
 
 /** The subset of AiConfig this module reads. Declared structurally so
  *  callers can pass a Prisma row or a per-node override of one. */
@@ -280,7 +281,8 @@ export async function buildCustomerSystemPrompt(args: {
   // is per chat, so it goes with this message's parts, after the stable prefix.
   const personaBlock = args.numberPersona?.trim() ? `ON THIS WHATSAPP NUMBER:
 ${args.numberPersona.trim().slice(0, 1000)}` : ''
-  const parts: string[] = [personaBlock, nowBlock, customerContext, knowledgeBlock].filter((p) => Boolean(p && p.trim()))
+  // The CRM's own heading stays plain; the person's details beneath it include words they set themselves (a profile name), so they are fenced as data.
+  const parts: string[] = [personaBlock, nowBlock, fenceCustomerContext(customerContext), knowledgeBlock].filter((p) => Boolean(p && p.trim()))
 
   // ── "What is coming up" is not "what do you offer" ────────────────
   //
