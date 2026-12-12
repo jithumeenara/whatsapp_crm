@@ -91,9 +91,20 @@ describe('PATCH /api/leads/[id]', () => {
     expect(h.updates).toEqual([])
   })
 
+  it('a status that is not one of the lead statuses is refused with a plain message', async () => {
+    h.assignee = 'me'
+    const res = await patch({ status: 'contacted' })
+    expect(res.status).toBe(400)
+    expect((await res.json()).error).toMatch(/status/i)
+    expect(h.updates).toEqual([])
+    for (const s of ['new', 'open', 'call_not_connected', 'visited', 'appointment_fixed', 'follow_up', 'closed']) {
+      expect((await patch({ status: s })).status).toBe(200)
+    }
+  })
+
   it('an agent still works their own and pool leads; a supervisor still reassigns', async () => {
     h.assignee = 'me'
-    expect((await patch({ status: 'contacted', contact_id: 'c-mine' })).status).toBe(200)
+    expect((await patch({ status: 'open', contact_id: 'c-mine' })).status).toBe(200)
     h.assignee = null
     expect((await patch({ assigned_to: 'me' })).status).toBe(200)
     h.role = 'supervisor'

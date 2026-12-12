@@ -12,6 +12,7 @@ import { reportConversion } from '@/lib/meta-ads/conversions'
 import { audit, auditCtx } from '@/lib/audit'
 import { parseFunnel, type FunnelStage } from '@/lib/reports/settings'
 import { closeReasonLabels } from '@/lib/leads/close-reasons'
+import { isLeadStatus } from '@/lib/leads/statuses'
 import { findPerson, isPersonId } from '@/lib/contacts/people'
 
 async function getLead(id: string, accountId: string) {
@@ -308,7 +309,12 @@ export async function PATCH(
       }
     }
     if (source !== undefined) data.source = source
-    if (status !== undefined) data.status = status
+    if (status !== undefined) {
+      if (!isLeadStatus(status)) {
+        return NextResponse.json({ error: 'That status is not one of the lead statuses. Refresh and try again.' }, { status: 400 })
+      }
+      data.status = status
+    }
     if (score !== undefined) {
       const sc = parseScoreInput(score)
       if (!sc.ok) return NextResponse.json({ error: sc.error }, { status: 400 })

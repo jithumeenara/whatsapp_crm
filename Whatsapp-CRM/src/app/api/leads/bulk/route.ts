@@ -4,6 +4,7 @@ import { prisma } from '@/lib/db'
 import { requireRole, toErrorResponse } from '@/lib/auth/account'
 import { canViewAllLeads } from '@/lib/auth/roles'
 import { audit, auditCtx } from '@/lib/audit'
+import { LEAD_STATUSES } from '@/lib/leads/statuses'
 
 /**
  * One change, applied to many leads.
