@@ -38,6 +38,7 @@
  * still quoting the old version.
  */
 
+import type { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/db'
 import { withJobAudit } from '@/lib/audit/actors'
 import { fetchPageText } from './web-extract'
@@ -103,7 +104,7 @@ export async function retryFailedKnowledge(): Promise<KnowledgeSweepResult> {
 }
 
 /** A failed entry is retried whatever its normal cadence; the readiness check decides when. */
-const FAILED_RETRY_CLAUSE = {
+const FAILED_RETRY_CLAUSE: Prisma.AiKnowledgeItemWhereInput = {
   status: 'failed',
   OR: [
     { kind: { in: ['sheet', 'chatbot', 'database'] } },
@@ -114,7 +115,7 @@ const FAILED_RETRY_CLAUSE = {
 async function sweepWebsiteKnowledgeRun(opts: { onlyFailed?: boolean } = {}): Promise<KnowledgeSweepResult> {
   const result: KnowledgeSweepResult = { checked: 0, resynced: 0, failed: 0, unchanged: 0 }
 
-  const normallyDue = [
+  const normallyDue: Prisma.AiKnowledgeItemWhereInput[] = [
         {
           kind: 'website',
           ai_config: { auto_sync_website: true },
