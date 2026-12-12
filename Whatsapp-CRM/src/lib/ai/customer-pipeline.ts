@@ -53,6 +53,7 @@ import { accuracyPromptBlock, accuracyRulesFor, checkAccuracyRules, correctionFo
 import type { HistoryTurn } from './history'
 import { TEAM_MEMBER_RULE } from './history'
 import { expandedQuery, rewriteQuery } from './query-rewrite'
+import { shouldSkipRetrieval } from './small-talk'
 
 /** The subset of AiConfig this module reads. Declared structurally so
  *  callers can pass a Prisma row or a per-node override of one. */
@@ -634,6 +635,9 @@ export interface TurnTimings {
    *  and worth noticing on the day it isn't. */
   checks: number
   total: number
+  /** The knowledge search was not run: the message was only a greeting,
+   *  thanks or "ok" (small-talk.ts). */
+  retrievalSkipped?: boolean
 }
 
 /** One line for a log, ordered biggest-cost-last so the eye lands on the
@@ -647,6 +651,7 @@ export function formatTurnTimings(t: TurnTimings, extra?: Record<string, string 
     `checks=${t.checks}ms`,
     `model=${t.generation}ms`,
   ]
+  if (t.retrievalSkipped) parts.push('retrieval-skipped=small-talk')
   for (const [k, v] of Object.entries(extra ?? {})) parts.push(`${k}=${v}`)
   return parts.join(' ')
 }
@@ -844,13 +849,24 @@ export async function runCustomerTurn(args: {
   })
 
   const retrievalStartedAt = Date.now()
-  const selected = await retrieveForMessage({
-    aiConfig: args.aiConfig,
-    accountId: args.accountId,
+  // A greeting, thanks or "ok" has nothing to look up: no search, no
+  // embedding round trip, and no hand-over for "low confidence" on it.
+  const smallTalk = shouldSkipRetrieval({
     customerMessage: args.customerMessage,
-    conversationHistory: history,
-    withhold: new Set(searchTables.map((t) => t.knowledgeId)),
+    history,
+    formSubmission: args.formSubmission,
+    hasImage: Boolean(args.image),
   })
+  timings.retrievalSkipped = smallTalk
+  const selected: SelectedContext = smallTalk
+    ? { qaPairs: [], documentChunks: [], confidence: 0 }
+    : await retrieveForMessage({
+        aiConfig: args.aiConfig,
+        accountId: args.accountId,
+        customerMessage: args.customerMessage,
+        conversationHistory: history,
+        withhold: new Set(searchTables.map((t) => t.knowledgeId)),
+      })
   timings.retrieval = Date.now() - retrievalStartedAt
   timings.embedding = selected.embeddingMs ?? 0
 
@@ -884,6 +900,7 @@ export async function runCustomerTurn(args: {
   // customer with no confirmation at all.
   if (
     !args.formSubmission &&
+    !smallTalk &&
     args.aiConfig.low_confidence_handoff_enabled &&
     effectiveConfidence < args.aiConfig.confidence_threshold
   ) {
