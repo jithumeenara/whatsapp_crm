@@ -832,7 +832,7 @@ const TOOLS: Record<string, CustomerToolImpl> = {
       })
       // The agent who would have rung hears of it (never throws).
       if (f.assigned_to) {
-        await notifyMember({
+        void notifyMember({
           accountId: ctx.accountId, userId: f.assigned_to, kind: 'callback_cancelled',
           title: 'Call back cancelled by the customer', body: reason ? `They said: "${reason}"` : undefined,
           leadId: f.lead_id ?? undefined, conversationId: ctx.conversationId, dedupeKey: `callback_cancelled:${f.id}`,
@@ -875,7 +875,7 @@ const TOOLS: Record<string, CustomerToolImpl> = {
         tool: 'reschedule_callback', op: 'update', target: { type: 'follow_up', id: f.id }, fields: ['due_at', 'title'],
       })
       if (f.assigned_to) {
-        await notifyMember({
+        void notifyMember({
           accountId: ctx.accountId, userId: f.assigned_to, kind: 'callback_moved',
           title: `Call back moved to ${when.label}`, body: stated ? `They said: "${stated}"` : undefined,
           leadId: f.lead_id ?? undefined, conversationId: ctx.conversationId, dedupeKey: `callback_moved:${f.id}:${when.at.toISOString()}`,

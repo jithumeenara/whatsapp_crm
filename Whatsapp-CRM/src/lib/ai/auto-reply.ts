@@ -39,7 +39,7 @@ import { buildHandoffNote, type HandoffReason } from './handoff-context'
 import { recordAiUsage } from './usage'
 import { speak } from './speech'
 import { hasUnspeakableDetail } from './tts'
-import { splitForVoice, voiceSpokenLimit } from './voice-split'
+import { retryOnce, splitForVoice, voiceSpokenLimit } from './voice-split'
 import { getProviderKeys } from './providers/registry'
 import { alertHandover } from './handover-alert-send'
 import { promisesPerson } from './promise-person'
@@ -915,13 +915,14 @@ async function runAutoReply(args: AutoReplyArgs): Promise<AutoReplyOutcome> {
       // can tap. Best effort on the text: the answer has already
       // arrived, and a failure here must not look like no reply at all.
       if (voice.sendText || hasUnspeakableDetail(reply)) {
-        await engineSendText({
+        // Tried twice: the spoken part already said the details are in a message.
+        await retryOnce(() => engineSendText({
           accountId: args.accountId,
           userId: args.userId,
           conversationId: args.conversationId,
           contactId: args.contactId,
           text: reply,
-        })
+        }))
           .then((textMsg) => {
             explain(textMsg.whatsapp_message_id)
             return markAsAssistantReply(textMsg.whatsapp_message_id)

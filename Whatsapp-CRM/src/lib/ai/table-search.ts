@@ -300,6 +300,8 @@ function wordsOf(text: string): string[] {
  */
 function hasFromWordStart(h: string, needle: string): boolean {
   if (!needle) return false
+  // A number is not a word: 9876543210 is inside +919876543210.
+  if (/^\d{5,}$/.test(needle)) return h.includes(needle)
   for (let i = h.indexOf(needle); i !== -1; i = h.indexOf(needle, i + 1)) {
     if (i === 0 || !/[\p{L}\p{M}\p{N}]/u.test(h[i - 1])) return true
   }

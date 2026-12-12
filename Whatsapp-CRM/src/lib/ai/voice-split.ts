@@ -73,3 +73,17 @@ export function splitForVoice(reply: string, maxSpoken: number): { spoken: strin
   const pointer = pointerFor(text)
   return { spoken: lead ? `${lead} ${pointer}` : pointer, sendText: true }
 }
+
+/**
+ * Runs a send, and once more after a short pause if it throws. For the
+ * written copy after a voice note: the spoken part already told the customer
+ * the details are in a message, so one passing Meta error must not lose them.
+ */
+export async function retryOnce<T>(send: () => Promise<T>, pauseMs = 1500): Promise<T> {
+  try {
+    return await send()
+  } catch {
+    if (pauseMs > 0) await new Promise((r) => setTimeout(r, pauseMs))
+    return send()
+  }
+}

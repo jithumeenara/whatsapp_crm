@@ -58,7 +58,7 @@ import { checkSafetyGuard } from "@/lib/ai/safety-guard";
 import { speak } from "@/lib/ai/speech";
 import { engineSendVoiceNote } from "@/lib/flows/meta-send";
 import { hasUnspeakableDetail } from "@/lib/ai/tts";
-import { splitForVoice, voiceSpokenLimit } from "@/lib/ai/voice-split";
+import { retryOnce, splitForVoice, voiceSpokenLimit } from "@/lib/ai/voice-split";
 import { markdownToWhatsApp, WHATSAPP_REPLY_STYLE } from "@/lib/whatsapp/markdown-to-whatsapp";
 import { selectRelevantContext, formatKnowledgeBlock } from "@/lib/ai/knowledge";
 import { loadKnowledge } from "@/lib/ai/knowledge-store";
@@ -2422,12 +2422,21 @@ async function advanceFromNodeKey(
             // the same reason auto-reply sends the written copy too.
             // Best effort: the answer has already arrived as audio.
             if (voice.sendText || hasUnspeakableDetail(reply)) {
-              await engineSendText({
+              // Tried twice: the spoken part already said the details are
+              // in a message (voice-split.ts).
+              await retryOnce(() => engineSendText({
                 accountId: run.account_id,
                 userId: run.user_id,
                 conversationId: run.conversation_id!,
                 contactId: run.contact_id!,
                 text: reply,
+              })).then(async (textMsg) => {
+                explain(textMsg.whatsapp_message_id);
+                await logEvent(run.id, "message_sent", node.node_key, {
+                  node_type: "ai_reply",
+                  whatsapp_message_id: textMsg.whatsapp_message_id,
+                  format: "text_after_voice",
+                });
               }).catch((textErr) =>
                 console.error(
                   "[ai_reply] voice sent but the written copy failed:",
@@ -2450,10 +2459,10 @@ async function advanceFromNodeKey(
         // for one node is the signal to raise that node's Max Response
         // Tokens.
         //
-        // Skipped when the same answer already went out as speech — the
-        // voice message carries the text as its stored transcript, so
-        // nothing is lost from the thread, and sending both would have
-        // the customer read what they just listened to.
+        // Skipped when the answer already went out as speech — a short
+        // answer is the whole transcript, and a long one was followed by
+        // its written copy above (voice-split.ts), so sending it again
+        // would repeat it.
         if (!voiceSent) {
           const { whatsapp_message_id } = await engineSendText({
             accountId: run.account_id,

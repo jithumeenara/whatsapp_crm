@@ -171,10 +171,17 @@ export async function handleAlertEnrolment(a: {
     if (!samePhone(pending[0].phone, a.contact.phone)) {
       return { text: 'This Telegram account\'s number does not match the number your admin entered. Ask them to check it.', removeKeyboard: true }
     }
-    await prisma.$executeRaw(
+    // Only the same unverified row for the same Telegram user: "New link"
+    // pressed in the gap clears the ids, and must not end up "linked" with
+    // no chat to send to.
+    const verified = await prisma.$executeRaw(
       Prisma.sql`UPDATE telegram_alert_numbers SET verified_at = now(), code_hash = NULL, code_expires_at = NULL, updated_at = now()
-                 WHERE id = ${pending[0].id}::uuid AND account_id = ${a.accountId}::uuid`,
+                 WHERE id = ${pending[0].id}::uuid AND account_id = ${a.accountId}::uuid
+                   AND verified_at IS NULL AND telegram_user_id = ${a.fromId}`,
     )
+    if (verified === 0) {
+      return { text: 'This link was changed meanwhile. Ask your admin for a new link.', removeKeyboard: true }
+    }
     return { text: '✅ Linked. You will get an alert here whenever a customer needs a person.', removeKeyboard: true }
   }
   return null
