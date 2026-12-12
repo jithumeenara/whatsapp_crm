@@ -50,6 +50,9 @@ export interface AlertInput {
   /** One line: what happened. */
   headline: string
   fields: AlertFieldLine[]
+  /** Longer free text kept whole (up to 1500 characters) on Telegram, after the fields; WhatsApp shows
+   *  its first 400 characters. For text from outside (e.g. a Meta notice) that must not be cut to a headline. */
+  detail?: string
   /** One or two concrete things to do. */
   actions?: string[]
   /** At most two are used; WhatsApp can show only the first as a button. */
@@ -82,6 +85,10 @@ export const TONE_EMOJI: Record<AlertTone, string> = { error: '🔴', warn: '�
 
 export const MAX_BODY = 900
 export const MAX_VALUE = 160
+/** Room for a `detail` (1500) plus the headline and fields, still under Telegram's 4096. */
+const MAX_BODY_DETAIL = 2600
+const MAX_DETAIL = 1500
+const MAX_DETAIL_WHATSAPP = 400
 const MAX_TITLE = 60
 const MAX_BUTTON_TEXT = 20
 const MAX_ACTIONS = 2
@@ -123,6 +130,7 @@ interface Clean {
   title: string
   headline: string
   fields: AlertFieldLine[]
+  detail: string
   actions: string[]
   buttons: AlertButton[]
 }
@@ -142,6 +150,7 @@ function prepare(input: AlertInput): Clean {
     fields: (input.fields ?? [])
       .map((f) => ({ label: squash(f?.label ?? '', 30), value: squash(f?.value ?? '', MAX_VALUE) }))
       .filter((f) => f.label && f.value),
+    detail: squash(input.detail ?? '', MAX_DETAIL),
     actions: (input.actions ?? []).map((a) => squash(a, MAX_VALUE)).filter(Boolean).slice(0, MAX_ACTIONS),
     buttons,
   }
@@ -152,7 +161,7 @@ function prepare(input: AlertInput): Clean {
  * would be passed, dropping from the bottom (actions last) so the headline
  * and the first fields always survive.
  */
-function assemble(sections: string[][]): string {
+function assemble(sections: string[][], max = MAX_BODY): string {
   const blocks: string[] = []
   let used = 0
   for (const block of sections) {
@@ -160,7 +169,7 @@ function assemble(sections: string[][]): string {
     const lines: string[] = []
     for (const line of block) {
       const add = line.length + 1
-      if (used + add > MAX_BODY && (lines.length > 0 || blocks.length > 0)) break
+      if (used + add > max && (lines.length > 0 || blocks.length > 0)) break
       lines.push(line)
       used += add
     }
@@ -169,7 +178,7 @@ function assemble(sections: string[][]): string {
     used += 1 // the blank line between blocks
   }
   const out = blocks.join('\n\n')
-  return out.length > MAX_BODY ? `${cutText(out, MAX_BODY - 1).trimEnd()}…` : out
+  return out.length > max ? `${cutText(out, max - 1).trimEnd()}…` : out
 }
 
 export function formatAlert(input: AlertInput): FormattedAlert {
@@ -182,9 +191,10 @@ export function formatAlert(input: AlertInput): FormattedAlert {
       ...(a.headline ? [`<b>${escapeTelegram(a.headline)}</b>`] : []),
       ...a.fields.map((f) => `${escapeTelegram(f.label)}: ${escapeTelegram(f.value)}`),
     ],
+    a.detail ? [escapeTelegram(a.detail)] : [],
     a.actions.length ? ['<b>What to do:</b>', ...a.actions.map((x, i) => `${i + 1}. ${escapeTelegram(x)}`)] : [],
   ]
-  const tgBody = assemble(tgSections)
+  const tgBody = assemble(tgSections, a.detail ? MAX_BODY_DETAIL : MAX_BODY)
   const html = `${emoji} <b>${escapeTelegram(a.title)}</b>${tgBody ? `\n\n${tgBody}` : ''}`
   const telegram: TelegramAlert = { html }
   if (a.buttons.length > 0) telegram.replyMarkup = { inline_keyboard: [a.buttons.map((b) => ({ text: b.text, url: b.url }))] }
@@ -196,6 +206,7 @@ export function formatAlert(input: AlertInput): FormattedAlert {
       ...(a.headline ? [`*${cleanWhatsApp(a.headline)}*`] : []),
       ...a.fields.map((f) => `${cleanWhatsApp(f.label)}: ${cleanWhatsApp(f.value)}`),
     ],
+    a.detail ? [cleanWhatsApp(squash(a.detail, MAX_DETAIL_WHATSAPP))] : [],
     a.actions.length ? ['*What to do:*', ...a.actions.map((x, i) => `${i + 1}. ${cleanWhatsApp(x)}`)] : [],
     // WhatsApp shows one button; other links go in the text.
     rest.map((b) => `${cleanWhatsApp(b.text)}: ${b.url}`),

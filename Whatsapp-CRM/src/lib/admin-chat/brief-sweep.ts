@@ -85,7 +85,8 @@ export async function sendToAdmin(
     const bot = await botForAccount(member.account_id)
     if (!bot) return 'skipped_no_channel'
     if (formatted) {
-      await tgCall(bot.token, 'sendMessage', {
+      const { sendKeepingAlert } = await import('@/lib/alerts/telegram-send')
+      await sendKeepingAlert((b) => tgCall(bot.token, 'sendMessage', b), {
         chat_id: member.telegram_id, text: formatted.telegram.html, parse_mode: 'HTML', protect_content: true,
         ...(formatted.telegram.replyMarkup ? { reply_markup: formatted.telegram.replyMarkup } : {}),
       })

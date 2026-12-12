@@ -40,6 +40,14 @@ describe('handover alert', () => {
     expect(f.telegram.html).toContain(`From: ${maskPhone('919847012345')}`)
   })
 
+  it('a long message is cut inside the quotes, so the closing quote is never lost', () => {
+    const f = formatAlert(handoverAlert({ ...base, quote: 'word '.repeat(100), scope: 'actions' }))
+    const line = f.telegram.html.split('\n').find((l) => l.startsWith('They said'))!
+    expect(line.startsWith('They said: "')).toBe(true)
+    expect(line.endsWith('…"')).toBe(true)
+    expect(formatAlert(handoverAlert({ ...base, scope: 'actions' })).whatsapp.plain).toContain('They said: "fees ethra?"')
+  })
+
   it('reports scope carries no name, number or message', () => {
     const f = formatAlert(handoverAlert({ ...base, scope: 'reports' }))
     for (const t of [f.telegram.html, f.whatsapp.plain, f.whatsapp.body]) {
@@ -101,6 +109,14 @@ describe('Data Store record alert', () => {
     expect(f.telegram.html).toContain('&lt;i&gt;T&lt;/i&gt; &amp; Co')
     expect(f.telegram.html).toContain('A&lt;b&gt;: &lt;u&gt;&amp;&lt;/u&gt;')
   })
+  it('Via and Customer are never trimmed away, however many long fields the record has', () => {
+    const lines = Array.from({ length: 30 }, (_, i) => ({ label: `Question ${i}`, value: 'long answer '.repeat(20) }))
+    const f = formatAlert(recordAlert({ tableName: 'T', via: 'website form', lines, customer: 'Anu · +919847012345' }))
+    for (const t of [f.telegram.html, f.whatsapp.body, f.whatsapp.plain]) {
+      expect(t).toContain('Via: website form')
+      expect(t).toContain('Customer: Anu · +919847012345')
+    }
+  })
   it('works with no details', () => {
     const f = formatAlert(recordAlert({ tableName: 'T', via: 'form', lines: [] }))
     expect(f.whatsapp.plain).toContain('Via: form')
@@ -108,17 +124,32 @@ describe('Data Store record alert', () => {
 })
 
 describe('account warning', () => {
-  it('a warning title, the plain words, an optional button', () => {
+  it('a warning title, a short headline, the whole text, an optional button', () => {
     const f = formatAlert(accountWarning({ title: 'WhatsApp delivery dropped', text: 'Main: only 50% delivered.', url: 'https://crm.example.com/settings' }))
     expect(f.telegram.html.split('\n')[0]).toBe('🟠 <b>WhatsApp delivery dropped</b>')
     expect(f.telegram.html).toContain('Main: only 50% delivered.')
     expect(f.telegram.replyMarkup?.inline_keyboard[0][0].text).toBe('Open settings')
   })
-  it('the first sentence is the headline and the next ones are what to do', () => {
-    const f = formatAlert(accountWarning({ title: 'T', text: 'Meta restricted your account. Check Account quality. Then wait a day.' }))
-    expect(f.telegram.html).toContain('<b>Meta restricted your account.</b>')
-    expect(f.telegram.html).toContain('1. Check Account quality.')
-    expect(f.telegram.html).toContain('2. Then wait a day.')
+  it('long text from Meta is kept whole up to 1500 characters, and is not split on "e.g." or "Dr."', () => {
+    const text = `Dr. Rao asked, e.g. about fees. ${'word '.repeat(280)}END`
+    const f = formatAlert(accountWarning({ title: 'T', text }))
+    expect(f.telegram.html).toContain('Dr. Rao asked, e.g. about fees.')
+    expect(f.telegram.html).toContain('END')
+    expect(f.telegram.html.length).toBeLessThan(4096)
+    const huge = formatAlert(accountWarning({ title: 'T', text: 'x'.repeat(5000) }))
+    expect(huge.telegram.html.length).toBeLessThan(4096)
+  })
+  it('the delivery-drop figures survive even with a very long number name', () => {
+    const f = formatAlert(accountWarning({
+      title: 'WhatsApp delivery dropped',
+      headline: `${'N'.repeat(300)}: delivery dropped`,
+      fields: [{ label: 'Delivered (24 h)', value: '40%' }, { label: 'Usually', value: '95%' }, { label: 'Failed', value: '12' }],
+      text: 'Check Settings → Channels → WhatsApp and the number’s quality in Meta.',
+    }))
+    expect(f.telegram.html).toContain('Delivered (24 h): 40%')
+    expect(f.telegram.html).toContain('Usually: 95%')
+    expect(f.telegram.html).toContain('Failed: 12')
+    expect(f.telegram.html).toContain('Check Settings')
   })
   it('escapes the text', () => {
     const f = formatAlert(accountWarning({ title: 'A & B', text: 'Number <Main> failed' }))
@@ -134,7 +165,8 @@ describe('brief and waiting alert', () => {
     expect(f.telegram.html.split('\n')[0]).toBe('🟡 <b>Daily brief</b>')
     expect(f.telegram.html).toContain('New chats: 34 (WhatsApp 30 · Telegram 4)')
     expect(f.telegram.html).toContain('New leads: 12')
-    expect(f.telegram.html).toContain('Waiting for the team: 5')
+    expect(f.telegram.html).toContain('Waiting for the team now: 5')
+    expect(f.telegram.html).toContain('Unassigned open chats now: 8')
     expect(f.telegram.html).toContain('Reply ADMIN for details.')
   })
   it('a keyword with HTML cannot break the message', () => {

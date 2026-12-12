@@ -29,6 +29,14 @@ export function maskPhone(phone: string): string {
   return `${d.slice(0, 4)}${'•'.repeat(Math.max(2, d.length - 8))}${d.slice(-4)}`
 }
 
+/** The inner text is cut first (158 characters at most, with "…"), then wrapped, so the closing quote survives the 160 cap. */
+function quoted(text: string): string {
+  const chars = Array.from(text.replace(/\s+/g, ' ').trim())
+  if (chars.length === 0) return ''
+  const inner = chars.length > 158 ? `${chars.slice(0, 157).join('').trimEnd()}…` : chars.join('')
+  return `"${inner}"`
+}
+
 function button(text: string, url: string | null | undefined): AlertButton[] {
   const safe = safeHttpsUrl(url)
   return safe ? [{ text, url: safe }] : []
@@ -65,7 +73,7 @@ export function handoverAlert(a: {
       { label: 'From', value: who },
       { label: 'Number', value: phone },
       { label: 'Reason', value: a.reason },
-      { label: 'They said', value: a.quote ? `"${a.quote}"` : '' },
+      { label: 'They said', value: quoted(a.quote) },
     ],
     actions: ['Open the chat and reply to the customer.'],
     buttons: button('Open chat', a.chatUrl),
@@ -82,7 +90,7 @@ export function newContactAlert(a: { who: string; phone: string; channel: string
       { label: 'Name', value: a.who },
       { label: 'Number', value: a.phone },
       { label: 'Channel', value: a.channel },
-      { label: 'They said', value: a.quote ? `"${a.quote}"` : '' },
+      { label: 'They said', value: quoted(a.quote) },
     ],
     buttons: button('Open chat', a.chatUrl),
   }
@@ -101,21 +109,31 @@ export function recordAlert(a: {
     tone: 'info',
     title: `New in ${a.tableName}`,
     headline: a.note?.trim() || 'A new record was added',
-    fields: [...a.lines, { label: 'Via', value: a.via }, { label: 'Customer', value: a.customer ?? '' }],
+    // Via and Customer come first: when a record has many long answers, the trim drops those from the bottom.
+    fields: [{ label: 'Via', value: a.via }, { label: 'Customer', value: a.customer ?? '' }, ...a.lines],
     buttons: button('Open record', a.recordUrl),
   }
 }
 
-/** Something about the business's WhatsApp account the team should know. */
-export function accountWarning(a: { title: string; text: string; url?: string | null }): AlertInput {
-  // The first sentence says what happened; the sentences after it say what to do.
-  const [first = '', ...rest] = a.text.split(/(?<=[.!?])\s+/).map((s) => s.trim()).filter(Boolean)
+/**
+ * Something about the business's WhatsApp account the team should know.
+ * `headline` is short; `fields` carry figures that must always show; `text`
+ * is kept whole (up to 1500 characters) after them. Never split into
+ * sentences: "e.g." and "Dr." are not sentence ends.
+ */
+export function accountWarning(a: {
+  title: string
+  text: string
+  headline?: string
+  fields?: Array<{ label: string; value: string }>
+  url?: string | null
+}): AlertInput {
   return {
     tone: 'warn',
     title: a.title,
-    headline: first,
-    fields: [],
-    actions: rest,
+    headline: a.headline ?? 'Needs your attention',
+    fields: a.fields ?? [],
+    detail: a.text,
     buttons: button('Open settings', a.url),
   }
 }
@@ -135,8 +153,8 @@ export function briefAlert(s: BriefStats, keyword: string): AlertInput {
       { label: 'New chats', value: `${s.newChats}${channels ? ` (${channels})` : ''}` },
       { label: 'New leads', value: String(s.newLeads) },
       { label: 'Customer messages', value: String(s.customerMessages) },
-      { label: 'Waiting for the team', value: String(s.waitingNow) },
-      { label: 'Unassigned open chats', value: String(s.unassignedNow) },
+      { label: 'Waiting for the team now', value: String(s.waitingNow) },
+      { label: 'Unassigned open chats now', value: String(s.unassignedNow) },
     ],
     actions: [`Reply ${keyword} for details.`],
   }

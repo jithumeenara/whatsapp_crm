@@ -21,6 +21,7 @@ import { hasMinRole, isAccountRole } from '@/lib/auth/roles'
 import { businessTimezone } from '@/lib/ai/human-date'
 import { localNow, windowCheck } from '@/lib/admin-chat/rules'
 import { formatAlert, type AlertInput } from '@/lib/alerts/format'
+import { sendKeepingAlert } from '@/lib/alerts/telegram-send'
 import { handoverAlert, maskPhone } from '@/lib/alerts/staff-alerts'
 
 export interface StaffAlert {
@@ -166,7 +167,7 @@ async function sendToChats(accountId: string, chats: string[], payload: Telegram
   let sent = 0
   for (const chat of chats) {
     try {
-      await tgCall(bot.token, 'sendMessage', {
+      await sendKeepingAlert((b) => tgCall(bot.token, 'sendMessage', b), {
         chat_id: chat, text: payload.html, parse_mode: 'HTML', protect_content: true,
         ...(payload.replyMarkup ? { reply_markup: payload.replyMarkup } : {}),
       })
@@ -233,7 +234,7 @@ export async function sendTelegramStaffMessage(
     for (const m of allowed) {
       try {
         const payload = render(m.scope)
-        await tgCall(bot.token, 'sendMessage', {
+        await sendKeepingAlert((b) => tgCall(bot.token, 'sendMessage', b), {
           chat_id: m.telegram_id, text: payload.html, parse_mode: 'HTML', protect_content: true,
           ...(payload.replyMarkup ? { reply_markup: payload.replyMarkup } : {}),
         })
@@ -275,7 +276,7 @@ export async function sendTelegramAdminNotice(accountId: string, alert: AlertInp
     let sent = 0
     for (const m of allowed) {
       try {
-        await tgCall(bot.token, 'sendMessage', {
+        await sendKeepingAlert((b) => tgCall(bot.token, 'sendMessage', b), {
           chat_id: m.telegram_id, text: payload.html, parse_mode: 'HTML', protect_content: true,
           ...(payload.replyMarkup ? { reply_markup: payload.replyMarkup } : {}),
         })
