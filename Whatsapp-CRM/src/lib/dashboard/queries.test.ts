@@ -6,7 +6,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 // contact, every hot lead. The Inbox shows an agent only the chats
 // assigned to them; the dashboard must show the same work and no more.
 
-const h = vi.hoisted(() => ({ calls: [] as Array<{ model: string; method: string; where: unknown }> }))
+const h = vi.hoisted(() => ({
+  calls: [] as Array<{ model: string; method: string; where: unknown }>,
+  /** Raw SQL the dashboard ran (heavy counts and sums moved into the database). */
+  raw: [] as Array<{ text: string; values: unknown[] }>,
+}))
 
 vi.mock('@/lib/db', () => {
   const model = (name: string) =>
@@ -20,7 +24,18 @@ vi.mock('@/lib/db', () => {
       },
     )
   return {
-    prisma: new Proxy({}, { get: (_t, name: string) => model(name) }),
+    prisma: new Proxy(
+      {
+        // Called as a tagged template or with a Prisma.sql object.
+        $queryRaw: (first: { sql: string; values: unknown[] } | TemplateStringsArray, ...vals: unknown[]) => {
+          const text = Array.isArray(first) ? (first as unknown as string[]).join('?') : (first as { sql: string }).sql
+          const values = Array.isArray(first) ? vals : (first as { values: unknown[] }).values
+          h.raw.push({ text, values })
+          return Promise.resolve(/pg_timezone_names/.test(text) ? [{ ok: 1 }] : [])
+        },
+      } as Record<string, unknown>,
+      { get: (t, name: string) => (name in t ? t[name] : model(name)) },
+    ),
   }
 })
 
@@ -50,7 +65,11 @@ const WORK = ['conversation', 'message', 'contact', 'lead', 'followUp', 'task']
 
 beforeEach(() => {
   h.calls.length = 0
+  h.raw.length = 0
 })
+
+/** The aggregation queries (not the zone lookup). */
+const dataQueries = () => h.raw.filter((q) => /FROM (messages|contacts|leads)/.test(q.text))
 
 describe("an agent's dashboard shows only the agent's own work", () => {
   it('limits every chat, message, contact, lead, follow-up and task query to that agent', async () => {
@@ -59,6 +78,15 @@ describe("an agent's dashboard shows only the agent's own work", () => {
     expect(work.length).toBeGreaterThan(0)
     const unscoped = work.filter((c) => !JSON.stringify(c.where ?? {}).includes(AGENT))
     expect(unscoped.map((c) => `${c.model}.${c.method}`)).toEqual([])
+  })
+
+  it('limits every aggregation that runs as SQL to that agent and that account', async () => {
+    await loadEverything(AGENT)
+    const q = dataQueries()
+    // series, response time, and the three sparkline queries
+    expect(q.length).toBeGreaterThanOrEqual(5)
+    expect(q.filter((x) => !x.values.includes(AGENT)).map((x) => x.text)).toEqual([])
+    expect(q.filter((x) => !x.values.includes(ACCOUNT)).map((x) => x.text)).toEqual([])
   })
 
   it('does not list account-wide broadcasts or automation runs to an agent', async () => {
@@ -71,5 +99,7 @@ describe("an agent's dashboard shows only the agent's own work", () => {
     await loadEverything(null)
     expect(h.calls.some((c) => JSON.stringify(c.where ?? {}).includes(AGENT))).toBe(false)
     expect(h.calls.some((c) => c.model === 'broadcast')).toBe(true)
+    expect(dataQueries().length).toBeGreaterThanOrEqual(5)
+    expect(dataQueries().some((x) => x.values.includes(AGENT))).toBe(false)
   })
 })

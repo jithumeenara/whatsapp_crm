@@ -16,6 +16,9 @@ const h = vi.hoisted(() => {
     originalTz,
     calls: [] as Array<{ model: string; method: string; args: MockArgs }>,
     rows: {} as Record<string, unknown[]>,
+    /** SQL the dashboard ran: text, bound values, and the rows to hand back. */
+    raw: [] as Array<{ text: string; values: unknown[] }>,
+    rawRows: {} as Record<string, unknown[]>,
   }
 })
 
@@ -33,7 +36,16 @@ vi.mock('@/lib/db', () => {
         },
       },
     )
-  return { prisma: new Proxy({}, { get: (_t, name: string) => model(name) }) }
+  const queryRaw = (first: { sql: string; values: unknown[] } | TemplateStringsArray, ...vals: unknown[]) => {
+    const text = Array.isArray(first) ? (first as unknown as string[]).join('?') : (first as { sql: string }).sql
+    const values = Array.isArray(first) ? vals : (first as { values: unknown[] }).values
+    h.raw.push({ text, values })
+    if (/pg_timezone_names/.test(text)) return Promise.resolve([{ ok: 1 }])
+    const kind = /FROM messages/.test(text) ? (/count\(DISTINCT/.test(text) ? 'sparkMessages' : /is_c/.test(text) ? 'response' : 'series')
+      : /FROM contacts/.test(text) ? 'sparkContacts' : /FROM leads/.test(text) ? 'sparkLeads' : 'other'
+    return Promise.resolve(h.rawRows[kind] ?? [])
+  }
+  return { prisma: new Proxy({ $queryRaw: queryRaw } as Record<string, unknown>, { get: (t, name: string) => (name in t ? t[name] : model(name)) }) }
 })
 
 import { loadConversationsSeries, loadMetrics, loadResponseTime, loadSparks } from './queries'
@@ -48,6 +60,8 @@ const KOLKATA_YESTERDAY = '2026-11-06T18:30:00.000Z'
 beforeEach(() => {
   h.calls.length = 0
   h.rows = {}
+  h.raw.length = 0
+  h.rawRows = {}
   vi.useFakeTimers({ toFake: ['Date'] })
   vi.setSystemTime(NOW)
 })
@@ -75,35 +89,46 @@ describe('dashboard days follow the business time zone, not the server clock', (
     expect(yesterday.lt?.toISOString()).toBe(KOLKATA_TODAY)
   })
 
-  it('puts a message sent at 00:30 IST on that Kolkata day in the chart', async () => {
-    h.rows.message = [
-      { created_at: new Date('2026-11-07T19:00:00Z'), sender_type: 'customer', conversation_id: 'c1' },
+  it('asks the database for the chart in the Kolkata zone, from Kolkata midnight', async () => {
+    h.rawRows.series = [
+      { day: '2026-11-08', incoming: 1, outgoing: 2 },
+      { day: '2026-10-01', incoming: 9, outgoing: 9 }, // outside the window: ignored
     ]
     const series = await loadConversationsSeries(ACCOUNT, 7, null)
-    expect(series.at(-1)?.day).toBe('2026-11-08')
-    expect(series.at(-1)?.incoming).toBe(1)
-    expect(createdAt('message')[0].gte?.toISOString()).toBe('2026-11-01T18:30:00.000Z')
+    expect(series.at(-1)).toEqual({ day: '2026-11-08', incoming: 1, outgoing: 2 })
+    expect(series).toHaveLength(7)
+    const q = h.raw.find((x) => /FROM messages/.test(x.text))!
+    expect(q.values).toContain(ACCOUNT)
+    expect(q.values).toContain('Asia/Kolkata')
+    expect(q.values.some((v) => v instanceof Date && v.toISOString() === '2026-11-01T18:30:00.000Z')).toBe(true)
   })
 
-  it('buckets the sparklines by Kolkata day', async () => {
-    h.rows.message = [
-      { created_at: new Date('2026-11-07T19:00:00Z'), sender_type: 'agent', conversation_id: 'c1' },
-    ]
+  it('builds the sparklines from per-day counts in the Kolkata zone', async () => {
+    h.rawRows.sparkMessages = [{ day: '2026-11-08', conversations: 3, sent: 4 }]
+    h.rawRows.sparkContacts = [{ day: '2026-11-08', n: 5 }]
+    h.rawRows.sparkLeads = [{ day: '2026-11-07', n: 2 }]
     const sparks = await loadSparks(ACCOUNT, 7, null)
     expect(sparks.days.at(-1)).toBe('2026-11-08')
-    expect(sparks.messagesSent.at(-1)).toBe(1)
+    expect(sparks.conversations.at(-1)).toBe(3)
+    expect(sparks.messagesSent.at(-1)).toBe(4)
+    expect(sparks.newContacts.at(-1)).toBe(5)
+    expect(sparks.hotLeads.at(-2)).toBe(2)
+    expect(h.raw.filter((x) => /FROM (messages|contacts|leads)/.test(x.text)).every((x) => x.values.includes('Asia/Kolkata'))).toBe(true)
   })
 
-  it('counts the response-time window and day of week in Kolkata', async () => {
-    // Sunday 8 Nov 00:30 IST (Saturday 19:00 UTC), answered ten minutes later.
-    h.rows.message = [
-      { conversation_id: 'c1', sender_type: 'customer', created_at: new Date('2026-11-07T19:00:00Z') },
-      { conversation_id: 'c1', sender_type: 'agent', created_at: new Date('2026-11-07T19:10:00Z') },
+  it('response time: windows start at Kolkata midnight and weeks run Monday to Sunday in Kolkata', async () => {
+    h.rawRows.response = [
+      { dow: 6, samples: 1, total: 10, tw_n: 1, tw_sum: 10, lw_n: 0, lw_sum: null },
     ]
     const rt = await loadResponseTime(ACCOUNT, null)
-    expect(createdAt('message')[0].gte?.toISOString()).toBe('2026-10-25T18:30:00.000Z')
-    expect(rt.buckets[6].samples).toBe(1) // Sunday
-    expect(rt.buckets[5].samples).toBe(0) // not Saturday
-    expect(rt.thisWeekAvg).toBe(10) // Mon 2 Nov – Sun 8 Nov in Kolkata
+    const q = h.raw.find((x) => /is_c/.test(x.text))!
+    const dates = q.values.filter((v): v is Date => v instanceof Date).map((d) => d.toISOString())
+    expect(dates).toContain('2026-10-25T18:30:00.000Z') // 14-day window
+    expect(dates).toContain('2026-11-01T18:30:00.000Z') // this week: Mon 2 Nov, Kolkata
+    expect(dates).toContain('2026-10-25T18:30:00.000Z') // last week: Mon 26 Oct, Kolkata
+    expect(rt.buckets[6]).toEqual({ dow: 6, avgMinutes: 10, samples: 1 }) // Sunday
+    expect(rt.buckets[5].samples).toBe(0)
+    expect(rt.thisWeekAvg).toBe(10)
+    expect(rt.lastWeekAvg).toBeNull()
   })
 })

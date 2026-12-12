@@ -8,6 +8,14 @@ import {
   zonedLastNDayKeys,
   zonedMondayIndex,
 } from './date-utils'
+import {
+  contactDayCounts,
+  hotLeadDayCounts,
+  messageDayCounts,
+  responseTimeRows,
+  sparkMessageDays,
+  type ResponseRow,
+} from './aggregates'
 import type {
   ActivityItem,
   ConversationsSeriesPoint,
@@ -111,25 +119,18 @@ export async function loadConversationsSeries(
   const tz = await businessTimezone(accountId)
   const start = zonedDaysAgoStart(rangeDays - 1, tz)
 
-  const messages = await prisma.message.findMany({
-    where: {
-      created_at: { gte: start },
-      conversation: convWhere(accountId, agentId),
-    },
-    select: { created_at: true, sender_type: true },
-    orderBy: { created_at: 'asc' },
-  })
+  // Counted by the database, per business day (see aggregates.ts).
+  const counted = await messageDayCounts(accountId, agentId, start, tz)
 
   const keys = zonedLastNDayKeys(rangeDays, tz)
   const buckets = new Map<string, { incoming: number; outgoing: number }>()
   for (const k of keys) buckets.set(k, { incoming: 0, outgoing: 0 })
 
-  for (const row of messages) {
-    const key = dayKey(row.created_at, tz)
-    const bucket = buckets.get(key)
+  for (const row of counted) {
+    const bucket = buckets.get(row.day)
     if (!bucket) continue
-    if (row.sender_type === 'customer') bucket.incoming += 1
-    else bucket.outgoing += 1
+    bucket.incoming += row.incoming
+    bucket.outgoing += row.outgoing
   }
 
   return keys.map((day) => ({ day, ...(buckets.get(day) ?? { incoming: 0, outgoing: 0 }) }))
@@ -141,70 +142,29 @@ export async function loadResponseTime(accountId: string, agentId: string | null
   const tz = await businessTimezone(accountId)
   const fourteenDaysAgo = zonedDaysAgoStart(13, tz)
 
-  const rows = await prisma.message.findMany({
-    where: {
-      created_at: { gte: fourteenDaysAgo },
-      conversation: convWhere(accountId, agentId),
-    },
-    select: { conversation_id: true, sender_type: true, created_at: true },
-    orderBy: [{ conversation_id: 'asc' }, { created_at: 'asc' }],
-  })
-
-  interface Sample { customerAt: Date; responseAt: Date }
-  const samples: Sample[] = []
-
-  let currentConv = ''
-  let pendingCustomer: Date | null = null
-  for (const row of rows) {
-    if (row.conversation_id !== currentConv) {
-      currentConv = row.conversation_id
-      pendingCustomer = null
-    }
-    const ts = row.created_at
-    if (row.sender_type === 'customer') {
-      if (!pendingCustomer) pendingCustomer = ts
-    } else if (pendingCustomer) {
-      samples.push({ customerAt: pendingCustomer, responseAt: ts })
-      pendingCustomer = null
-    }
-  }
-
   const now = new Date()
   const thisWeekStart = zonedDaysAgoStart(zonedMondayIndex(now, tz), tz, now)
   const lastWeekStart = zonedDaysAgoStart(zonedMondayIndex(now, tz) + 7, tz, now)
 
-  const byDow = new Map<number, number[]>()
-  for (let i = 0; i < 7; i++) byDow.set(i, [])
-  const thisWeekMins: number[] = []
-  const lastWeekMins: number[] = []
+  // Waits are paired and averaged by the database (see aggregates.ts).
+  const rows = await responseTimeRows(accountId, agentId, fourteenDaysAgo, thisWeekStart, lastWeekStart, tz)
 
-  for (const s of samples) {
-    const diffMin = (s.responseAt.getTime() - s.customerAt.getTime()) / 60_000
-    if (diffMin < 0) continue
-    const dow = zonedMondayIndex(s.customerAt, tz)
-    byDow.get(dow)!.push(diffMin)
-    if (s.customerAt >= thisWeekStart) {
-      thisWeekMins.push(diffMin)
-    } else if (s.customerAt >= lastWeekStart && s.customerAt < thisWeekStart) {
-      lastWeekMins.push(diffMin)
-    }
-  }
+  const byDow = new Map<number, ResponseRow>()
+  for (const r of rows) byDow.set(r.dow, r)
+  const avg = (sum: number | null | undefined, n: number | undefined) => (!n ? null : (sum ?? 0) / n)
 
-  const avg = (arr: number[]) =>
-    arr.length === 0 ? null : arr.reduce((a, b) => a + b, 0) / arr.length
-
-  const buckets: ResponseTimeBucket[] = Array.from({ length: 7 }, (_, dow) => ({
-    dow,
-    avgMinutes: avg(byDow.get(dow) ?? []),
-    samples: (byDow.get(dow) ?? []).length,
-  }))
+  const buckets: ResponseTimeBucket[] = Array.from({ length: 7 }, (_, dow) => {
+    const r = byDow.get(dow)
+    return { dow, avgMinutes: avg(r?.total, r?.samples), samples: r?.samples ?? 0 }
+  })
+  const sum = (pick: (r: ResponseRow) => number | null) => rows.reduce((t, r) => t + (pick(r) ?? 0), 0)
 
   void DOW_SHORT_MON_FIRST
 
   return {
     buckets,
-    thisWeekAvg: avg(thisWeekMins),
-    lastWeekAvg: avg(lastWeekMins),
+    thisWeekAvg: avg(sum((r) => r.tw_sum), sum((r) => r.tw_n)),
+    lastWeekAvg: avg(sum((r) => r.lw_sum), sum((r) => r.lw_n)),
   }
 }
 
@@ -407,44 +367,31 @@ export async function loadSparks(accountId: string, days = 7, agentId: string | 
   const index = new Map(keys.map((k, i) => [k, i]))
   const zeros = () => keys.map(() => 0)
 
-  const [messages, contacts, hot] = await Promise.all([
-    prisma.message.findMany({
-      where: { created_at: { gte: start }, conversation: convWhere(accountId, agentId) },
-      select: { created_at: true, sender_type: true, conversation_id: true },
-    }),
-    prisma.contact.findMany({
-      where: { ...contactWhere(accountId, agentId), created_at: { gte: start } },
-      select: { created_at: true },
-    }),
-    prisma.lead.findMany({
-      where: { ...ownedWhere(accountId, agentId), created_at: { gte: start }, score: { equals: 'hot', mode: 'insensitive' } },
-      select: { created_at: true },
-    }),
+  const [messageDays, contactDays, hotDays] = await Promise.all([
+    sparkMessageDays(accountId, agentId, start, tz),
+    contactDayCounts(accountId, agentId, start, tz),
+    hotLeadDayCounts(accountId, agentId, start, tz),
   ])
 
   const conversations = zeros()
   const messagesSent = zeros()
   const newContacts = zeros()
   const hotLeads = zeros()
-  // A conversation counts once a day, on any day the customer wrote.
-  const seen = new Set<string>()
-  for (const m of messages) {
-    const i = index.get(dayKey(m.created_at, tz))
+  // A conversation counts once a day, on any day the customer wrote
+  // (counted distinct by the database).
+  for (const m of messageDays) {
+    const i = index.get(m.day)
     if (i === undefined) continue
-    if (m.sender_type === 'customer') {
-      const k = `${i}:${m.conversation_id}`
-      if (!seen.has(k)) { seen.add(k); conversations[i] += 1 }
-    } else if (m.sender_type === 'agent') {
-      messagesSent[i] += 1
-    }
+    conversations[i] += m.conversations
+    messagesSent[i] += m.sent
   }
-  for (const c of contacts) {
-    const i = index.get(dayKey(c.created_at, tz))
-    if (i !== undefined) newContacts[i] += 1
+  for (const c of contactDays) {
+    const i = index.get(c.day)
+    if (i !== undefined) newContacts[i] += c.n
   }
-  for (const l of hot) {
-    const i = index.get(dayKey(l.created_at, tz))
-    if (i !== undefined) hotLeads[i] += 1
+  for (const l of hotDays) {
+    const i = index.get(l.day)
+    if (i !== undefined) hotLeads[i] += l.n
   }
   return { days: keys, conversations, newContacts, messagesSent, hotLeads }
 }
