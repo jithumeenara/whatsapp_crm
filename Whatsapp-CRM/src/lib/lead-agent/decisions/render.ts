@@ -39,7 +39,9 @@ const tidy = (text: string) => maskNumbers(text).replace(/[*_~`]/g, '').replace(
 const isSnooze = (o: DecisionOption) => o.key === 'snooze_30' || o.key === 'snooze_60'
 
 function label(o: DecisionOption, max: number): string {
-  return cut(`${o.recommended ? '⭐ ' : ''}${tidy(o.label)}`, max)
+  // WhatsApp's button title holds 20 characters: the long name would be cut mid-word.
+  const text = o.key === 'send_reply_save' && max < 24 ? 'Send + save' : tidy(o.label)
+  return cut(`${o.recommended ? '⭐ ' : ''}${text}`, max)
 }
 
 export interface Links {
@@ -109,7 +111,7 @@ export interface TelegramRender {
 function callback(ask: DecisionAsk, o: DecisionOption, recipientKey: string): string | null {
   let code = optionCode(o.key, ask.options)
   // Send and Edit belong to one typed reply: the version in the code lets an older message's buttons refuse.
-  if (code !== null && ask.pendingVersion && (o.key === 'send_reply' || o.key === 'edit_reply')) code += 1000 * ask.pendingVersion
+  if (code !== null && ask.pendingVersion && (o.key === 'send_reply' || o.key === 'send_reply_save' || o.key === 'edit_reply')) code += 1000 * ask.pendingVersion
   return code === null ? null : signButton({ decisionId: ask.decisionId, code, recipientKey, ...(o.key.startsWith('agent:') ? { optionKey: o.key } : {}) })
 }
 

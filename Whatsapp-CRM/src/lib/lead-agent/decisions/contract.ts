@@ -16,7 +16,7 @@ export type OptionKey =
   | 'pool' | `agent:${string}`
   | 'reply_now' | 'assign_someone' | 'not_now'
   | 'snooze_30' | 'snooze_60'
-  | 'send_reply' | 'edit_reply'
+  | 'send_reply' | 'send_reply_save' | 'edit_reply'
 
 export interface DecisionOption {
   key: OptionKey

@@ -39,6 +39,9 @@ vi.mock('@/lib/ai/accuracy-rules', async () => {
   const actual = await vi.importActual<typeof import('@/lib/ai/accuracy-rules')>('@/lib/ai/accuracy-rules')
   return { ...actual, accuracyRulesFor: () => Promise.resolve({ ...actual.DEFAULT_ACCURACY_RULES, blocked_phrases: h.blockedPhrases }) }
 })
+vi.mock('@/lib/ai/knowledge-insights/owner-suggestion', () => ({
+  queueOwnerAnswerSuggestion: vi.fn((a: { question: string; answer: string }) => { h.calls.push(`kb:${a.question}|${a.answer}|suggestion`); return Promise.resolve('queued') }),
+}))
 vi.mock('@/lib/ai/knowledge-insights/qa', () => ({
   MAX_QUESTION: 1000,
   cleanQa: (q: string, a: string) => ({ question: q.trim(), answer: a.trim() }),
@@ -50,6 +53,7 @@ import { core } from './core'
 import type { DecisionActor } from './contract'
 import { handOverLead } from './handover'
 import { createQaEntry } from '@/lib/ai/knowledge-insights/qa'
+import { queueOwnerAnswerSuggestion } from '@/lib/ai/knowledge-insights/owner-suggestion'
 import { createLeadFromChat } from './make-lead'
 import { markDecided } from './delivery'
 
@@ -213,15 +217,15 @@ describe('assign answers', () => {
 
 describe('unknown_answer: the customer is messaged only after Send', () => {
   const typed = (decisionId: string, text: string, actor: DecisionActor = owner) => core.answerWithText({ accountId: 'acc', decisionId, text, actor })
-  const press = (decisionId: string, option: 'send_reply' | 'edit_reply' | 'not_now' | 'reply_now', actor: DecisionActor = owner) => core.answer({ accountId: 'acc', decisionId, option, actor })
+  const press = (decisionId: string, option: 'send_reply' | 'send_reply_save' | 'edit_reply' | 'not_now' | 'reply_now', actor: DecisionActor = owner) => core.answer({ accountId: 'acc', decisionId, option, actor })
 
-  it('typing an answer sends nothing: it is shown back with Send and Edit, and nothing is claimed', async () => {
+  it('typing an answer sends nothing: it is shown back with Send, Send + save and Edit, and nothing is claimed', async () => {
     const row = unknownQuestion(); db.leadAgentDecision.reset([row])
     const r = await typed(row.id as string, 'The diploma fee is as per the fee sheet. Please visit us.')
     expect(r.ok).toBe(true)
     const next = (r as { next?: { pendingReply?: string; options: Array<{ key: string }> } }).next!
     expect(next.pendingReply).toContain('diploma fee')
-    expect(next.options.map((o) => o.key)).toEqual(['send_reply', 'edit_reply'])
+    expect(next.options.map((o) => o.key)).toEqual(['send_reply', 'send_reply_save', 'edit_reply'])
     expect(h.calls).toEqual([])
     expect(status(row.id)).toBe('pending')
   })
@@ -233,19 +237,31 @@ describe('unknown_answer: the customer is messaged only after Send', () => {
     expect(h.calls).toEqual([])
   })
 
-  it('Send goes out on the recorded chat, then the Knowledge Base entry is made (question masked, source owner_answer)', async () => {
+  it('Send goes out on the recorded chat and nothing goes to the knowledge review list', async () => {
     const row = unknownQuestion(); db.leadAgentDecision.reset([row])
     await typed(row.id as string, 'The fee is on our website.')
     const r = await press(row.id as string, 'send_reply')
     expect(r).toMatchObject({ ok: true })
-    expect(h.calls).toEqual(['send:text:The fee is on our website.', 'kb:What is the fee for the diploma? Call …4567|The fee is on our website.|owner_answer'])
+    expect(h.calls).toEqual(['send:text:The fee is on our website.'])
+    expect(queueOwnerAnswerSuggestion).not.toHaveBeenCalled()
+    expect(createQaEntry).not.toHaveBeenCalled()
+    expect(db.leadAgentDecision.rows[0]).toMatchObject({ status: 'answered', decided_via: 'telegram' })
+  })
+
+  it('Send + save goes out, then the question and answer wait in the knowledge review list (never usable knowledge)', async () => {
+    const row = unknownQuestion(); db.leadAgentDecision.reset([row])
+    await typed(row.id as string, 'The fee is on our website.')
+    const r = await press(row.id as string, 'send_reply_save')
+    expect(r).toMatchObject({ ok: true })
+    expect(h.calls).toEqual(['send:text:The fee is on our website.', 'kb:What is the fee for the diploma? Call …4567|The fee is on our website.|suggestion'])
+    expect(createQaEntry).not.toHaveBeenCalled()
     expect(db.leadAgentDecision.rows[0]).toMatchObject({ status: 'answered', decided_via: 'telegram' })
   })
 
   it('two Send presses at once send the customer one message', async () => {
     const row = unknownQuestion(); db.leadAgentDecision.reset([row])
     await typed(row.id as string, 'The fee is on our website.')
-    const [a, b] = await Promise.all([press(row.id as string, 'send_reply', owner), press(row.id as string, 'send_reply', admin)])
+    const [a, b] = await Promise.all([press(row.id as string, 'send_reply_save', owner), press(row.id as string, 'send_reply_save', admin)])
     expect([a, b].filter((x) => x.ok)).toHaveLength(1)
     expect(h.calls.filter((c) => c.startsWith('send:'))).toHaveLength(1)
     expect(h.calls.filter((c) => c.startsWith('kb:'))).toHaveLength(1)
@@ -264,6 +280,7 @@ describe('unknown_answer: the customer is messaged only after Send', () => {
     expect(r).toMatchObject({ ok: false, code: 'blocked' })
     expect(h.calls).toEqual([])
     expect(createQaEntry).not.toHaveBeenCalled()
+    expect(queueOwnerAnswerSuggestion).not.toHaveBeenCalled()
     expect(status(row.id)).toBe('pending')
   })
 
@@ -271,13 +288,13 @@ describe('unknown_answer: the customer is messaged only after Send', () => {
     const row = unknownQuestion(); db.leadAgentDecision.reset([row])
     await typed(row.id as string, 'The fee is on our website.')
     h.sendFails = true
-    expect(await press(row.id as string, 'send_reply')).toMatchObject({ ok: false, code: 'error' })
-    expect(createQaEntry).not.toHaveBeenCalled()
+    expect(await press(row.id as string, 'send_reply_save')).toMatchObject({ ok: false, code: 'error' })
+    expect(queueOwnerAnswerSuggestion).not.toHaveBeenCalled()
     expect(db.leadAgentDecision.rows[0]).toMatchObject({ status: 'pending', decided_by: null })
     expect((db.leadAgentDecision.rows[0].answer as { pending_reply?: string }).pending_reply).toBe('The fee is on our website.')
     h.sendFails = false
-    expect(await press(row.id as string, 'send_reply')).toMatchObject({ ok: true })
-    expect(createQaEntry).toHaveBeenCalledTimes(1)
+    expect(await press(row.id as string, 'send_reply_save')).toMatchObject({ ok: true })
+    expect(queueOwnerAnswerSuggestion).toHaveBeenCalledTimes(1)
   })
 
   it('the chat is the one the question came from, not whatever is newest now', async () => {

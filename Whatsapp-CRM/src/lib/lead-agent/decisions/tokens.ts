@@ -43,6 +43,8 @@ export const FIXED_OPTION_KEYS: readonly OptionKey[] = [
   'reply_now', 'assign_someone', 'not_now',
   'snooze_30', 'snooze_60',
   'send_reply', 'edit_reply',
+  // Appended, never inserted: a code already in a sent button must keep its meaning.
+  'send_reply_save',
 ]
 /** Codes below this are an index into the decision's stored options (agent picks); from here on, FIXED_OPTION_KEYS. */
 export const FIXED_BASE = 100

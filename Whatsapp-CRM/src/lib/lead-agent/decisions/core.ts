@@ -18,7 +18,8 @@
 import { prisma } from '@/lib/db'
 import { audit, auditCtx } from '@/lib/audit'
 import { accuracyRulesFor, checkAccuracyRules } from '@/lib/ai/accuracy-rules'
-import { createQaEntry, cleanQa, MAX_QUESTION } from '@/lib/ai/knowledge-insights/qa'
+import { cleanQa, MAX_QUESTION } from '@/lib/ai/knowledge-insights/qa'
+import { queueOwnerAnswerSuggestion } from '@/lib/ai/knowledge-insights/owner-suggestion'
 import type { AnswerResult, DecisionActor, DecisionCore, OptionKey } from './contract'
 import { buildAsk, roleMayAnswer, roleOf, withSnooze } from './ask'
 import { markDecided } from './delivery'
@@ -115,7 +116,7 @@ async function answerInner({ accountId, decisionId, option, actor, pendingVersio
     return finish(row, actor, 'Test — nothing changed', 'answered', 'Test — nothing changed', { option, sample: true })
   }
   // A Send / Edit button made for an older typed reply must not act on the newer one.
-  if ((option === 'send_reply' || option === 'edit_reply') && typeof pendingVersion === 'number' && pendingVersion !== (answerOf(row).pending_v ?? 0)) {
+  if ((option === 'send_reply' || option === 'send_reply_save' || option === 'edit_reply') && typeof pendingVersion === 'number' && pendingVersion !== (answerOf(row).pending_v ?? 0)) {
     return fail('bad_option', "There's a newer reply — use that one.")
   }
 
@@ -196,7 +197,10 @@ async function answerInner({ accountId, decisionId, option, actor, pendingVersio
     }
 
     case 'send_reply':
-      return sendReply(row, q, actor, now)
+      return sendReply(row, q, actor, now, false)
+
+    case 'send_reply_save':
+      return sendReply(row, q, actor, now, true)
 
     default: {
       if (option.startsWith('agent:')) return pickAgent(row, q, option.slice('agent:'.length), actor, now)
@@ -233,7 +237,7 @@ async function pickAgent(row: DecisionRow, q: StoredQuestion, userId: string, ac
   return finish(row, actor, summary, 'answered', result.note, { option: 'agent', assigned: result.assigned })
 }
 
-async function sendReply(row: DecisionRow, q: StoredQuestion, actor: DecisionActor, now: Date): Promise<AnswerResult> {
+async function sendReply(row: DecisionRow, q: StoredQuestion, actor: DecisionActor, now: Date, saveToKnowledge: boolean): Promise<AnswerResult> {
   const accountId = row.account_id
   const pending = answerOf(row).pending_reply
   if (row.kind !== 'unknown_answer' || typeof pending !== 'string' || !pending.trim()) return fail('bad_option', 'There is no answer waiting to be sent. Reply to the question message first.')
@@ -260,7 +264,7 @@ async function sendReply(row: DecisionRow, q: StoredQuestion, actor: DecisionAct
   const prior = answerOf(row)
   const wasPending: StoredAnswer = { pending_reply: text, pending_by: actor.userId, ...(typeof prior.pending_v === 'number' ? { pending_v: prior.pending_v } : {}) }
   // The claim also requires the stored reply to still be exactly this text.
-  if (!(await claimAnswered(accountId, row.id, { userId: actor.userId, via: actor.via }, { option: 'send_reply', reply: text }, now, pending))) return lostResult(accountId, row.id)
+  if (!(await claimAnswered(accountId, row.id, { userId: actor.userId, via: actor.via }, { option: saveToKnowledge ? 'send_reply_save' : 'send_reply', reply: text }, now, pending))) return lostResult(accountId, row.id)
   try {
     await ctx.deps.send('text', text)
   } catch (err) {
@@ -270,18 +274,22 @@ async function sendReply(row: DecisionRow, q: StoredQuestion, actor: DecisionAct
   }
   // It went out. From here nothing may make it pending again, or the customer could get it twice.
   await ctx.deps.timeline('Owner answered the customer', `${actor.firstName} replied to a question the AI could not answer.`).catch(() => {})
-  let saved = false
+  if (!saveToKnowledge) return finish(row, actor, 'Answer sent to the customer', 'answered', 'Sent to the customer. Nothing was saved to the Knowledge Base.', { option: 'send_reply', saved: false })
+  // The owner asked for it: the answer waits in the knowledge review list (AI quality), where staff approve it. It is never usable knowledge until then.
+  let saved: 'queued' | 'already_there' | 'failed' = 'failed'
   try {
     const asked = (q.customer_question ?? '').slice(0, MAX_QUESTION)
     if (asked) {
       const qa = cleanQa(asked, text)
-      await createQaEntry(accountId, qa.question, qa.answer, 'owner_answer')
-      saved = true
+      saved = await queueOwnerAnswerSuggestion({ accountId, conversationId: row.conversation_id, question: qa.question, answer: qa.answer, userId: actor.userId })
     }
   } catch (err) {
-    console.error('[lead-decisions] sent, but the Knowledge Base entry could not be saved:', err instanceof Error ? err.message : err)
+    console.error('[lead-decisions] sent, but the answer could not be added to the knowledge review list:', err instanceof Error ? err.message : err)
   }
-  return finish(row, actor, 'Answer sent to the customer', 'answered', saved ? 'Sent to the customer. It was saved to the Knowledge Base as disabled, for you to review and switch on.' : 'Sent to the customer. It could not be saved to the Knowledge Base.', { option: 'send_reply', saved })
+  const note = saved === 'queued' ? 'Sent to the customer. It was added to the knowledge review list: it is used only after someone approves it.'
+    : saved === 'already_there' ? 'Sent to the customer. This chat already has a suggestion in the knowledge review list, so yours was not added.'
+    : 'Sent to the customer. It could not be added to the knowledge review list.'
+  return finish(row, actor, 'Answer sent to the customer', 'answered', note, { option: 'send_reply_save', saved })
 }
 
 export async function answerWithText(args: { accountId: string; decisionId: string; text: string; actor: DecisionActor }): Promise<AnswerResult> {
@@ -304,7 +312,7 @@ export async function answerWithText(args: { accountId: string; decisionId: stri
     const q = questionOf(row)
     const next: StoredQuestion = {
       ...q,
-      options: [{ key: 'send_reply', label: 'Send' }, { key: 'edit_reply', label: 'Edit' }],
+      options: [{ key: 'send_reply', label: 'Send' }, { key: 'send_reply_save', label: 'Send + save to knowledge' }, { key: 'edit_reply', label: 'Edit' }],
       base_options: q.base_options ?? q.options,
     }
     // Each typed reply counts up: the Send / Edit buttons of an older one then refuse to act.
@@ -312,7 +320,7 @@ export async function answerWithText(args: { accountId: string; decisionId: stri
     if (!(await updateQuestion(accountId, row.id, next, { pending_reply: text, pending_by: actor.userId, pending_v: version }))) return lostResult(accountId, row.id)
     await auditAnswer(row, actor, 'typed_answer')
     const fresh = await getDecision(accountId, row.id)
-    return ok('Send this to the customer and save it to the Knowledge Base?', fresh ? buildAsk(fresh) : undefined)
+    return ok('Send this to the customer? Choose Send, or Send + save to knowledge to also add it to the knowledge review list.', fresh ? buildAsk(fresh) : undefined)
   } catch (err) {
     console.error('[lead-decisions] typed answer failed:', err instanceof Error ? err.message : err)
     return fail('error', 'Something went wrong, so nothing was changed. Try again in a minute.')

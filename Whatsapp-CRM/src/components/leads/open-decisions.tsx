@@ -121,7 +121,7 @@ function DecisionRow({ item, onChanged }: { item: DecisionItem; onChanged: () =>
       {item.customer_question && <p className="mt-1.5 rounded-lg bg-slate-50 p-2 text-[12px] text-slate-700">Customer asked: {item.customer_question}</p>}
       {confirming && (
         <div className="mt-2">
-          <p className="text-[12px] font-medium text-slate-700">Send this to the customer and save it to the Knowledge Base?</p>
+          <p className="text-[12px] font-medium text-slate-700">Send this to the customer? “Send + save to knowledge” also adds it to the knowledge review list, where your team approves it before the AI uses it.</p>
           <p className="mt-1 whitespace-pre-wrap rounded-lg bg-indigo-50 p-2 text-[13px] text-slate-700">{item.pending_reply}</p>
         </div>
       )}
