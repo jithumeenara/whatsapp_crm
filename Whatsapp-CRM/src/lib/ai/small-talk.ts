@@ -110,7 +110,29 @@ export function shouldSkipRetrieval(args: {
   hasImage?: boolean
 }): boolean {
   if (args.formSubmission || args.hasImage) return false
-  const last = args.history && args.history.length > 0 ? args.history[args.history.length - 1] : null
-  const assistantAskedQuestion = !!last && last.role === 'model' && /[?？]/.test(last.text)
+  // The history already ends with the message being answered, so what we
+  // said last is the model turn before the customer's trailing turn(s).
+  const last = lastAssistantTurn(args.history)
+  const assistantAskedQuestion = !!last && /[?？]/.test(last.text)
   return isSmallTalk(args.customerMessage, { assistantAskedQuestion })
+}
+
+type Turn = { role: 'user' | 'model'; text: string }
+
+/**
+ * The last thing we said before the customer's message(s) now being
+ * answered. The history handed to the pipeline already ends with the
+ * current message (it is saved before the reply runs), so the trailing
+ * customer turns are skipped first.
+ */
+export function lastAssistantTurn(history: ReadonlyArray<Turn> | undefined): Turn | null {
+  if (!history) return null
+  let i = history.length - 1
+  while (i >= 0 && history[i].role === 'user') i--
+  return i >= 0 ? history[i] : null
+}
+
+/** This message is a reply to something we said (anything), not an opening message. */
+export function isReplyToAssistant(history: ReadonlyArray<Turn> | undefined): boolean {
+  return lastAssistantTurn(history) !== null
 }

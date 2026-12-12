@@ -7,6 +7,7 @@ import {
   EyeOff, ChevronLeft, ChevronRight, Upload, X, Sparkles, Lock, Users, ShieldCheck,
   Pencil, Bot,
 } from 'lucide-react';
+import { toast } from 'sonner';
 import { Switch } from '@/components/ui/switch';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -1149,7 +1150,10 @@ function AddContentDialog({ kind, onClose, onAdded }: { kind: AddKind; onClose: 
         if (effectiveUntil) form.append('effective_until', effectiveUntil);
         // apiFetch throws the server's own message on a 4xx/5xx, so a refused
         // file is never reported as uploaded.
-        await apiFetch('/api/ai-knowledge/upload', { method: 'POST', body: form });
+        const res = await apiFetch('/api/ai-knowledge/upload', { method: 'POST', body: form });
+        // A list of people is saved for staff only; the uploader is told why, in plain words.
+        const saved = (await res.json().catch(() => null)) as { notice?: unknown } | null;
+        if (typeof saved?.notice === 'string') toast.info(saved.notice, { duration: 15000 });
       } else {
         const res = await fetch('/api/ai-knowledge', {
           method: 'POST',

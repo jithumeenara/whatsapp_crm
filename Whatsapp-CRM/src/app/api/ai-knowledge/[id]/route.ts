@@ -11,6 +11,8 @@ import { serializeDataTable } from '@/lib/ai/data-store-source'
 import { serializeChatbot } from '@/lib/ai/chatbot-source'
 import { invalidateKnowledge } from '@/lib/ai/knowledge-store'
 import { clearRetry } from '@/lib/ai/sync-retry'
+import { parseValidityInput } from '@/lib/ai/knowledge-validity'
+import { businessTimezone } from '@/lib/ai/human-date'
 
 /** One knowledge entry: read its full content, edit it, re-sync it from
  *  its source, or delete it. */
@@ -236,8 +238,12 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
   // Lifecycle fields. None of these change the embedded text, so none
   // invalidate the vector — they are all applied when knowledge is
   // loaded rather than when it is indexed, exactly like audience.
-  if ('effective_from' in body) data.effective_from = parseDateOrNull(body.effective_from)
-  if ('effective_until' in body) data.effective_until = parseDateOrNull(body.effective_until)
+  // A bare date means that day in the business's own zone (knowledge-validity.ts); an empty one clears it.
+  if ('effective_from' in body || 'effective_until' in body) {
+    const zone = await businessTimezone(accountId)
+    if ('effective_from' in body) data.effective_from = parseValidityInput(body.effective_from, 'from', zone)
+    if ('effective_until' in body) data.effective_until = parseValidityInput(body.effective_until, 'until', zone)
+  }
   if ('language' in body) data.language = body.language?.trim().slice(0, 60) || null
   if ('department' in body) data.department = body.department?.trim().slice(0, 100) || null
   if (typeof body.priority === 'number' && Number.isFinite(body.priority)) {
@@ -299,11 +305,3 @@ export async function DELETE(req: Request, { params }: { params: Promise<{ id: s
   return NextResponse.json({ success: true })
 }
 
-/** An empty string clears the date; an unparseable one is rejected as
- *  null rather than becoming Invalid Date, which Postgres would refuse
- *  and which would fail the whole save for a typo in one field. */
-function parseDateOrNull(value: string | null | undefined): Date | null {
-  if (!value) return null
-  const parsed = new Date(value)
-  return Number.isNaN(parsed.getTime()) ? null : parsed
-}

@@ -12,6 +12,8 @@ import { saveSheetSync } from '@/lib/ai/sheet-rows'
 import { serializeDataTable } from '@/lib/ai/data-store-source'
 import { serializeChatbot } from '@/lib/ai/chatbot-source'
 import { invalidateKnowledge } from '@/lib/ai/knowledge-store'
+import { parseValidityInput } from '@/lib/ai/knowledge-validity'
+import { businessTimezone } from '@/lib/ai/human-date'
 
 /**
  * The account's knowledge base, as real rows (ai_knowledge_items).
@@ -167,12 +169,6 @@ interface CreateBody {
   effective_until?: string | null
 }
 
-function parseDateOrNull(value: string | null | undefined): Date | null {
-  if (!value) return null
-  const parsed = new Date(value)
-  return Number.isNaN(parsed.getTime()) ? null : parsed
-}
-
 /** The account's Gemini credentials, for the PDF path inside
  *  fetchPageText. Read here rather than threaded through every caller
  *  because only the PDF branch ever uses it. */
@@ -228,8 +224,10 @@ export async function POST(req: Request) {
       ? (body!.audience as string)
       : 'customer'
     const resolvedDescription = body?.description?.trim()?.slice(0, 2000) || null
-    const effectiveFrom = parseDateOrNull(body?.effective_from)
-    const effectiveUntil = parseDateOrNull(body?.effective_until)
+    // A bare date means that day in the business's own zone (knowledge-validity.ts).
+    const zone = await businessTimezone(ctx.accountId)
+    const effectiveFrom = parseValidityInput(body?.effective_from, 'from', zone)
+    const effectiveUntil = parseValidityInput(body?.effective_until, 'until', zone)
 
     if (kind === 'qa') {
       const question = body?.question?.trim()

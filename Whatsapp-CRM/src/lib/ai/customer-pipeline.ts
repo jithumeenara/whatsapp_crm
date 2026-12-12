@@ -53,7 +53,7 @@ import { accuracyPromptBlock, accuracyRulesFor, checkAccuracyRules, correctionFo
 import type { HistoryTurn } from './history'
 import { TEAM_MEMBER_RULE } from './history'
 import { expandedQuery, rewriteQuery } from './query-rewrite'
-import { shouldSkipRetrieval } from './small-talk'
+import { isReplyToAssistant, shouldSkipRetrieval } from './small-talk'
 import { fenceCustomerContext } from './prompt-fence'
 
 /** The subset of AiConfig this module reads. Declared structurally so
@@ -890,7 +890,8 @@ export async function runCustomerTurn(args: {
     knowledgeEmpty: selected.qaPairs.length === 0 && selected.documentChunks.length === 0,
     // The assistant spoke last, so this message is a reply to it. Short
     // does not mean unclear when it answers a question we just asked.
-    isAnsweringOurQuestion: history.length > 0 && history[history.length - 1]?.role === 'model',
+    // (The history already ends with this message, so look past it.)
+    isAnsweringOurQuestion: isReplyToAssistant(history),
   })
   const effectiveConfidence = args.aiConfig.composite_confidence_enabled
     ? confidence.score

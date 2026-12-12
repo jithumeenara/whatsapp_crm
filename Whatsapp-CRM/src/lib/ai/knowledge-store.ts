@@ -14,8 +14,8 @@
 import { prisma } from '@/lib/db'
 import type { QaPair, KnowledgeDocument } from './knowledge'
 import { looksLikeContactList, peopleTableIds } from '@/lib/data-store/people-tables'
-import { businessTimezone } from './human-date'
-import { isValidNow, VALIDITY_PREFILTER_MS } from './knowledge-validity'
+import { createHash } from 'crypto'
+import { isValidNow } from './knowledge-validity'
 
 export interface LoadedKnowledge {
   qaPairs: QaPair[]
@@ -112,16 +112,15 @@ export async function loadKnowledge(
   // Both bounds are null for the overwhelming majority of entries, and a
   // null bound means "no limit that way".
   //
-  // The database only narrows the list, with a window wider than any time
-  // zone; the exact decision is made below in the business's own zone
-  // (knowledge-validity.ts). A bare date from the Training screen is stored
-  // as midnight UTC, and read as an instant it would end an offer "until
-  // 12 December" at 05:30 Kolkata time on the 12th.
+  // Values are exact moments (a bare date from the Training screen was
+  // turned into the start / end of that day in the business's zone when it
+  // was saved — knowledge-validity.ts), so the query and the check below
+  // agree exactly.
   const now = new Date()
   const withinValidityWindow = {
     AND: [
-      { OR: [{ effective_from: null }, { effective_from: { lte: new Date(now.getTime() + VALIDITY_PREFILTER_MS) } }] },
-      { OR: [{ effective_until: null }, { effective_until: { gte: new Date(now.getTime() - VALIDITY_PREFILTER_MS) } }] },
+      { OR: [{ effective_from: null }, { effective_from: { lte: now } }] },
+      { OR: [{ effective_until: null }, { effective_until: { gte: now } }] },
     ],
   }
 
@@ -144,6 +143,7 @@ export async function loadKnowledge(
       answer: true,
       content: true,
       source_ref: true,
+      source: true,
       updated_at: true,
       department: true,
       priority: true,
@@ -158,11 +158,7 @@ export async function loadKnowledge(
     orderBy: [{ priority: 'desc' }, { created_at: 'asc' }],
   })
 
-  // The exact window, in the account's business zone. Only looked up when
-  // some entry actually has a date.
-  const dated = allItems.some((i) => i.effective_from || i.effective_until)
-  const zone = dated && allItems[0] ? await businessTimezone(allItems[0].account_id) : 'Asia/Kolkata'
-  const items = allItems.filter((i) => isValidNow(i, now, zone))
+  const items = allItems.filter((i) => isValidNow(i, now))
 
   // A table of people's own submissions never reaches a customer,
   // whatever audience its entry was saved with (see people-tables.ts).
@@ -182,8 +178,9 @@ export async function loadKnowledge(
   for (const item of items) {
     if (item.kind === 'database' && item.source_ref && people.has(item.source_ref)) continue
     // A sheet or table that reads as a list of people — one phone number
-    // or email per row — is held back the same way.
-    if (audience === 'customer' && (item.kind === 'sheet' || item.kind === 'database') && looksLikeContactList(item.content)) {
+    // or email per row — is held back the same way, and so is an uploaded
+    // file (a CSV or Excel export) that reads like one.
+    if (audience === 'customer' && (item.kind === 'sheet' || item.kind === 'database' || item.source === 'upload') && looksLikeContactList(item.content)) {
       people.add(item.id)
       continue
     }
@@ -210,15 +207,14 @@ export async function loadKnowledge(
   // return different sets, and a shared cache key would let one be
   // served the other's chunked form.
   //
-  // The hour is part of it too, because of the validity windows above.
-  // Count-plus-newest-mtime does not change when one entry expires at
-  // the same moment another becomes effective — the cache would then
-  // keep serving chunks built from an entry that is no longer valid,
-  // which is exactly the stale-fee-list failure the windows exist to
-  // prevent. Hour granularity bounds that to an hour and costs one
-  // rebuild per hour on an unchanged knowledge base; windows are set to
-  // a date in practice, never to a minute.
-  const hourBucket = Math.floor(Date.now() / 3_600_000)
+  // So is a fingerprint of WHICH entries are valid now, because of the
+  // validity windows above. Count-plus-newest-mtime does not change when
+  // one entry expires at the same moment another becomes effective — the
+  // cache would keep serving chunks built from an entry that is no longer
+  // valid, the stale-fee-list failure the windows exist to prevent. The
+  // id list changes at the very moment validity does, and stays the same
+  // (no rebuild) while nothing changes.
+  const validIds = createHash('sha1').update(items.map((i) => i.id).sort().join(',')).digest('hex').slice(0, 12)
   const loaded: LoadedKnowledge = {
     qaPairs,
     documents,
@@ -226,7 +222,7 @@ export async function loadKnowledge(
     // The excluded tables too: a table becomes one of people's
     // submissions when its first registration lands, without any
     // knowledge entry changing.
-    version: `${audience}:${items.length}:${newest}:${hourBucket}:${[...people].sort().join(',')}`,
+    version: `${audience}:${items.length}:${newest}:${validIds}:${[...people].sort().join(',')}`,
   }
 
   if (loadCache.size >= KNOWLEDGE_CACHE_MAX) {

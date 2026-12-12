@@ -5,6 +5,9 @@ import { requireRole, toErrorResponse } from '@/lib/auth/account'
 import { audit, auditCtx } from '@/lib/audit'
 import { extractFileText, SUPPORTED_UPLOAD_HINT } from '@/lib/ai/file-extract'
 import { invalidateKnowledge } from '@/lib/ai/knowledge-store'
+import { looksLikeContactList } from '@/lib/data-store/people-tables'
+import { parseValidityInput } from '@/lib/ai/knowledge-validity'
+import { businessTimezone } from '@/lib/ai/human-date'
 import { geminiCredentials } from '@/lib/ai/providers/registry'
 import { checkRateLimit, rateLimitResponse, RATE_LIMITS } from '@/lib/rate-limit'
 
@@ -89,18 +92,19 @@ export async function POST(req: Request) {
   const requested = (form?.get('audience') as string | null)?.trim()
   // Same restrictive fallback as the JSON create path: anything
   // unrecognized lands on 'customer'.
-  const audience = ['customer', 'internal', 'both'].includes(requested ?? '') ? requested! : 'customer'
+  const asked = ['customer', 'internal', 'both'].includes(requested ?? '') ? requested! : 'customer'
+  // A file that is a list of people (phone numbers or emails) is for staff
+  // only: customers must never be able to be told other people's details.
+  const isPeopleList = looksLikeContactList(text)
+  const audience = isPeopleList ? 'internal' : asked
 
   // Same dates the JSON path takes. An uploaded fee list has a closing
   // date as often as a typed one does.
-  const parseDate = (value: FormDataEntryValue | null): Date | null => {
-    const raw = typeof value === 'string' ? value.trim() : ''
-    if (!raw) return null
-    const parsed = new Date(raw)
-    return Number.isNaN(parsed.getTime()) ? null : parsed
-  }
-  const effectiveFrom = parseDate(form?.get('effective_from') ?? null)
-  const effectiveUntil = parseDate(form?.get('effective_until') ?? null)
+  // A bare date means that day in the business's own zone (knowledge-validity.ts).
+  const zone = await businessTimezone(ctx.accountId)
+  const dateOf = (value: FormDataEntryValue | null | undefined) => (typeof value === 'string' ? value : null)
+  const effectiveFrom = parseValidityInput(dateOf(form?.get('effective_from')), 'from', zone)
+  const effectiveUntil = parseValidityInput(dateOf(form?.get('effective_until')), 'until', zone)
 
   invalidateKnowledge(config.id)
   scheduleKnowledgeRefresh(ctx.accountId)
@@ -125,5 +129,19 @@ export async function POST(req: Request) {
     target: { type: 'knowledge_source', id: item.id, label: item.name },
     meta: { kind: 'document', characters: text.length, audience },
   })
-  return NextResponse.json({ item, characters: text.length }, { status: 201 })
+  const changed = isPeopleList && asked !== 'internal'
+  return NextResponse.json(
+    {
+      item,
+      characters: text.length,
+      ...(isPeopleList
+        ? {
+            audienceChanged: changed,
+            notice:
+              'This file looks like a list of people, with many phone numbers or email addresses. It was saved for staff only, so the assistant will never tell customers anything from it.',
+          }
+        : {}),
+    },
+    { status: 201 },
+  )
 }
