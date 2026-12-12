@@ -65,7 +65,7 @@ export interface BriefStats {
   unassignedNow: number
 }
 
-const CHANNEL_NAMES: Record<string, string> = {
+export const CHANNEL_NAMES: Record<string, string> = {
   whatsapp: 'WhatsApp',
   telegram: 'Telegram',
   instagram: 'Instagram',
@@ -76,7 +76,7 @@ const CHANNEL_NAMES: Record<string, string> = {
   rcs: 'RCS',
 }
 
-function dayLabel(date: string): string {
+export function dayLabel(date: string): string {
   return new Intl.DateTimeFormat('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' }).format(new Date(`${date}T00:00:00Z`))
 }
 

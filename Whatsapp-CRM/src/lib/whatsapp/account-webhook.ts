@@ -156,9 +156,9 @@ export async function handleAccountAlertChange(change: AccountAlertChange, wabaI
     // The same alert to the admins linked on Telegram (once per business).
     if (!toldOnTelegram.has(config.account_id)) {
       toldOnTelegram.add(config.account_id)
-      void import('@/lib/ai/staff-telegram').then((m) => m.sendTelegramAdminNotice(config.account_id, `⚠️ ${copy.title}
-
-${body}`)).catch(() => {})
+      void Promise.all([import('@/lib/ai/staff-telegram'), import('@/lib/alerts/staff-alerts')])
+        .then(([tg, al]) => tg.sendTelegramAdminNotice(config.account_id, al.accountWarning({ title: copy.title, text: body, url: al.appLink('/settings') })))
+        .catch(() => {})
     }
 
     await prisma.whatsAppConfig
@@ -249,9 +249,10 @@ async function noteAccountTrouble(entryWabaId: string, event: string, v: Record<
       void sendPushToUser(userId, { title: 'WhatsApp account limited by Meta', body: text, tag: `wa-${event.toLowerCase()}`, data: { type: 'whatsapp_account_alert', field: 'account_update' } })
     }
     const { sendTelegramAdminNotice } = await import('@/lib/ai/staff-telegram')
-    for (const accountId of new Set(rows.map((r) => r.account_id))) void sendTelegramAdminNotice(accountId, `⚠️ WhatsApp account limited by Meta
-
-${text}`)
+    const { accountWarning, appLink } = await import('@/lib/alerts/staff-alerts')
+    for (const accountId of new Set(rows.map((r) => r.account_id))) {
+      void sendTelegramAdminNotice(accountId, accountWarning({ title: 'WhatsApp account limited by Meta', text, url: appLink('/settings') }))
+    }
   } catch (err) {
     console.error('[account-webhook] account trouble note failed:', err instanceof Error ? err.message : err)
   }

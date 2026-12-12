@@ -85,7 +85,8 @@ export async function sweepDeliveryDrops(now = Date.now()): Promise<number> {
         const { sendPushToUser } = await import('@/lib/push')
         void sendPushToUser(cfg.user_id, { title: 'WhatsApp delivery dropped', body: text, tag: `wa-delivery-${s.whatsapp_config_id}`, data: { type: 'whatsapp_account_alert', field: 'delivery' } })
         const { sendTelegramAdminNotice } = await import('@/lib/ai/staff-telegram')
-        void sendTelegramAdminNotice(account_id, `⚠️ WhatsApp delivery dropped\n\n${text}`)
+        const { accountWarning, appLink } = await import('@/lib/alerts/staff-alerts')
+        void sendTelegramAdminNotice(account_id, accountWarning({ title: 'WhatsApp delivery dropped', text, url: appLink('/settings') }))
         alerts++
       }
     }

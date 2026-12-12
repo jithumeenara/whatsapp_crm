@@ -20,29 +20,24 @@ import { prisma } from '@/lib/db'
 import { hasMinRole, isAccountRole } from '@/lib/auth/roles'
 import { businessTimezone } from '@/lib/ai/human-date'
 import { localNow, windowCheck } from '@/lib/admin-chat/rules'
+import { formatAlert, type AlertInput } from '@/lib/alerts/format'
+import { handoverAlert, maskPhone } from '@/lib/alerts/staff-alerts'
 
 export interface StaffAlert {
   who: string
   phone: string
   quote: string
   reason: string
+  /** Link to the chat (https, the app's own address); gives the alert an "Open chat" button. */
+  chatUrl?: string | null
 }
 
 /** "919847012345" → "9198••••2345": enough to recognise, not to call. */
-export function maskPhoneForAlert(phone: string): string {
-  const d = phone.replace(/\D/g, '')
-  if (d.length < 6) return '••••'
-  return `${d.slice(0, 4)}${'•'.repeat(Math.max(2, d.length - 8))}${d.slice(-4)}`
-}
+export const maskPhoneForAlert = maskPhone
 
-/** The alert text a member of this scope may see. */
-export function alertTextFor(scope: string, a: StaffAlert): string {
-  if (scope === 'reports') {
-    return ['🔔 A customer needs a person.', '', `Reason: ${a.reason}`, '', 'Open the Inbox in the CRM to see who it is.'].join('\n')
-  }
-  const phone = scope === 'actions' ? a.phone : maskPhoneForAlert(a.phone)
-  const who = scope === 'actions' || a.who !== a.phone ? a.who : phone
-  return ['🔔 A customer needs a person.', '', `From: ${who}`, `Number: ${phone}`, `Reason: ${a.reason}`, '', `They said: "${a.quote}"`].join('\n')
+/** The alert a member of this scope may see (Telegram HTML, every value escaped). */
+export function alertFor(scope: string, a: StaffAlert): TelegramStaffPayload {
+  return formatAlert(handoverAlert({ ...a, scope })).telegram
 }
 
 /** Who would get a Telegram alert, for the settings screen. Counts only. */
@@ -185,8 +180,7 @@ async function sendToChats(accountId: string, chats: string[], payload: Telegram
 
 export async function sendTelegramStaffAlert(accountId: string, alert: StaffAlert, now: Date = new Date()): Promise<number> {
   try {
-    const { toTelegramHtml } = await import('@/lib/telegram/format')
-    return await sendTelegramStaffMessage(accountId, (scope) => ({ html: toTelegramHtml(alertTextFor(scope, alert)) }), now)
+    return await sendTelegramStaffMessage(accountId, (scope) => alertFor(scope, alert), now)
   } catch (err) {
     console.error('[staff-telegram] failed:', err instanceof Error ? err.message : err)
     return 0
@@ -256,12 +250,12 @@ export async function sendTelegramStaffMessage(
 }
 
 /**
- * A plain notice to the same admins on Telegram (no customer details in
- * it — e.g. "WhatsApp number quality is now low"). Same recipients and
- * rules as the handover alert; respects "Alert staff on Telegram".
- * Never throws. Returns how many it reached.
+ * An account warning to the same admins on Telegram (no customer details in
+ * it — e.g. "WhatsApp number quality is now low"), laid out by the shared
+ * alert format. Same recipients and rules as the handover alert; respects
+ * "Alert staff on Telegram". Never throws. Returns how many it reached.
  */
-export async function sendTelegramAdminNotice(accountId: string, text: string, now: Date = new Date()): Promise<number> {
+export async function sendTelegramAdminNotice(accountId: string, alert: AlertInput | string, now: Date = new Date()): Promise<number> {
   try {
     const { telegramAlertsOn } = await import('./telegram-alert-setting')
     if (!(await telegramAlertsOn(accountId))) return 0
@@ -273,11 +267,18 @@ export async function sendTelegramAdminNotice(accountId: string, text: string, n
     const bot = await botForAccount(accountId)
     if (!bot) return 0
     const { tgCall } = await import('@/lib/telegram/api')
-    const { toTelegramHtml } = await import('@/lib/telegram/format')
+    // A plain string (the Leads morning summary, still its own text) keeps its old conversion.
+    const payload: TelegramStaffPayload =
+      typeof alert === 'string'
+        ? { html: (await import('@/lib/telegram/format')).toTelegramHtml(alert.slice(0, 1500)) }
+        : formatAlert(alert).telegram
     let sent = 0
     for (const m of allowed) {
       try {
-        await tgCall(bot.token, 'sendMessage', { chat_id: m.telegram_id, text: toTelegramHtml(text.slice(0, 1500)), parse_mode: 'HTML', protect_content: true })
+        await tgCall(bot.token, 'sendMessage', {
+          chat_id: m.telegram_id, text: payload.html, parse_mode: 'HTML', protect_content: true,
+          ...(payload.replyMarkup ? { reply_markup: payload.replyMarkup } : {}),
+        })
         sent++
       } catch (err) {
         console.error('[staff-telegram] notice failed:', err instanceof Error ? err.message : err)

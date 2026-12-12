@@ -30,6 +30,8 @@ import {
   type BriefStats,
 } from './brief-rules'
 import { writeAudit } from './audit'
+import { formatAlert } from '@/lib/alerts/format'
+import { appLink, briefAlert, waitingAlert } from '@/lib/alerts/staff-alerts'
 import { weeklyDigestFor } from '@/lib/reports/weekly-digest'
 
 let running = false
@@ -72,14 +74,24 @@ export async function sendToAdmin(
   text: string,
   oneLine: string,
   now: Date,
+  /** The same message laid out by the shared alert format (src/lib/alerts). When given, it is
+   *  sent instead of `text`; the template path below still uses `oneLine`. */
+  formatted?: { telegram: { html: string; replyMarkup?: unknown }; plain: string },
 ): Promise<'text' | 'template' | 'skipped_no_template' | 'skipped_no_channel'> {
   if (member.channel === 'telegram') {
     if (!member.telegram_id) return 'skipped_no_channel'
     const { botForAccount } = await import('@/lib/telegram/store')
     const { tgCall } = await import('@/lib/telegram/api')
-    const { toTelegramHtml } = await import('@/lib/telegram/format')
     const bot = await botForAccount(member.account_id)
     if (!bot) return 'skipped_no_channel'
+    if (formatted) {
+      await tgCall(bot.token, 'sendMessage', {
+        chat_id: member.telegram_id, text: formatted.telegram.html, parse_mode: 'HTML', protect_content: true,
+        ...(formatted.telegram.replyMarkup ? { reply_markup: formatted.telegram.replyMarkup } : {}),
+      })
+      return 'text'
+    }
+    const { toTelegramHtml } = await import('@/lib/telegram/format')
     await tgCall(bot.token, 'sendMessage', { chat_id: member.telegram_id, text: toTelegramHtml(text), parse_mode: 'HTML', protect_content: true })
     return 'text'
   }
@@ -96,7 +108,7 @@ export async function sendToAdmin(
   }
   const accessToken = decrypt(config.access_token)
   if (withinServiceWindow(member.last_inbound_at, now)) {
-    await sendTextMessage({ phoneNumberId: config.phone_number_id, accessToken, to: member.phone_normalized, text })
+    await sendTextMessage({ phoneNumberId: config.phone_number_id, accessToken, to: member.phone_normalized, text: formatted?.plain ?? text })
     return 'text'
   }
   // Outside WhatsApp's 24-hour window: only an approved template may go.
@@ -161,7 +173,15 @@ async function sweepAdminChatBriefsRun(now: Date = new Date()): Promise<{ briefs
               const weekly = await weeklyDigestFor({ accountId: settings.account_id, userId: member.user_id, localDate: local.date, timeZone: zone, now, cache: digestCache })
               const brief = composeBrief(stats, settings.keyword)
               const text = weekly ? [brief, weekly].join('\n\n') : brief
-              const how = await sendToAdmin(member, settings, text, briefOneLine(stats), now)
+              const f = formatAlert(briefAlert(stats, settings.keyword))
+              // The weekly report is already written text: appended after the brief, converted for Telegram.
+              const formatted = weekly
+                ? {
+                    telegram: { ...f.telegram, html: `${f.telegram.html}\n\n${(await import('@/lib/telegram/format')).toTelegramHtml(weekly)}` },
+                    plain: `${f.whatsapp.plain}\n\n${weekly}`,
+                  }
+                : { telegram: f.telegram, plain: f.whatsapp.plain }
+              const how = await sendToAdmin(member, settings, text, briefOneLine(stats), now, formatted)
               if (how === 'text' || how === 'template') briefs++
               await writeAudit({ accountId: settings.account_id, event: 'brief_sent', memberId: member.id, detail: { how, date: stats.date, weekly: Boolean(weekly) } })
             }
@@ -176,7 +196,8 @@ async function sweepAdminChatBriefsRun(now: Date = new Date()): Promise<{ briefs
                 data: { last_alert_at: now },
               })
               if (claimed.count > 0) {
-                const how = await sendToAdmin(member, settings, alertText(waiting, settings.keyword), alertOneLine(waiting), now)
+                const w = formatAlert(waitingAlert(waiting, settings.keyword, appLink('/inbox')))
+                const how = await sendToAdmin(member, settings, alertText(waiting, settings.keyword), alertOneLine(waiting), now, { telegram: w.telegram, plain: w.whatsapp.plain })
                 if (how === 'text' || how === 'template') alerts++
                 await writeAudit({ accountId: settings.account_id, event: 'alert_sent', memberId: member.id, detail: { how, waiting } })
               }
