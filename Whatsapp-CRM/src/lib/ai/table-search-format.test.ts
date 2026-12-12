@@ -34,8 +34,10 @@ describe('a long row is readable on a phone', () => {
     expect(line).not.toMatch(/N\/A|\bNA\b|S\. No/)
   })
 
+  // Owner changed this on 2026-12-12 (approved test change): full rows only
+  // when the customer asks for details — so the layout is checked there.
   it('a list of long rows has a blank line between people', () => {
-    const out = searchTable([doctors], { table: 'Doctors' }, '2026-12-06')
+    const out = searchTable([doctors], { table: 'Doctors', details: true }, '2026-12-06')
     if (out.kind !== 'records') throw new Error(out.kind)
     expect(out.list).toContain('12:30PM\n\n- *Dr. Harikumar G*')
   })
@@ -73,8 +75,10 @@ describe('several long rows: short list, then offer more', () => {
     expect(out.how_to_show).toMatch(/offer|more about/i)
   })
 
+  // Owner changed this on 2026-12-12 (approved test change): one match is
+  // brief too; every detail when the customer asks (details: true).
   it('one match shows every detail', () => {
-    const out = searchTable([more], { table: 'Doctors', words: 'Harikumar' }, '2026-12-06')
+    const out = searchTable([more], { table: 'Doctors', words: 'Harikumar', details: true }, '2026-12-06')
     if (out.kind !== 'records') throw new Error(out.kind)
     expect(out.records[0].line).toContain('WEDNESDAY: 08:30AM TO 12:30PM')
   })

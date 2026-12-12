@@ -404,6 +404,10 @@ const TOOLS: Record<string, CustomerToolImpl> = {
           words: { type: SchemaType.STRING, description: 'Words to find anywhere in a row, such as a name.' },
           upcoming_only: { type: SchemaType.BOOLEAN, description: 'Only rows whose date is today or later.' },
           limit: { type: SchemaType.INTEGER, description: 'Rows to return, at most 25. Default 10.' },
+          details: {
+            type: SchemaType.BOOLEAN,
+            description: 'true only when the customer asked for the full details or timings of a specific item. Otherwise leave out: long rows come back brief, so you can ask which one they want.',
+          },
         },
         required: ['table'],
       },
@@ -642,8 +646,19 @@ const TOOLS: Record<string, CustomerToolImpl> = {
             : null
           const origin = await leadOrigin({ accountId: ctx.accountId, contactId: ctx.contactId, conversationId: ctx.conversationId })
             .catch(() => ({ whatsapp_config_id: null, ad_id: null }))
-          lead = await prisma.lead
-            .create({
+          // Same per-contact lock as ai-detect and Lead AI make-lead: an
+          // open lead another path made meanwhile is used, not doubled.
+          const sel = { id: true, title: true, assigned_to: true, status: true, ai_suggested: true } as const
+          const made = await prisma
+            .$transaction(async (tx) => {
+              await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`lead-for-contact:${ctx.accountId}:${ctx.contactId}`}))`
+              const open = await tx.lead.findFirst({
+                where: { account_id: ctx.accountId, contact_id: ctx.contactId, status: { not: 'closed' } },
+                orderBy: { created_at: 'desc' },
+                select: sel,
+              })
+              if (open) return { lead: open, created: false }
+              const row = await tx.lead.create({
               data: {
                 account_id: ctx.accountId,
                 user_id: contact.user_id,
@@ -659,14 +674,17 @@ const TOOLS: Record<string, CustomerToolImpl> = {
                 ai_reviewed_at: new Date(),
                 ai_review_result: 'auto_accepted',
               },
-              select: { id: true, title: true, assigned_to: true, status: true, ai_suggested: true },
+              select: sel,
+              })
+              return { lead: row, created: true }
             })
             .catch((err) => {
               console.error('[schedule_callback] lead not opened:', err instanceof Error ? err.message : err)
               return null
             })
-          leadCreated = Boolean(lead)
-          if (lead) {
+          lead = made?.lead ?? null
+          leadCreated = Boolean(made?.created)
+          if (lead && leadCreated) {
             void agentRecordWritten(ctx.accountId, auditOf(ctx), {
               tool: 'schedule_callback', op: 'create', target: { type: 'lead', id: lead.id },
               fields: ['status', 'source'],

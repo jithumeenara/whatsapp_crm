@@ -89,6 +89,8 @@ export interface SearchArgs {
   words?: unknown
   upcoming_only?: unknown
   limit?: unknown
+  /** true: every column of each row (the customer asked for one item's details). */
+  details?: unknown
 }
 
 export interface FoundRecord {
@@ -290,21 +292,35 @@ function wordsOf(text: string): string[] {
   return norm(text).split(/[^\p{L}\p{M}\p{N}]+/u).filter((w) => Array.from(w).length > 1)
 }
 
+/**
+ * `needle` appears in `h` starting at the beginning of a word. Not just
+ * anywhere: "neurology" holds the letters "urology", and a customer asking
+ * for the urologist got the neurologist first (Hospital, 2026-12-12).
+ * A word's start still matches — "cardio" finds "Cardiology".
+ */
+function hasFromWordStart(h: string, needle: string): boolean {
+  if (!needle) return false
+  for (let i = h.indexOf(needle); i !== -1; i = h.indexOf(needle, i + 1)) {
+    if (i === 0 || !/[\p{L}\p{M}\p{N}]/u.test(h[i - 1])) return true
+  }
+  return false
+}
+
 function textHas(haystack: string, needle: string): boolean {
   const h = norm(haystack)
   const n = norm(needle)
   if (!n) return true
-  if (h.includes(n)) return true
+  if (hasFromWordStart(h, n)) return true
   // Every word of the value, in either script: "ഗോൾഡ് ലോൺ" finds "Gold loan".
   const words = wordsOf(n)
   return (
     words.length > 0 &&
     words.every(
       (w) =>
-        h.includes(w) ||
+        hasFromWordStart(h, w) ||
         // "programmes" finds "Programme".
-        (/^[a-z]{5,}$/.test(w) && h.includes(w.replace(/(es|s)$/, ''))) ||
-        englishFor(w).some((e) => h.includes(e)),
+        (/^[a-z]{5,}$/.test(w) && hasFromWordStart(h, w.replace(/(es|s)$/, ''))) ||
+        englishFor(w).some((e) => hasFromWordStart(h, e)),
     )
   )
 }
@@ -550,8 +566,11 @@ export function searchTable(
   // choice for phone screens; one match still shows everything.
   const asked = new Set(conditions.filter((c) => c.match === 'has_value').map((c) => c.field.key))
   const shown = rows.slice(0, limit)
-  const short =
-    asked.size > 0 && shown.length > 1 && shown.some((r) => renderRow(table, r).line.includes('\n'))
+  // Long rows (a doctor with qualification and seven days of timings) are
+  // brief unless the customer asked for one item's details: a wall of text
+  // on a phone loses the customer (Hospital owner, 2026-12-12).
+  const details = args.details === true
+  const short = !details && shown.some((r) => renderRow(table, r).line.includes('\n'))
   const view: ShortView | undefined = short
     ? { asked, known: new Set(conditions.filter((c) => c.match !== 'has_value').map((c) => c.field.key)) }
     : undefined
@@ -565,7 +584,13 @@ export function searchTable(
     records,
     // Rows shown one detail per line get a blank line between them.
     list: records.map((r) => `- ${r.line}`).join(records.some((r) => r.line.includes('\n')) ? '\n\n' : '\n'),
-    how_to_show: `Write ${RECORDS_PLACEHOLDER} on its own line where these should appear; it is replaced with these exact lines. Do not retype names, dates or amounts.${short ? ' Only the main details are shown: after the list, offer to tell more about any one of them.' : ''}`,
+    how_to_show: `Write ${RECORDS_PLACEHOLDER} on its own line where these should appear; it is replaced with these exact lines. Do not retype names, dates or amounts.${
+      !short
+        ? ''
+        : records.length > 1
+          ? ' Only the names and a main detail are shown. Keep the reply short: after the list, ask which one they want, or offer the timings/details — then search again with details: true for that one.'
+          : ' Only the main detail is shown. Keep the reply short and conversational: offer the timings/details, and search again with details: true if they want them.'
+    }`,
   }
 
   if (rows.length === 0) {
