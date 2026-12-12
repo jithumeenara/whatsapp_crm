@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server"
 import { contentMatchesType } from "@/lib/files/account-files"
+import { cleanUploadedImage, ImageRejected } from "@/lib/media/clean-image"
 import { explainMetaError } from "@/lib/meta/social-messaging"
 import { requireRole, toErrorResponse } from "@/lib/auth/account"
 import { checkRateLimit, rateLimitResponse, RATE_LIMITS } from '@/lib/rate-limit'
@@ -49,9 +50,16 @@ export async function POST(req: NextRequest) {
     }
 
     // The real type, from the bytes — the browser's label is not trusted.
-    const bytes = Buffer.from(await file.arrayBuffer())
+    let bytes = Buffer.from(await file.arrayBuffer())
     if (!contentMatchesType(file.type, bytes)) {
       return NextResponse.json({ error: "This file is not a real PNG, JPG or WebP picture." }, { status: 400 })
+    }
+
+    try {
+      bytes = await cleanUploadedImage(bytes, file.type)
+    } catch (err) {
+      if (err instanceof ImageRejected) return NextResponse.json({ error: err.message }, { status: 400 })
+      throw err
     }
 
     const metaForm = new FormData()

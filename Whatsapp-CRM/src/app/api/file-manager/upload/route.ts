@@ -6,6 +6,7 @@ import { checkRateLimit, rateLimitResponse, RATE_LIMITS } from '@/lib/rate-limit
 import { audit, auditCtx } from "@/lib/audit";
 import { prisma } from "@/lib/db";
 import { contentMatchesType, extensionFor } from "@/lib/files/account-files";
+import { cleanUploadedImage, ImageRejected } from "@/lib/media/clean-image";
 import { scanCallbackUrl } from "@/lib/files/scan-signature";
 import { randomUUID } from "crypto";
 
@@ -66,10 +67,20 @@ export async function POST(req: NextRequest) {
         continue;
       }
 
-      const bytes = Buffer.from(await file.arrayBuffer());
+      let bytes = Buffer.from(await file.arrayBuffer());
       if (!contentMatchesType(file.type, bytes)) {
         errors.push({ name: file.name, error: "Not what its type says — choose the original file" });
         continue;
+      }
+      // Pixels only: no metadata, nothing hidden after the picture's end.
+      if (file.type.startsWith("image/")) {
+        try {
+          bytes = await cleanUploadedImage(bytes, file.type);
+        } catch (err) {
+          if (!(err instanceof ImageRejected)) throw err;
+          errors.push({ name: file.name, error: err.message });
+          continue;
+        }
       }
 
       const ext = extname(file.name) || "";
@@ -90,7 +101,7 @@ export async function POST(req: NextRequest) {
           file_path: filePath,
           url,
           mime_type: file.type,
-          size: file.size,
+          size: bytes.length,
           file_category: category,
           scan_status: "pending",
         },

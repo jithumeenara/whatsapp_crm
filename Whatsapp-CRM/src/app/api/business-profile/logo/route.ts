@@ -5,6 +5,7 @@ import { auditCtx } from '@/lib/audit'
 import { auditConfigChange } from '@/lib/audit/config-change'
 import { checkRateLimit, rateLimitResponse } from '@/lib/rate-limit'
 import { contentMatchesType, readAccountFile, saveAccountFile } from '@/lib/files/account-files'
+import { cleanUploadedImage, ImageRejected } from '@/lib/media/clean-image'
 import { imageProblem } from '@/lib/files/image-size'
 import { pdfkitProblem } from '@/lib/reports/pdf/logo-check'
 
@@ -37,7 +38,7 @@ export async function POST(req: Request) {
     if (!TYPES.has(file.type)) return bad('The logo must be a PNG or JPEG image.')
     if (file.size > MAX_BYTES) return bad('The logo must be 2 MB or smaller.', 413)
 
-    const bytes = Buffer.from(await file.arrayBuffer())
+    let bytes = Buffer.from(await file.arrayBuffer())
     if (bytes.length > MAX_BYTES) return bad('The logo must be 2 MB or smaller.', 413)
     // What the file really is, from its first bytes.
     if (!contentMatchesType(file.type, bytes)) return bad('That file is not a real PNG or JPEG image.')
@@ -45,6 +46,13 @@ export async function POST(req: Request) {
     // and corrupt data would crash the PDF writer later (see image-size.ts).
     const problem = imageProblem(file.type, bytes) ?? pdfkitProblem(bytes)
     if (problem) return bad(problem)
+    // Pixels only: no metadata, nothing hidden after the end of the picture.
+    try {
+      bytes = await cleanUploadedImage(bytes, file.type)
+    } catch (err) {
+      if (err instanceof ImageRejected) return bad(err.message)
+      throw err
+    }
 
     const saved = await saveAccountFile({ accountId: ctx.accountId, name: 'business-logo', mime: file.type, bytes })
     await prisma.accountReportProfile.upsert({

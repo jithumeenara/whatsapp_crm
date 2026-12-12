@@ -7,6 +7,7 @@ import { checkRateLimit, rateLimitResponse, RATE_LIMITS } from '@/lib/rate-limit
 import { audit, auditCtx } from "@/lib/audit";
 import { prisma } from "@/lib/db";
 import { contentMatchesType, extensionFor } from "@/lib/files/account-files";
+import { cleanUploadedImage, ImageRejected } from "@/lib/media/clean-image";
 
 const UPLOADS_DIR = join(process.cwd(), "uploads");
 
@@ -79,11 +80,22 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "File exceeds 16 MB limit" }, { status: 400 });
     }
 
-    const bytes = Buffer.from(await file.arrayBuffer());
+    let bytes = Buffer.from(await file.arrayBuffer());
     // The type a browser declares is the uploader's word; the first bytes
     // are the file's. A program renamed photo.jpg stops here.
     if (!contentMatchesType(file.type, bytes)) {
       return NextResponse.json({ error: "This file is not what its type says. Choose the original file." }, { status: 400 });
+    }
+
+    // A picture is stored as pixels only: no GPS/camera/owner metadata, nothing
+    // hidden after its end. Never larger than what was sent.
+    if (file.type.startsWith("image/")) {
+      try {
+        bytes = await cleanUploadedImage(bytes, file.type);
+      } catch (err) {
+        if (err instanceof ImageRejected) return NextResponse.json({ error: err.message }, { status: 400 });
+        throw err;
+      }
     }
 
     const ext = extname(file.name) || "";
@@ -108,7 +120,7 @@ export async function POST(req: NextRequest) {
         file_path: join(accountDir, storedName),
         url: publicUrl,
         mime_type: file.type,
-        size: file.size,
+        size: bytes.length,
         file_category: category,
         scan_status: "ok",
       },
@@ -117,7 +129,7 @@ export async function POST(req: NextRequest) {
     await audit(auditCtx(req, ctx), {
       action: "file.uploaded",
       target: { type: "file", id: record.id, label: file.name },
-      meta: { mime_type: file.type, size: file.size },
+      meta: { mime_type: file.type, size: bytes.length },
     });
     return NextResponse.json({ url: publicUrl, filename: storedName, id: record.id });
   } catch (err) {
