@@ -19,6 +19,7 @@ import { failureText } from '@/lib/whatsapp/meta-error-codes'
 import { applyVerifyWhatsAppStatus } from '@/lib/verify/wa-status'
 import { runAutomationsForTrigger } from '@/lib/automations/engine'
 import { autoReplyToMessage } from '@/lib/ai/auto-reply'
+import { logAutoReplyOutcome } from '@/lib/ai/auto-reply-log'
 import { sendNewContactAlert } from '@/lib/contacts/new-contact-alert'
 import { dispatchInboundToFlows } from '@/lib/flows/engine'
 import { isCsatReply, recordFeedback } from '@/lib/ai/csat'
@@ -59,20 +60,6 @@ import {
   warnBsuidOnlyOnce,
   type Bsuid,
 } from '@/lib/whatsapp/bsuid'
-
-/** Why nothing was sent, in words rather than a reason code. These are
- *  read by whoever is looking at pm2 logs asking why a customer got no
- *  answer, which is rarely the person who wrote the code. */
-const AUTO_REPLY_HINTS: Record<string, string> = {
-  skipped_disabled: ' — "Answer messages no chatbot matched" is off in the Chatbots page.',
-  skipped_channel: ' — this channel is not in the auto-reply channel list.',
-  skipped_agent_active:
-    ' — the conversation is assigned to an agent, who is expected to answer it. Unassign it to let the assistant take over again.',
-  skipped_turn_limit: ' — the per-conversation reply limit was reached; it handed over instead.',
-  skipped_budget: " — this month's AI budget (Settings → AI Config → Usage) is used up; it handed over instead.",
-  skipped_no_message: ' — the message had no text to answer (an unreadable voice note, or media with no caption).',
-  failed: ' — the send or a database read failed; see the error above.',
-}
 
 interface WhatsAppMessage {
   id: string
@@ -1536,15 +1523,8 @@ async function processMessage(
           // and the only way to tell them apart was reading the
           // database. A customer waiting for an answer that is never
           // coming is worth one log line.
-          .then((outcome) => {
-            if (outcome === 'replied' || outcome === 'handed_off' || outcome === 'asked_to_confirm') {
-              console.log(`[ai-auto-reply] ${outcome} on ${conversation.id}`)
-            } else {
-              console.warn(
-                `[ai-auto-reply] no reply sent on ${conversation.id}: ${outcome}${AUTO_REPLY_HINTS[outcome] ?? ''}`,
-              )
-            }
-          })
+          // Same line on every channel (auto-reply-log.ts).
+          .then((outcome) => logAutoReplyOutcome('whatsapp', conversation.id, outcome))
           .catch((err) => console.error('[ai-auto-reply] failed:', err))
       }
     }

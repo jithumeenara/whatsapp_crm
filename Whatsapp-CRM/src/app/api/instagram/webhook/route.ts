@@ -10,6 +10,7 @@ import { isUniqueViolation } from "@/lib/contacts/dedupe"
 import { dispatchInboundToFlows } from "@/lib/flows/engine"
 import { runAutomationsForTrigger } from "@/lib/automations/engine"
 import { autoReplyToMessage } from "@/lib/ai/auto-reply"
+import { logAutoReplyOutcome } from "@/lib/ai/auto-reply-log"
 import { openStoredSecret } from "@/lib/whatsapp/encryption"
 import { maskForLog } from "@/lib/whatsapp/phone-utils"
 import { webhookRejected } from "@/lib/audit/actors"
@@ -717,7 +718,9 @@ async function processIgMessage({
       contactId: contact.id,
       message: replyText,
       channel: 'instagram',
-    }).catch((err) => console.error('[Instagram] AI auto-reply failed:', err instanceof Error ? err.message : err))
+    })
+      .then((outcome) => logAutoReplyOutcome('instagram', conversation.id, outcome))
+      .catch((err) => console.error('[Instagram] AI auto-reply failed:', err instanceof Error ? err.message : err))
   }
 }
 

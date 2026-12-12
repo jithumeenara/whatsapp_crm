@@ -27,6 +27,7 @@ import { runAutomationsForTrigger } from '@/lib/automations/engine'
 import { isContactBlocked, checkForFlood } from '@/lib/whatsapp/spam-guard'
 import { shouldReleaseOnReturn } from '@/lib/agents/presence'
 import { autoReplyToMessage, handOver } from '@/lib/ai/auto-reply'
+import { logAutoReplyOutcome } from '@/lib/ai/auto-reply-log'
 import { websiteAiLimitReached } from './ai-allowance'
 import { tellHandover } from '@/lib/ai/team-hours'
 import { autoCreateLead } from '@/lib/leads/auto-create'
@@ -327,11 +328,7 @@ async function react(args: {
       message: args.text,
       channel: WEBSITE_CHANNEL,
     })
-    if (outcome === 'replied' || outcome === 'handed_off') {
-      console.log(`[ai-auto-reply] ${outcome} on ${conversation.id}`)
-    } else {
-      console.warn(`[ai-auto-reply] no reply sent on ${conversation.id}: ${outcome}`)
-    }
+    logAutoReplyOutcome('website', conversation.id, outcome)
     if (outcome === 'handed_off') {
       pushVisitorStatus(conversation.id, { status: 'pending', with_team: true })
     }

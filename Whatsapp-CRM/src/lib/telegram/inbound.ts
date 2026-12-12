@@ -27,6 +27,7 @@ import { runAutomationsForTrigger } from '@/lib/automations/engine'
 import { isContactBlocked, checkForFlood } from '@/lib/whatsapp/spam-guard'
 import { shouldReleaseOnReturn } from '@/lib/agents/presence'
 import { autoReplyToMessage } from '@/lib/ai/auto-reply'
+import { logAutoReplyOutcome } from '@/lib/ai/auto-reply-log'
 import { autoCreateLead } from '@/lib/leads/auto-create'
 import { normalizePhone } from '@/lib/whatsapp/phone-utils'
 import { findExistingContact } from '@/lib/contacts/dedupe'
@@ -486,5 +487,5 @@ async function react(bot: LiveBot, thread: Thread, msg: { text: string; key: str
     message: msg.text,
     channel: TELEGRAM_CHANNEL,
   })
-  if (outcome !== 'replied' && outcome !== 'handed_off') console.warn(`[ai-auto-reply] no reply sent on ${conversation.id}: ${outcome}`)
+  logAutoReplyOutcome('telegram', conversation.id, outcome)
 }

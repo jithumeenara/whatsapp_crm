@@ -40,6 +40,7 @@ import { recordAiUsage } from './usage'
 import { speak } from './speech'
 import { hasUnspeakableDetail } from './tts'
 import { retryOnce, splitForVoice, voiceSpokenLimit } from './voice-split'
+import { showTypingOnChannel } from './channel-typing'
 import { getProviderKeys } from './providers/registry'
 import { alertHandover } from './handover-alert-send'
 import { promisesPerson } from './promise-person'
@@ -238,6 +239,14 @@ async function runAutoReply(args: AutoReplyArgs): Promise<AutoReplyOutcome> {
       accountId: args.accountId,
       conversationId: args.conversationId,
       providerMessageId: args.providerMessageId,
+    })
+  } else if (args.channel !== 'whatsapp') {
+    // Instagram, Messenger, Telegram: the same "typing…" (channel-typing.ts).
+    void showTypingOnChannel({
+      accountId: args.accountId,
+      conversationId: args.conversationId,
+      contactId: args.contactId,
+      channel: args.channel,
     })
   }
 
