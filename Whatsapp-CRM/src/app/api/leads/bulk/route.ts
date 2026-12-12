@@ -34,15 +34,7 @@ import { LEAD_STATUSES } from '@/lib/leads/statuses'
  *  right answer is a filter, not a longer list of ids. */
 const MAX_IDS = 200
 
-const STATUSES = new Set([
-  'new',
-  'open',
-  'call_not_connected',
-  'visited',
-  'appointment_fixed',
-  'follow_up',
-  'closed',
-])
+const STATUSES: ReadonlySet<string> = new Set(LEAD_STATUSES)
 
 interface BulkBody {
   ids?: unknown
