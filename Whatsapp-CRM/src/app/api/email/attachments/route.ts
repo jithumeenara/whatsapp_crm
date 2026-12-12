@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server'
 import { requireRole, toErrorResponse } from '@/lib/auth/account'
-import { checkRateLimit, rateLimitResponse } from '@/lib/rate-limit'
+import { checkRateLimit, rateLimitResponse, RATE_LIMITS } from '@/lib/rate-limit'
 import { contentMatchesType, isAllowedMime, saveAccountFile } from '@/lib/files/account-files'
 import { audit, auditCtx } from '@/lib/audit'
 
@@ -46,6 +46,9 @@ export async function POST(req: Request) {
 
   const limited = checkRateLimit(`email-attach:${ctx.userId}`, LIMIT)
   if (!limited.success) return rateLimitResponse(limited)
+  // And the per-minute allowance every upload route shares.
+  const perMinute = checkRateLimit(`upload:${ctx.userId}`, RATE_LIMITS.upload)
+  if (!perMinute.success) return rateLimitResponse(perMinute)
 
   const declared = Number(req.headers.get('content-length') ?? '0')
   if (declared > MAX_BYTES + 64 * 1024) {

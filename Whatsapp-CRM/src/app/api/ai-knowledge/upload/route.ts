@@ -36,6 +36,9 @@ export async function POST(req: Request) {
   }
   const limited = checkRateLimit(`ai-batch:${ctx.accountId}`, RATE_LIMITS.aiBatch)
   if (!limited.success) return rateLimitResponse(limited)
+  // Also per person per minute, like every upload (the line above is the account's AI bill).
+  const uploadLimit = checkRateLimit(`upload:${actor.userId}`, RATE_LIMITS.upload)
+  if (!uploadLimit.success) return rateLimitResponse(uploadLimit)
 
   const config = await prisma.aiConfig.findUnique({
     where: { account_id: ctx.accountId },

@@ -102,8 +102,8 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     if (!guard.ok) return NextResponse.json(guard.body, { status: guard.status })
 
     const { table, accountId } = guard
-    // Imports are heavy (a whole sheet parsed): per workspace, like uploads.
-    const importLimit = checkRateLimit(`upload:import:${accountId}`, RATE_LIMITS.upload)
+    // Imports are heavy (a whole sheet parsed): per person, like every upload.
+    const importLimit = checkRateLimit(`upload:${guard.ctx.userId}`, RATE_LIMITS.upload)
     if (!importLimit.success) return rateLimitResponse(importLimit)
     const dataFields = table.fields.filter(
       (f) => !['section_header', 'html_block', 'hidden', 'signature', 'file', 'image'].includes(f.field_type),
