@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
  * A list of people uploaded as a file (a CSV or Excel export of phone numbers
  * or emails) was saved as a 'document' for customers, and the people-data
  * guard only looked at sheet and table entries. So the list could be quoted
- * to a customer. Uploads get the same check now.
+ * to a customer. Uploads and pasted text get the same check now.
  */
 
 const h = vi.hoisted(() => ({ items: [] as Array<Record<string, unknown>> }))
@@ -45,9 +45,13 @@ describe('uploaded files that are lists of people', () => {
     expect(staff.documents.map((d) => d.id).sort()).toEqual(['fees', 'people-csv'])
   })
 
-  it('a pasted text entry is left as it was (the guard is for uploads)', async () => {
-    h.items = [doc('pasted', null, PEOPLE)]
+  // Owner decision 2026-12-12: a list of people pasted in by hand is held
+  // back from customers too (it used to be left as it was).
+  it('a pasted list of people is held back from customers too, staff still see it', async () => {
+    h.items = [doc('pasted', null, PEOPLE), doc('notes', null, 'Office open 9 to 5. Call 0484 2345678 for help.')]
     const customer = await loadKnowledge('cfg-people-3', 'customer')
-    expect(customer.documents.map((d) => d.id)).toEqual(['pasted'])
+    expect(customer.documents.map((d) => d.id)).toEqual(['notes'])
+    const staff = await loadKnowledge('cfg-people-4', 'all')
+    expect(staff.documents.map((d) => d.id).sort()).toEqual(['notes', 'pasted'])
   })
 })
