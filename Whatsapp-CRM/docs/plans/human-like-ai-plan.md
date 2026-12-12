@@ -50,6 +50,22 @@ The owner confirmed that ACSTI and Hospital have all channels ticked in AI setti
   - Measure the extra delay first, and tell the owner if it is noticeable.
 - Keep the voice split as it is: one or two sentences spoken, the rest sent as text.
 
+## 5. Handover promise is always kept (must, on every channel)
+
+This applies whenever the AI tells a customer that a person will contact them, for example "Our agent will contact you shortly".
+
+- **Alert the team, every time.**
+  - Send the handover alert to every connected alert channel: Telegram alert numbers and WhatsApp alert numbers.
+  - Also send it as an in-app and push notification to the agents. That means the assigned agent, or the team when nobody is assigned.
+  - A promise with no alert must never happen. Test every path that promises a person, including the ones where the AI only says it in the reply text (`promised_contact`).
+- **Inside working hours:** say an agent will contact them shortly.
+- **Outside working hours:**
+  - State the hours plainly, from the account's working hours in the business time zone. For example: "Our team works from 9 AM to 6 PM; we will call you then."
+  - Then ask which time within those hours suits them.
+  - Their answer becomes a call-back follow-up at that time (`schedule_callback`), assigned and alerted like any other.
+- Reuse what exists: `alertHandover`, `team-hours` handover, `schedule_callback`, and the per-member alerts once WEBb's 1c lands. Check each one end to end before adding anything new.
+- **Night-time wording:** waiting for the owner to finish this part.
+
 ## Rules for the build
 
 - Write a test first for each behaviour.
