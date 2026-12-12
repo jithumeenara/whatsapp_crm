@@ -32,7 +32,9 @@ import { prisma } from '@/lib/db'
  * A branch directory with five numbers is held back too — being wrong
  * that way costs an answer, the other way costs people's numbers.
  */
-const PHONE = /(?<![\d+])(?:\+?91[\s-]?|0)?[6-9]\d{4}[\s-]?\d{5}(?!\d)|\+\d{1,3}[\s-]?\d{6,12}(?!\d)/g
+const PHONE = /(?<![\d+])\+?\d(?:[ \t .-]?\d){9,12}(?!\d)/g
+/** A run of 10 to 13 digits with up to three separators (space, dot, dash) inside is one phone number. */
+const MAX_PHONE_SEPARATORS = 3
 const EMAIL = /[\w.+-]+@[\w-]+\.[\w.-]+/g
 export const CONTACT_LIST_THRESHOLD = 5
 
@@ -40,7 +42,10 @@ export function looksLikeContactList(text: string | null | undefined): boolean {
   if (!text) return false
   const seen = new Set<string>()
   for (const m of text.matchAll(PHONE)) {
-    seen.add(m[0].replace(/\D/g, '').slice(-10))
+    const digits = m[0].replace(/\D/g, '')
+    const separators = m[0].length - digits.length - (m[0].startsWith('+') ? 1 : 0)
+    if (digits.length < 10 || digits.length > 13 || separators > MAX_PHONE_SEPARATORS) continue
+    seen.add(digits.slice(-10))
     if (seen.size >= CONTACT_LIST_THRESHOLD) return true
   }
   for (const m of text.matchAll(EMAIL)) {

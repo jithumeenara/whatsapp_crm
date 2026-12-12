@@ -180,7 +180,9 @@ export async function loadKnowledge(
     // A sheet or table that reads as a list of people — one phone number
     // or email per row — is held back the same way, and so is an uploaded
     // file (a CSV or Excel export) that reads like one.
-    if (audience === 'customer' && (item.kind === 'sheet' || item.kind === 'database' || item.source === 'upload') && looksLikeContactList(item.content)) {
+    // Every kind except a Q&A pair (written one at a time). A document typed in
+    // by hand is the one other exception: it is staff's own text, not an import.
+    if (audience === 'customer' && item.kind !== 'qa' && (item.kind !== 'document' || item.source === 'upload') && looksLikeContactList(item.content)) {
       people.add(item.id)
       continue
     }

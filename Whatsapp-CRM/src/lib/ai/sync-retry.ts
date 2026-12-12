@@ -89,6 +89,40 @@ export async function loadRetryRows(ids: string[]): Promise<Map<string, RetryRow
   return out
 }
 
+/** How long a claimed entry is left alone while its runner fetches it. A runner that dies frees it after this. */
+export const CLAIM_LEASE_MS = 15 * MIN
+
+/**
+ * Take a failed entry before fetching it, so the hourly sweep and the ten-minute retry
+ * cannot both read the same source at once. One conditional update: it moves the retry
+ * time ahead only while the record still says what this runner saw (same attempts,
+ * time already come), and only one runner gets "1 row changed". An entry with no record
+ * is claimed by inserting one. A server without the table claims nothing and fetches, as before.
+ */
+export async function claimRetry(item: { id: string; account_id: string }, row: RetryRow | undefined, now: Date): Promise<boolean> {
+  const lease = new Date(now.getTime() + CLAIM_LEASE_MS)
+  try {
+    const changed = row
+      ? await prisma.$executeRaw(Prisma.sql`
+          UPDATE knowledge_sync_retries
+          SET next_retry_at = ${lease}::timestamptz, updated_at = now()
+          WHERE item_id = ${item.id}::uuid
+            AND attempts = ${row.attempts}::int
+            AND next_retry_at IS NOT NULL
+            AND next_retry_at <= ${now}::timestamptz
+        `)
+      : await prisma.$executeRaw(Prisma.sql`
+          INSERT INTO knowledge_sync_retries (item_id, account_id, attempts, next_retry_at, updated_at)
+          VALUES (${item.id}::uuid, ${item.account_id}::uuid, 0::int, ${lease}::timestamptz, now())
+          ON CONFLICT (item_id) DO NOTHING
+        `)
+    return Number(changed) > 0
+  } catch (err) {
+    console.warn('[knowledge-retry] entry not claimed, fetching anyway:', err instanceof Error ? err.message : err)
+    return true
+  }
+}
+
 export async function saveFailure(item: { id: string; account_id: string }, attempts: number, next: Date | null): Promise<void> {
   try {
     await prisma.$executeRaw(Prisma.sql`

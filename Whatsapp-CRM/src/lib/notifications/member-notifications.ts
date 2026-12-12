@@ -48,10 +48,15 @@ export function encodeCursor(createdAt: string, id: string): string {
 /** 2026-12-07T10:00:00Z, with up to six fractional digits. */
 const CURSOR_TIME_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?Z$/
 
+/** JavaScript rolls 31 February over to March; a real date prints back as it was written. */
+function sameCalendarMoment(at: string): boolean {
+  return new Date(at).toISOString().slice(0, 19) === at.slice(0, 19)
+}
+
 export function decodeCursor(raw: unknown): { at: string; id: string } | null {
   if (typeof raw !== 'string') return null
   const [at, id] = raw.split('|')
-  if (!at || !CURSOR_TIME_RE.test(at) || Number.isNaN(new Date(at).getTime()) || !id || !UUID_RE.test(id)) return null
+  if (!at || !CURSOR_TIME_RE.test(at) || Number.isNaN(new Date(at).getTime()) || !sameCalendarMoment(at) || !id || !UUID_RE.test(id)) return null
   return { at, id }
 }
 

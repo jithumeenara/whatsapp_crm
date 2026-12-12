@@ -48,7 +48,7 @@ import { serializeChatbot } from './chatbot-source'
 import { saveSheetSync, summarizeTextChange } from './sheet-rows'
 import { invalidateKnowledge } from './knowledge-store'
 import { geminiCredentials } from './providers/registry'
-import { clearRetry, failedItemReady, failureMessage, loadRetryRows, nextAfterFailure, saveFailure } from './sync-retry'
+import { claimRetry, clearRetry, failedItemReady, failureMessage, loadRetryRows, nextAfterFailure, saveFailure } from './sync-retry'
 
 const WEBSITE_RESYNC_AFTER_MS = 24 * 60 * 60 * 1000
 /** Sheets are cheap to read and are edited far more often than a
@@ -200,6 +200,12 @@ async function sweepWebsiteKnowledgeRun(opts: { onlyFailed?: boolean } = {}): Pr
   result.checked = picked.length
 
   for (const item of picked) {
+    // A failed entry may be on the other runner's list too (hourly sweep and ten-minute retry):
+    // whoever claims it first fetches it, the other leaves it.
+    if (item.status === 'failed' && !(await claimRetry(item, retryRows.get(item.id), now))) {
+      result.checked--
+      continue
+    }
     try {
       let fresh: string
       /** What changed, for a sheet (rows) or a website (characters). */
