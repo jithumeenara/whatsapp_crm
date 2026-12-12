@@ -23,6 +23,7 @@ function dismissedRecently(): boolean {
 
 export function TelegramLinkBanner() {
   const [show, setShow] = useState(false)
+  const [broken, setBroken] = useState(false)
 
   useEffect(() => {
     if (dismissedRecently()) return
@@ -30,8 +31,13 @@ export function TelegramLinkBanner() {
     void (async () => {
       try {
         const res = await apiFetch("/api/me/telegram-link", { cache: "no-store" })
-        const body = (await res.json()) as { status?: string; bot_connected?: boolean }
-        if (!cancelled) setShow(body.bot_connected === true && body.status !== "linked")
+        const body = (await res.json()) as { status?: string; bot_connected?: boolean; last_error?: string | null }
+        // Not connected, or connected but broken (the member blocked the bot): either way their alerts are not arriving.
+        const isBroken = body.status === "linked" && Boolean(body.last_error)
+        if (!cancelled) {
+          setBroken(isBroken)
+          setShow(body.bot_connected === true && (body.status !== "linked" || isBroken))
+        }
       } catch (err) {
         // A reminder is a courtesy: no message on a failed check, but the console keeps the reason.
         console.error("[telegram-link-banner] check failed", err)
@@ -58,11 +64,11 @@ export function TelegramLinkBanner() {
       <div className="flex items-center gap-3 rounded-xl border border-indigo-100 bg-indigo-50 px-3 py-2 text-[12.5px] text-indigo-900" role="region" aria-label="Connect Telegram for lead alerts">
         <BellRing className="size-4 shrink-0 text-indigo-600" aria-hidden="true" />
         <p className="min-w-0 flex-1 break-words">
-          <span className="font-semibold">Get your lead alerts on Telegram.</span>{" "}
-          <span className="text-indigo-800/80">A message the moment a lead is given to you.</span>
+          <span className="font-semibold">{broken ? "Your Telegram alerts stopped." : "Get your lead alerts on Telegram."}</span>{" "}
+          <span className="text-indigo-800/80">{broken ? "You blocked the bot or Telegram was reset. Reconnect to get them again." : "A message the moment a lead is given to you."}</span>
         </p>
         <Link href="/settings?tab=members" className="shrink-0 rounded-lg bg-primary px-3 py-1.5 text-[12px] font-semibold text-primary-foreground shadow-sm hover:opacity-90">
-          Connect
+          {broken ? "Reconnect" : "Connect"}
         </Link>
         <button
           type="button"

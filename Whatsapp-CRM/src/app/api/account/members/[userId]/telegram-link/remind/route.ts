@@ -32,20 +32,29 @@ export async function POST(req: Request, { params }: { params: Promise<{ userId:
       return NextResponse.json({ error: 'No Telegram bot is connected yet. Connect one in Settings → Channels → Telegram first.' }, { status: 409 })
     }
     const state = await myTelegramState(ctx.accountId, userId)
-    if (state.status === 'linked') return NextResponse.json({ error: 'This member already has Telegram connected.' }, { status: 409 })
+    // A healthy link needs no reminder. A broken one (the member blocked the bot) does: it asks them to reconnect.
+    const broken = state.status === 'linked' && Boolean(state.last_error)
+    if (state.status === 'linked' && !broken) return NextResponse.json({ error: 'This member already has Telegram connected.' }, { status: 409 })
 
     const day = dayKey(new Date(), await businessTimezone(ctx.accountId))
+    const dedupeKey = `link_reminder:${day}`
+    const already = await prisma.memberNotification.findFirst({ where: { account_id: ctx.accountId, user_id: userId, dedupe_key: dedupeKey }, select: { id: true } }).catch(() => null)
+    if (already) return NextResponse.json({ ok: true, reminded: false, reason: 'duplicate' })
+
     const result = await notifyMember({
       accountId: ctx.accountId,
       userId,
       kind: 'system',
-      title: 'Link your Telegram to get lead alerts',
-      body: 'Open Settings → Members and press Connect Telegram. It takes about a minute.',
+      title: broken ? 'Reconnect your Telegram to get lead alerts' : 'Link your Telegram to get lead alerts',
+      body: broken ? 'Your Telegram stopped receiving alerts. Open Settings → Members and press Reconnect.' : 'Open Settings → Members and press Connect Telegram. It takes about a minute.',
       link: '/settings?tab=members',
-      dedupeKey: `link_reminder:${day}`,
+      dedupeKey,
     })
     await audit(auditCtx(req, ctx), { action: 'member.alert_reminded', target: { type: 'member', id: userId }, meta: { sent: result.stored } })
-    return NextResponse.json({ ok: true, reminded: result.stored })
+    // Nothing stored and not a duplicate (checked above): the member was inactive or the database failed.
+    // notifyMember says "skipped" only when it stored nothing.
+    const reason = !result.stored && result.telegram === 'skipped' ? 'failed' : undefined
+    return NextResponse.json({ ok: true, reminded: result.stored, ...(reason ? { reason } : {}) })
   } catch (err) {
     return toErrorResponse(err)
   }

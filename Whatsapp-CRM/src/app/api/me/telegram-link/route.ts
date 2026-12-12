@@ -2,6 +2,8 @@ import { NextResponse } from 'next/server'
 import QRCode from 'qrcode'
 import { requireRole, toErrorResponse } from '@/lib/auth/account'
 import { audit, auditCtx } from '@/lib/audit'
+import { prisma } from '@/lib/db'
+import { parseWorkingHours } from '@/lib/agents/working-hours'
 import { checkRateLimit, rateLimitResponse } from '@/lib/rate-limit'
 import { ALERT_KINDS, KIND_INFO, isAlertKind, type AlertKind } from '@/lib/notifications/member-alerts'
 import { botUsername, myTelegramState, saveMemberPrefs, startMemberLink, unlinkMember } from '@/lib/notifications/member-telegram'
@@ -26,8 +28,13 @@ const NO_BOT_MESSAGE = "Your business hasn't connected a Telegram bot yet — as
 export async function GET() {
   try {
     const ctx = await requireRole('viewer')
-    const [state, bot] = await Promise.all([myTelegramState(ctx.accountId, ctx.userId), botUsername(ctx.accountId)])
-    return NextResponse.json({ ...state, bot_connected: bot !== null }, { headers: { 'Cache-Control': 'no-store' } })
+    const [state, bot, profile] = await Promise.all([
+      myTelegramState(ctx.accountId, ctx.userId),
+      botUsername(ctx.accountId),
+      prisma.profile.findFirst({ where: { account_id: ctx.accountId, user_id: ctx.userId }, select: { working_hours: true } }).catch(() => null),
+    ])
+    // Quiet hours only do something for a member who has working hours.
+    return NextResponse.json({ ...state, bot_connected: bot !== null, has_working_hours: parseWorkingHours(profile?.working_hours) !== null }, { headers: { 'Cache-Control': 'no-store' } })
   } catch (err) {
     return toErrorResponse(err)
   }

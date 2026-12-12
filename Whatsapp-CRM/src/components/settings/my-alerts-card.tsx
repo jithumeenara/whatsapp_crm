@@ -18,6 +18,7 @@ import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
 import { ErrorBanner } from '@/components/ui/error-banner'
 import { useConfirm } from '@/hooks/use-confirm'
+import { useAuth } from '@/hooks/use-auth'
 import { apiFetch, errorText } from '@/lib/api-fetch'
 import { everyWhileVisible } from '@/lib/visible-interval'
 import { KIND_GROUPS, KIND_INFO, type AlertKind, type LinkStatus } from '@/lib/notifications/member-alerts'
@@ -31,6 +32,8 @@ interface MyState {
   kinds: Record<AlertKind, boolean>
   quiet_outside_hours: boolean
   bot_connected: boolean
+  /** The member has working hours set (quiet hours need them). */
+  has_working_hours?: boolean
 }
 
 interface Connect {
@@ -47,15 +50,16 @@ function mmss(ms: number): string {
 }
 
 /** Owns its own one-second clock, so the rest of the card does not redraw every second. */
-function Countdown({ expiresAt, onExpired }: { expiresAt: string; onExpired: () => void }) {
-  const [left, setLeft] = useState(() => new Date(expiresAt).getTime() - Date.now())
+export function Countdown({ expiresAt, onExpired }: { expiresAt: string; onExpired: () => void }) {
+  // The last tick of the clock; the time left is worked out from it, so a renewed link (a new
+  // expiresAt) shows its own time at once instead of the old one until the next tick.
+  const [nowMs, setNowMs] = useState(() => Date.now())
   const fired = useRef(false)
   useEffect(() => {
     fired.current = false
     const tick = () => {
-      const ms = new Date(expiresAt).getTime() - Date.now()
-      setLeft(ms)
-      if (ms <= 0 && !fired.current) {
+      setNowMs(Date.now())
+      if (new Date(expiresAt).getTime() - Date.now() <= 0 && !fired.current) {
         fired.current = true
         onExpired()
       }
@@ -63,7 +67,17 @@ function Countdown({ expiresAt, onExpired }: { expiresAt: string; onExpired: () 
     const t = setInterval(tick, 1000)
     return () => clearInterval(t)
   }, [expiresAt, onExpired])
-  return <span className="tabular-nums">{mmss(left)} left</span>
+  return <span className="tabular-nums">{mmss(new Date(expiresAt).getTime() - nowMs)} left</span>
+}
+
+/** "7 Dec 2026" in the business's time zone (the browser's zone could show another day). */
+function businessDay(iso: string, timeZone: string): string {
+  const opts: Intl.DateTimeFormatOptions = { day: 'numeric', month: 'short', year: 'numeric' }
+  try {
+    return new Date(iso).toLocaleDateString('en-IN', { ...opts, timeZone })
+  } catch {
+    return new Date(iso).toLocaleDateString('en-IN', opts)
+  }
 }
 
 function StatusPill({ state }: { state: MyState }) {
@@ -86,6 +100,7 @@ function StatusPill({ state }: { state: MyState }) {
 
 export function MyAlertsCard() {
   const confirm = useConfirm()
+  const { account } = useAuth()
   const [state, setState] = useState<MyState | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [connect, setConnect] = useState<Connect | null>(null)
@@ -228,9 +243,7 @@ export function MyAlertsCard() {
   const linked = state.status === 'linked'
   const broken = linked && Boolean(state.last_error)
   const showPanel = state.status === 'waiting' && connect !== null
-  const linkedOn = state.linked_at
-    ? new Date(state.linked_at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })
-    : null
+  const linkedOn = state.linked_at ? businessDay(state.linked_at, account?.timezone ?? 'Asia/Kolkata') : null
 
   return (
     <section aria-labelledby="my-alerts-title" className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
@@ -307,22 +320,17 @@ export function MyAlertsCard() {
                   <li>In Telegram, press <span className="font-medium">Start</span>.</li>
                 </ol>
                 <div className="flex flex-wrap gap-2">
-                  <a
-                    href={connect.link}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-primary px-3 text-[13px] font-semibold text-primary-foreground shadow-sm hover:opacity-90"
-                  >
+                  <Button render={<a href={connect.link} target="_blank" rel="noopener noreferrer" />} nativeButton={false}>
                     <ExternalLink className="size-3.5" aria-hidden="true" />
                     Open Telegram
-                  </a>
+                  </Button>
                   <Button variant="outline" size="sm" onClick={() => void cancelConnect()} disabled={busy !== null}>Cancel</Button>
                 </div>
-                <p className="flex items-center gap-2 text-[12px] text-slate-600" role="status" aria-live="polite">
+                {/* Only the words are announced; the ticking clock sits outside the live region. */}
+                <p className="flex items-center gap-2 text-[12px] text-slate-600">
                   <Loader2 className="size-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
-                  <span>
-                    Waiting for you to press Start… <Countdown expiresAt={connect.expires_at} onExpired={() => void load()} />
-                  </span>
+                  <span role="status" aria-live="polite">Waiting for you to press Start…</span>
+                  <Countdown expiresAt={connect.expires_at} onExpired={() => void load()} />
                 </p>
               </div>
             </div>
@@ -378,7 +386,9 @@ export function MyAlertsCard() {
             <div className="min-w-0 flex-1">
               <p className="text-[13px] text-slate-800">Quiet outside my working hours</p>
               <p className="text-[11.5px] text-slate-500">
-                Keeps non-urgent alerts back when you are off shift. Urgent alerts still come. Your hours are set by your admin.
+                {state.has_working_hours === false
+                  ? 'No working hours set — quiet hours have no effect. Ask your admin to set your hours.'
+                  : 'Keeps non-urgent alerts back when you are off shift. Urgent alerts still come. Your hours are set by your admin.'}
               </p>
             </div>
             <Switch

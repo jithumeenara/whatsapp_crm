@@ -66,6 +66,7 @@ import {
 import { RequireRole } from '@/components/auth/require-role';
 import { MyAlertsCard } from './my-alerts-card';
 import { useAuth } from '@/hooks/use-auth';
+import { useConfirm } from '@/hooks/use-confirm';
 import type { AccountRole } from '@/lib/auth/roles';
 import { InviteMemberDialog } from './invite-member-dialog';
 import { AddAgentDialog } from './add-agent-dialog';
@@ -199,11 +200,13 @@ export function MembersTab() {
 const TELEGRAM_BADGE = {
   linked: { label: 'Telegram connected', cls: 'bg-emerald-50 text-emerald-700', dot: 'bg-emerald-500' },
   waiting: { label: 'Telegram waiting', cls: 'bg-indigo-50 text-indigo-700', dot: 'bg-indigo-500' },
+  broken: { label: 'Telegram needs attention', cls: 'bg-amber-50 text-amber-800', dot: 'bg-amber-500' },
   not_linked: { label: 'Telegram not connected', cls: 'bg-slate-100 text-slate-600', dot: 'bg-slate-400' },
 } as const;
 
 function TeamMembers() {
   const { userId, canManageMembers, isAdmin } = useAuth();
+  const confirm = useConfirm();
 
   // Presence is only worth showing if it stays true. Without a ticking
   // clock an agent who left ten minutes ago stays green until somebody
@@ -416,8 +419,9 @@ function TeamMembers() {
     setPendingMemberAction(member.user_id);
     try {
       const res = await apiFetch(`/api/account/members/${member.user_id}/telegram-link/remind`, { method: 'POST' });
-      const data = (await res.json()) as { reminded?: boolean };
+      const data = (await res.json()) as { reminded?: boolean; reason?: 'duplicate' | 'failed' };
       if (data.reminded) toast.success(`Reminder sent to ${member.full_name || 'this member'}.`);
+      else if (data.reason === 'failed') toast.error(`The reminder to ${member.full_name || 'this member'} could not be sent. Try again in a moment.`);
       else toast.info(`${member.full_name || 'This member'} was already reminded today.`);
     } catch (err) {
       console.error('[MembersTab] remind error:', err);
@@ -429,6 +433,13 @@ function TeamMembers() {
 
   async function handleDisconnectTelegram(member: Member) {
     if (pendingMemberAction) return;
+    const ok = await confirm({
+      title: 'Disconnect Telegram?',
+      description: `${member.full_name || 'This member'} stops getting lead alerts on Telegram. They still see them in the bell, and can connect again themselves.`,
+      confirmLabel: 'Disconnect',
+      variant: 'destructive',
+    });
+    if (!ok) return;
     setPendingMemberAction(member.user_id);
     try {
       await apiFetch(`/api/account/members/${member.user_id}/telegram-link`, { method: 'DELETE' });
@@ -513,6 +524,8 @@ function TeamMembers() {
               const isOwnerRow = member.role === 'owner';
               const isBusy = pendingMemberAction === member.user_id;
               const tgLinked = member.telegram === 'linked';
+              const tgBroken = member.telegram === 'broken';
+              const tgState = TELEGRAM_BADGE[member.telegram ?? 'not_linked'] ?? TELEGRAM_BADGE.not_linked;
 
               return (
                 <li
@@ -603,12 +616,15 @@ function TeamMembers() {
                           only once somebody has set hours — a line
                           reading "no working hours set" on every row of
                           an account that does not use them is noise. */}
+                      {/* No bot connected: the summary line above says so once, instead of "not connected" on every row. */}
+                      {botConnected && (
                       <span
-                        className={`mt-1 inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-semibold ${TELEGRAM_BADGE[member.telegram ?? 'not_linked'].cls}`}
+                        className={`mt-1 inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-semibold ${tgState.cls}`}
                       >
-                        <span className={`size-1.5 rounded-full ${TELEGRAM_BADGE[member.telegram ?? 'not_linked'].dot}`} aria-hidden="true" />
-                        {TELEGRAM_BADGE[member.telegram ?? 'not_linked'].label}
+                        <span className={`size-1.5 rounded-full ${tgState.dot}`} aria-hidden="true" />
+                        {tgState.label}
                       </span>
+                      )}
                       {member.working_hours && (
                         <p
                           className={`truncate text-[11px] ${
@@ -772,7 +788,7 @@ function TeamMembers() {
                     )}
 
                     {/* Telegram alerts: remind a member to connect, or disconnect theirs. */}
-                    {isAdmin && (tgLinked || botConnected) && (
+                    {isAdmin && (tgLinked || tgBroken || botConnected) && (
                       <DropdownMenu>
                         <DropdownMenuTrigger
                           disabled={isBusy}
@@ -783,17 +799,18 @@ function TeamMembers() {
                           <MoreHorizontal className="size-4" aria-hidden="true" />
                         </DropdownMenuTrigger>
                         <DropdownMenuContent align="end" className="border-slate-200 bg-white">
-                          {tgLinked ? (
+                          {tgLinked || tgBroken ? (
                             <DropdownMenuItem onClick={() => void handleDisconnectTelegram(member)} variant="destructive">
                               <Unplug aria-hidden="true" />
                               Disconnect Telegram
                             </DropdownMenuItem>
-                          ) : (
+                          ) : null}
+                          {!tgLinked ? (
                             <DropdownMenuItem onClick={() => void handleRemind(member)}>
                               <Send aria-hidden="true" />
-                              Remind to connect Telegram
+                              {tgBroken ? 'Remind to reconnect Telegram' : 'Remind to connect Telegram'}
                             </DropdownMenuItem>
-                          )}
+                          ) : null}
                         </DropdownMenuContent>
                       </DropdownMenu>
                     )}

@@ -12,7 +12,7 @@ import { getCurrentAccount, toErrorResponse } from "@/lib/auth/account";
 import { canManageMembers, isAccountRole } from "@/lib/auth/roles";
 import { prisma } from "@/lib/db";
 import { parseWorkingHours } from "@/lib/agents/working-hours";
-import { botUsername, telegramBadges } from "@/lib/notifications/member-telegram";
+import { botUsername, memberTelegramBadges } from "@/lib/notifications/member-telegram";
 import type { AccountMember } from "@/types";
 
 export async function GET() {
@@ -59,7 +59,7 @@ export async function GET() {
     // Only a status word per member (never a Telegram id), and whether the
     // business has a bot at all. A server without migration 219 shows "not connected".
     const [badges, bot] = await Promise.all([
-      telegramBadges(ctx.accountId),
+      memberTelegramBadges(ctx.accountId),
       botUsername(ctx.accountId),
     ]);
 

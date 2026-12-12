@@ -31,6 +31,9 @@ export interface AlertPage {
   unread: number
 }
 
+/** A real uuid. 36 hex characters and dashes in the wrong places would reach the database, which cannot cast them (a 500). */
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
 /** "<iso time>|<id>" — keyset paging, stable while new alerts arrive at the top. */
 export function encodeCursor(createdAt: Date, id: string): string {
   return `${createdAt.toISOString()}|${id}`
@@ -40,7 +43,7 @@ export function decodeCursor(raw: unknown): { at: Date; id: string } | null {
   if (typeof raw !== 'string') return null
   const [iso, id] = raw.split('|')
   const at = new Date(iso ?? '')
-  if (!iso || Number.isNaN(at.getTime()) || !id || !/^[0-9a-f-]{36}$/i.test(id)) return null
+  if (!iso || Number.isNaN(at.getTime()) || !id || !UUID_RE.test(id)) return null
   return { at, id }
 }
 
@@ -84,7 +87,7 @@ export async function listAlerts(a: { accountId: string; userId: string; before?
 
 /** True when the alert is this member's (it exists and was unread or already read). */
 export async function markAlertRead(accountId: string, userId: string, id: string): Promise<boolean> {
-  if (!/^[0-9a-f-]{36}$/i.test(id)) return false
+  if (!UUID_RE.test(id)) return false
   const owned = await prisma.memberNotification.findFirst({ where: { id, account_id: accountId, user_id: userId }, select: { id: true } })
   if (!owned) return false
   await prisma.memberNotification.updateMany({ where: { id, account_id: accountId, user_id: userId, read_at: null }, data: { read_at: new Date() } })

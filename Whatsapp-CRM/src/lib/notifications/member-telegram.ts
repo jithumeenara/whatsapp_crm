@@ -332,13 +332,24 @@ export async function unlinkMember(accountId: string, userId: string): Promise<b
 }
 
 export type MemberTelegramBadge = 'linked' | 'waiting' | 'not_linked'
+/** The admin list also tells a link that broke (blocked bot): connected, but alerts do not arrive. */
+export type MemberTelegramStatus = MemberTelegramBadge | 'broken'
 
 /**
- * Per member of the account, for the admin's list: only a status word, never
- * a Telegram id. A link that broke (blocked bot) is "not_linked": that member
- * gets no alerts on Telegram until they reconnect.
+ * Per member of the account, for the admin's list: only a status word, never a Telegram id. A link that
+ * broke (blocked bot) is "broken": that member gets no alerts on Telegram until they reconnect, and the
+ * row offers Disconnect and Remind.
  */
-export async function telegramBadges(accountId: string, now: Date = new Date()): Promise<Map<string, MemberTelegramBadge>> {
+export function memberTelegramBadges(accountId: string, now: Date = new Date()): Promise<Map<string, MemberTelegramStatus>> {
+  return badgeMap(accountId, now, true)
+}
+
+/** The same, with a broken link counted as "not_linked" (what this list said before "broken" existed). */
+export function telegramBadges(accountId: string, now: Date = new Date()): Promise<Map<string, MemberTelegramBadge>> {
+  return badgeMap(accountId, now, false) as Promise<Map<string, MemberTelegramBadge>>
+}
+
+async function badgeMap(accountId: string, now: Date, keepBroken: boolean): Promise<Map<string, MemberTelegramStatus>> {
   const rows = await prisma.memberTelegramLink
     .findMany({
       where: { account_id: accountId },
@@ -346,10 +357,10 @@ export async function telegramBadges(accountId: string, now: Date = new Date()):
       take: 1000,
     })
     .catch(() => [])
-  const out = new Map<string, MemberTelegramBadge>()
+  const out = new Map<string, MemberTelegramStatus>()
   for (const r of rows) {
     const s = linkStatusOf(r, now)
-    out.set(r.user_id, s === 'linked' ? (r.last_error ? 'not_linked' : 'linked') : s === 'waiting' ? 'waiting' : 'not_linked')
+    out.set(r.user_id, s === 'linked' ? (r.last_error ? (keepBroken ? 'broken' : 'not_linked') : 'linked') : s === 'waiting' ? 'waiting' : 'not_linked')
   }
   return out
 }

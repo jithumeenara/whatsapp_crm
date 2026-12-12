@@ -179,12 +179,17 @@ async function run(input: NotifyMemberInput): Promise<NotifyMemberResult> {
 
   // 4. Push, under the same choices.
   if (wanted) {
-    await sendPushToUser(input.userId, {
-      title,
-      body: body.slice(0, 160),
-      tag: `member-alert-${rowId}`,
-      ...(path ? { data: { url: path } } : {}),
-    }).catch(() => {})
+    // A push that fails (or throws before it returns a promise) must not undo an alert already stored and sent.
+    try {
+      await sendPushToUser(input.userId, {
+        title,
+        body: body.slice(0, 160),
+        tag: `member-alert-${rowId}`,
+        ...(path ? { data: { url: path } } : {}),
+      })
+    } catch (err) {
+      console.error('[notify-member] push failed:', err instanceof Error ? err.message : err)
+    }
   }
 
   // 5. What happened on Telegram, on the row.
