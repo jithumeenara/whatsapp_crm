@@ -105,3 +105,32 @@ describe('the PDF itself', () => {
     expect(bytes.subarray(0, 5).toString()).toBe('%PDF-')
   })
 })
+
+describe('what the lookup page shows of other people’s details (bug found in review)', () => {
+  const rich = [
+    f('mobile', 'Mobile', 'phone'),
+    f('email', 'Email', 'email'),
+    f('home', 'Home address', 'textarea'),
+    f('dob', 'Date of birth', 'date'),
+    f('city', 'City'),
+  ]
+  const r = { mobile: '+91 98765 44321', email: 'anu.s@example.com', home: '12 Main Road, Kochi', dob: '2000-05-01', city: 'Kochi' }
+
+  it('masks phones, emails, addresses and birth dates, keeps the rest', () => {
+    const { shared } = splitRows(rich, [], [r], 'mask')
+    expect(shared.mobile).toMatch(/^•+4321$/)
+    expect(shared.email).toBe('a•••@example.com')
+    expect(String(shared.home)).not.toMatch(/Main Road/)
+    expect(String(shared.dob)).not.toMatch(/2000|05/)
+    expect(shared.city).toBe('Kochi')
+  })
+
+  it('a PDF reached from the lookup carries the same masks; one from the submit keeps the details', () => {
+    const masked = splitRows(rich, [], [r], 'omit-masked').shared
+    expect(masked.mobile).toMatch(/^•+4321$/)
+    expect(String(masked.home)).not.toMatch(/Main Road/)
+    const own = splitRows(rich, [], [r], 'omit').shared
+    expect(own.mobile).toBe('+91 98765 44321')
+    expect(own.email).toBe('anu.s@example.com')
+  })
+})

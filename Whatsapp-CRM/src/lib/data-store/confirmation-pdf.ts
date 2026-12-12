@@ -52,7 +52,14 @@ export function usableLogo(logo: PdfLogo | null): PdfLogo | null {
   return logo
 }
 
-export async function buildConfirmationPdf(model: PdfModel, logoIn: PdfLogo | null): Promise<Buffer> {
+/** The drawing is synchronous, so the limit is checked between its steps; the writing out is raced against the same time. */
+export async function buildConfirmationPdf(model: PdfModel, logoIn: PdfLogo | null, opts: { timeoutMs?: number } = {}): Promise<Buffer> {
+  const timeoutMs = opts.timeoutMs ?? PDF_TIMEOUT_MS
+  const deadline = Date.now() + timeoutMs
+  const tooLong = () => new Error('The PDF took too long to build.')
+  const checkTime = () => {
+    if (Date.now() > deadline) throw tooLong()
+  }
   const rtl = model.rtl
   const start = rtl ? 'right' : 'left'
   const logo = usableLogo(logoIn)
@@ -148,6 +155,7 @@ export async function buildConfirmationPdf(model: PdfModel, logoIn: PdfLogo | nu
     const labelX = rtl ? W - M - labelW : M
     const valueX = rtl ? M : M + labelW + gap
     for (const row of summary) {
+      checkTime()
       const value = clean(row.value, 1500)
       const lines = Math.max(1, Math.ceil((value.length * 5.6) / valueW))
       const h = Math.max(16, lines * 14 + 4)
@@ -188,6 +196,7 @@ export async function buildConfirmationPdf(model: PdfModel, logoIn: PdfLogo | nu
     y += 20
     heading()
     for (const r of shownRows) {
+      checkTime()
       if (y + 20 > H - M - FOOT) {
         doc.addPage()
         y = M
@@ -208,11 +217,12 @@ export async function buildConfirmationPdf(model: PdfModel, logoIn: PdfLogo | nu
     if (model.reference) line(doc, clean(model.reference, 40), M, H - 24, { size: 8, color: MUTED, width: CW, align: start })
     line(doc, `${p + 1} / ${range.count}`, M, H - 24, { size: 8, color: MUTED, width: CW, align: rtl ? 'left' : 'right' })
   }
+  checkTime()
   doc.end()
 
   let timer: ReturnType<typeof setTimeout> | undefined
   const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error('The PDF took too long to build.')), PDF_TIMEOUT_MS)
+    timer = setTimeout(() => reject(tooLong()), Math.max(0, deadline - Date.now()))
   })
   try {
     return await Promise.race([finished, timeout])

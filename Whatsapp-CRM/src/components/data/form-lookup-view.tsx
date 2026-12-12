@@ -147,7 +147,7 @@ export function FormLookupView(props: {
               submittedAt={found.submittedAt}
               copied={copied}
               onCopy={copyRef}
-              pdfHref={found.pdf ? `${found.pdf}&lang=${encodeURIComponent(found.lang)}` : null}
+              pdfHref={found.pdf ?? null}
               anotherLabel={foundT.lookupAnother}
               onAnother={() => {
                 setFound(null)

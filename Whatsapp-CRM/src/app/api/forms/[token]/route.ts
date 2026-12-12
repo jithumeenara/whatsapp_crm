@@ -6,6 +6,7 @@ import { clientIpKey } from '@/lib/net/client-ip'
 import { displayRef, formState } from '@/lib/data-store/public-form'
 import { makeRef } from '@/lib/verify/sheet-verify-link'
 import { PDF_LINK_TTL_MS, signPdfLink } from '@/lib/data-store/confirmation-link'
+import { langFor } from '@/lib/data-store/confirmation-server'
 import {
   FORM_TOKEN,
   checkRenderTicket,
@@ -77,7 +78,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ token: 
   if (Buffer.byteLength(raw, 'utf8') > MAX_BODY_BYTES) {
     return reply({ error: 'That is too much to send in one form.' }, 413)
   }
-  let body: { values?: unknown; people?: unknown; batch?: unknown; ticket?: unknown; consent?: unknown; website?: unknown; c?: unknown }
+  let body: { values?: unknown; people?: unknown; batch?: unknown; ticket?: unknown; consent?: unknown; website?: unknown; c?: unknown; lang?: unknown }
   try {
     body = JSON.parse(raw)
   } catch {
@@ -269,7 +270,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ token: 
     // A signed link, good for an hour, to the PDF of this confirmation: only when the business switched it on.
     const cp = form.config.confirm_page
     const pdf = cp.enabled && cp.allow_pdf
-      ? `/api/forms/${token}/pdf?t=${encodeURIComponent(signPdfLink(token, { rid: created[0].id, ref: publicRef, exp: Date.now() + PDF_LINK_TTL_MS, lang: form.config.languages.main }))}`
+      ? `/api/forms/${token}/pdf?t=${encodeURIComponent(signPdfLink(token, { rid: created[0].id, ref: publicRef, exp: Date.now() + PDF_LINK_TTL_MS, lang: langFor(form, body.lang), masked: false }))}`
       : null
     return reply({ ok: true, message: success, reference, submitted_at: created[0].created_at.toISOString(), count: rows.length, pdf })
   } catch (err) {

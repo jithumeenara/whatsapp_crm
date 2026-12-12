@@ -14,6 +14,7 @@ import { formLangList, langInfo, liveCopy, pickLang, type FormLang } from './for
 import { formStrings } from '@/components/data/form-strings'
 import { publicFormSources, type PublicForm } from './public-form-server'
 import { buildPdfModel, splitRows, type PdfModel } from './confirmation-data'
+import type { LookupScope } from './confirmation-lookup'
 import type { Answers } from './confirmation-view'
 import type { PdfLogo } from './confirmation-pdf'
 
@@ -40,13 +41,15 @@ export async function loadRowsByRef(form: Pick<PublicForm, 'tableId' | 'accountI
   return rows.map((r) => ({ id: r.id, created_at: r.created_at, data: asData(r.data) }))
 }
 
-/** What the PDF link names: the record, and only if it still carries the signed reference. */
-export async function loadRowsByRecord(form: Pick<PublicForm, 'tableId' | 'accountId'>, recordId: string, publicRef: string): Promise<SavedRow[]> {
+/** What the PDF link names: the record (in this form's table and account), its reference, and every row saved under it. */
+export async function loadRowsByRecord(form: Pick<PublicForm, 'tableId' | 'accountId'>, recordId: string): Promise<{ ref: string; rows: SavedRow[] } | null> {
   const rec = await prisma.dataRecord.findFirst({
-    where: { id: recordId, table_id: form.tableId, account_id: form.accountId, public_ref: publicRef },
-    select: { id: true },
+    where: { id: recordId, table_id: form.tableId, account_id: form.accountId },
+    select: { public_ref: true },
   })
-  return rec ? loadRowsByRef(form, publicRef) : []
+  if (!rec?.public_ref) return null
+  const rows = await loadRowsByRef(form, rec.public_ref)
+  return rows.length ? { ref: rec.public_ref, rows } : null
 }
 
 /** The group's question keys that this form still asks. */
@@ -80,12 +83,16 @@ function plainMessage(form: PublicForm, copy: Record<string, string>, fallback: 
 }
 
 /** Everything the lookup page needs to draw the confirmation again: masked answers only. */
-export async function lookupPayload(form: PublicForm, rows: SavedRow[], publicRef: string, lang: FormLang) {
+export async function lookupPayload(form: PublicForm, rows: SavedRow[], publicRef: string, lang: FormLang, scope: LookupScope = { kind: 'all' }) {
   const copy = copyFor(form, lang)
   const fields = wordedFields(form, copy)
   const groupKeys = groupKeysOf(form)
   const cp = form.config.confirm_page
-  const { shared, people } = splitRows(fields, groupKeys, rows.map((r) => r.data), 'mask')
+  // One member's digits show the shared answers and that member only; the submitter's show everyone.
+  const only = scope?.kind === 'person' ? scope.index : null
+  const { shared, people: everyone } = splitRows(fields, groupKeys, rows.map((r) => r.data), 'mask')
+  const people = only === null ? everyone : everyone.slice(only, only + 1)
+  const shown = only === null ? rows : rows.slice(only, only + 1)
   const group = groupActive(form.config.group) ? form.config.group : null
   return {
     lang,
@@ -99,7 +106,7 @@ export async function lookupPayload(form: PublicForm, rows: SavedRow[], publicRe
     personKeys: cp.person_keys,
     title: copy.ctitle ?? cp.title,
     reference: displayRef(publicRef, cp.ref_prefix),
-    submittedAt: rows[0]?.created_at.toISOString() ?? null,
+    submittedAt: shown[0]?.created_at.toISOString() ?? null,
     timeZone: await businessTimezone(form.accountId),
     showTime: cp.show_time,
     allowPrint: cp.allow_print,
@@ -118,7 +125,7 @@ export async function loadLogo(form: PublicForm): Promise<PdfLogo | null> {
 }
 
 /** The PDF's content for the saved rows, in `lang`. */
-export async function pdfModelFor(form: PublicForm, rows: SavedRow[], publicRef: string, lang: FormLang): Promise<PdfModel> {
+export async function pdfModelFor(form: PublicForm, rows: SavedRow[], publicRef: string, lang: FormLang, masked = false): Promise<PdfModel> {
   const copy = copyFor(form, lang)
   const words = formStrings(lang, copy)
   const cp = form.config.confirm_page
@@ -146,5 +153,6 @@ export async function pdfModelFor(form: PublicForm, rows: SavedRow[], publicRef:
     reference: displayRef(publicRef, cp.ref_prefix),
     submittedAt: rows[0]?.created_at.toISOString() ?? null,
     rows: rows.map((r) => r.data),
+    masked,
   })
 }

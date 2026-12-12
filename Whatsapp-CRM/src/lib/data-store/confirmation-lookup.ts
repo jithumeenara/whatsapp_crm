@@ -48,3 +48,31 @@ export function secondFactorHolds(phones: ReadonlyArray<unknown>, lastFour: stri
   }
   return hit
 }
+
+export type LookupScope = { kind: 'all' } | { kind: 'person'; index: number } | null
+
+/**
+ * How much of a saved batch the person who typed these digits may see.
+ * The digits of the phone given once on the form (the submitter's) open the
+ * whole batch; the digits of one person's own phone open that person only.
+ * Every number is compared whatever the outcome, so the time does not tell.
+ */
+export function lookupScope(
+  fields: ReadonlyArray<{ key: string; type: string }>,
+  groupKeys: readonly string[],
+  rows: ReadonlyArray<Record<string, unknown>>,
+  lastFour: string | null,
+): LookupScope {
+  const grouped = new Set(groupKeys)
+  const phoneKeys = fields.filter((f) => f.type === 'phone').map((f) => f.key)
+  const sharedKeys = phoneKeys.filter((k) => !grouped.has(k))
+  const personKeys = phoneKeys.filter((k) => grouped.has(k))
+  // Everything is evaluated: no early exit on the first match.
+  const sharedHit = secondFactorHolds(sharedKeys.map((k) => rows[0]?.[k]), lastFour)
+  let person = -1
+  rows.forEach((r, i) => {
+    if (secondFactorHolds(personKeys.map((k) => r[k]), lastFour) && person < 0) person = i
+  })
+  if (sharedHit) return { kind: 'all' }
+  return person >= 0 ? { kind: 'person', index: person } : null
+}

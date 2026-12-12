@@ -88,3 +88,32 @@ export function clientIp(headers: HeaderReader): string | null {
 export function clientIpKey(headers: HeaderReader): string {
   return clientIp(headers) ?? 'unknown'
 }
+
+/**
+ * An IPv6 address reduced to its /64 (the part one home or office network
+ * owns: a single customer can use billions of addresses inside it, so keying
+ * a limit on the whole address lets one machine rotate past it). IPv4,
+ * IPv4-mapped IPv6 and anything unparseable come back unchanged.
+ */
+export function ipv6Group64(ip: string): string {
+  if (!ip.includes(':') || ip.includes('.') || !/^[0-9a-fA-F:]+$/.test(ip)) return ip
+  const halves = ip.split('::')
+  if (halves.length > 2) return ip
+  const head = halves[0] ? halves[0].split(':') : []
+  const tail = halves.length === 2 && halves[1] ? halves[1].split(':') : []
+  let groups: string[]
+  if (halves.length === 2) {
+    const fill = 8 - head.length - tail.length
+    if (fill < 1) return ip
+    groups = [...head, ...Array<string>(fill).fill('0'), ...tail]
+  } else {
+    groups = head
+  }
+  if (groups.length !== 8 || groups.some((g) => !/^[0-9a-fA-F]{1,4}$/.test(g))) return ip
+  return `${groups.slice(0, 4).map((g) => g.toLowerCase().replace(/^0+(?=.)/, '')).join(':')}::/64`
+}
+
+/** {@link clientIpKey}, with an IPv6 address grouped by /64. */
+export function clientIpKey64(headers: HeaderReader): string {
+  return ipv6Group64(clientIpKey(headers))
+}

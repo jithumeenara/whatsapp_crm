@@ -1,10 +1,11 @@
 import { NextResponse } from 'next/server'
 import { checkRateLimit, rateLimitResponse } from '@/lib/rate-limit'
-import { clientIpKey } from '@/lib/net/client-ip'
+import { clientIpKey64 } from '@/lib/net/client-ip'
 import { FORM_TOKEN, loadPublicForm } from '@/lib/data-store/public-form-server'
 import { PDF_LINK_TTL_MS, signPdfLink } from '@/lib/data-store/confirmation-link'
-import { lastFourFromInput, refFromInput, secondFactorHolds } from '@/lib/data-store/confirmation-lookup'
-import { langFor, loadRowsByRef, lookupPayload } from '@/lib/data-store/confirmation-server'
+import { lastFourFromInput, lookupScope, refFromInput } from '@/lib/data-store/confirmation-lookup'
+import { isLocked, recordFailure } from '@/lib/data-store/confirmation-lockout'
+import { groupKeysOf, langFor, loadRowsByRef, lookupPayload } from '@/lib/data-store/confirmation-server'
 import { ensureDataStoreColumns } from '@/lib/data-store/schema'
 import { publicConfirmationFound } from '@/lib/audit/actors'
 
@@ -16,8 +17,12 @@ import { publicConfirmationFound } from '@/lib/audit/actors'
  * Against guessing:
  *  - the reference alone shows nothing; the digits from the form must match,
  *    and a record whose form had no phone number cannot be found this way;
- *  - limits per address, per reference and per form, counted on every try
- *    whether or not the reference exists;
+ *  - limits per address (an IPv6 network counts as one), per reference and
+ *    per form, counted on every try whether or not the reference exists, and
+ *    a durable count of wrong tries per reference in the database (migration
+ *    224) that locks it for 24 hours after ten, right digits included;
+ *  - one group member's digits open that member only; the submitter's open
+ *    the batch; phones, emails, addresses and birth dates are masked;
  *  - every failure — malformed input, a form without the lookup, an unknown
  *    reference, wrong digits — is the same answer, and every try does the
  *    same work (one query, the same comparison) and takes at least as long
@@ -51,7 +56,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ token: 
   }
 
   if (!FORM_TOKEN.test(token)) return finish(notFound())
-  const ip = clientIpKey(req.headers)
+  const ip = clientIpKey64(req.headers)
   const perIp = checkRateLimit(`form-lookup:${ip}`, PER_IP)
   if (!perIp.success) return rateLimitResponse(perIp)
   const perForm = checkRateLimit(`form-lookup-table:${token}`, PER_FORM)
@@ -59,6 +64,8 @@ export async function POST(req: Request, { params }: { params: Promise<{ token: 
 
   let body: { ref?: unknown; last4?: unknown; lang?: unknown } = {}
   try {
+    // A declared size over the limit is not read at all.
+    if (Number(req.headers.get('content-length') ?? '0') > MAX_BODY_BYTES) throw new Error('too large')
     const raw = await req.text()
     if (Buffer.byteLength(raw, 'utf8') <= MAX_BODY_BYTES) {
       const parsed = JSON.parse(raw)
@@ -80,18 +87,21 @@ export async function POST(req: Request, { params }: { params: Promise<{ token: 
     const cp = form?.config.confirm_page
     const on = !!form && form.config.enabled && !!cp?.enabled && cp.lookup
     // The same single query whatever the outcome: against this form when it is on, against nothing when it is not.
-    const rows = await loadRowsByRef(on && form ? form : { tableId: NIL, accountId: NIL }, ref ?? DUMMY_REF)
-    const phones = on && form
-      ? form.fields.filter((f) => f.type === 'phone').flatMap((f) => rows.map((r) => r.data[f.key]))
-      : []
-    const holds = secondFactorHolds(phones, lastFour)
-    if (!on || !form || !ref || !lastFour || rows.length === 0 || !holds) return finish(notFound())
+    const target = on && form ? form : { tableId: NIL, accountId: NIL }
+    const [rows, locked] = await Promise.all([loadRowsByRef(target, ref ?? DUMMY_REF), isLocked(target.tableId, ref ?? DUMMY_REF)])
+    const scope = on && form ? lookupScope(form.fields, groupKeysOf(form), rows.map((r) => r.data), lastFour) : null
+    if (!on || !form || !ref || !lastFour || rows.length === 0 || locked || !scope) {
+      // Only a wrong guess at a real, unlocked reference is counted; unknown references write nothing.
+      if (on && form && ref && rows.length > 0 && !locked) await recordFailure(form.tableId, ref)
+      return finish(notFound())
+    }
 
     void publicConfirmationFound(form.accountId, req, { table_id: form.tableId, ref })
     const lang = langFor(form, body.lang)
-    const payload = await lookupPayload(form, rows, ref, lang)
-    const pdf = cp.allow_pdf
-      ? `/api/forms/${token}/pdf?t=${encodeURIComponent(signPdfLink(token, { rid: rows[0].id, ref, exp: Date.now() + PDF_LINK_TTL_MS, lang }))}`
+    const payload = await lookupPayload(form, rows, ref, lang, scope)
+    // The PDF is the whole batch, so only the submitter's digits get one; its personal details are masked.
+    const pdf = cp.allow_pdf && scope.kind === 'all'
+      ? `/api/forms/${token}/pdf?t=${encodeURIComponent(signPdfLink(token, { rid: rows[0].id, ref, exp: Date.now() + PDF_LINK_TTL_MS, lang, masked: true }))}`
       : null
     return finish(reply({ ok: true, ...payload, pdf }))
   } catch (err) {

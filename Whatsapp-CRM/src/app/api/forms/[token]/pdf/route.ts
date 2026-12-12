@@ -1,7 +1,7 @@
 import { checkRateLimit, rateLimitResponse } from '@/lib/rate-limit'
-import { clientIpKey } from '@/lib/net/client-ip'
+import { clientIpKey64 } from '@/lib/net/client-ip'
 import { FORM_TOKEN, loadPublicForm } from '@/lib/data-store/public-form-server'
-import { readPdfLink } from '@/lib/data-store/confirmation-link'
+import { checkPdfLink, linkMatchesRef } from '@/lib/data-store/confirmation-link'
 import { langFor, loadLogo, loadRowsByRecord, pdfModelFor } from '@/lib/data-store/confirmation-server'
 import { buildConfirmationPdf } from '@/lib/data-store/confirmation-pdf'
 import { ensureDataStoreColumns } from '@/lib/data-store/schema'
@@ -31,13 +31,13 @@ const notFound = () => new Response('This confirmation is not available. The lin
 export async function GET(req: Request, { params }: { params: Promise<{ token: string }> }) {
   const { token } = await params
   if (!FORM_TOKEN.test(token)) return notFound()
-  const limited = checkRateLimit(`form-pdf:${clientIpKey(req.headers)}`, PER_IP)
+  // The signature is a cheap check; forged links are turned away before they count against anyone's limit.
+  const link = checkPdfLink(token, new URL(req.url).searchParams.get('t'))
+  if (!link) return notFound()
+  const limited = checkRateLimit(`form-pdf:${clientIpKey64(req.headers)}`, PER_IP)
   if (!limited.success) return rateLimitResponse(limited)
   const perForm = checkRateLimit(`form-pdf-table:${token}`, PER_FORM)
   if (!perForm.success) return rateLimitResponse(perForm)
-
-  const claim = readPdfLink(token, new URL(req.url).searchParams.get('t'))
-  if (!claim) return notFound()
 
   if (building >= MAX_AT_ONCE) {
     return new Response('Busy right now. Please try again in a moment.', { status: 503, headers: { ...NO_STORE, 'Retry-After': '5', 'Content-Type': 'text/plain; charset=utf-8' } })
@@ -49,13 +49,14 @@ export async function GET(req: Request, { params }: { params: Promise<{ token: s
     const cp = form?.config.confirm_page
     if (!form || !form.config.enabled || !cp?.enabled || !cp.allow_pdf) return notFound()
 
-    const rows = await loadRowsByRecord(form, claim.rid, claim.ref)
-    if (rows.length === 0) return notFound()
+    const found = await loadRowsByRecord(form, link.rid)
+    if (!found || !linkMatchesRef(token, link, found.ref)) return notFound()
 
-    const lang = langFor(form, new URL(req.url).searchParams.get('lang') ?? claim.lang)
-    const [model, logo] = await Promise.all([pdfModelFor(form, rows, claim.ref, lang), loadLogo(form)])
+    // The language is the one signed into the link; nothing in the address changes it.
+    const lang = langFor(form, link.lang)
+    const [model, logo] = await Promise.all([pdfModelFor(form, found.rows, found.ref, lang, link.masked), loadLogo(form)])
     const bytes = await buildConfirmationPdf(model, logo)
-    const name = `confirmation-${claim.ref.replace(/[^0-9A-Z-]/gi, '')}.pdf`
+    const name = `confirmation-${found.ref.replace(/[^0-9A-Z-]/gi, '')}.pdf`
     return new Response(new Uint8Array(bytes), {
       headers: {
         ...NO_STORE,

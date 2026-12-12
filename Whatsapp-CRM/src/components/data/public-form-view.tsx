@@ -560,6 +560,7 @@ export function PublicFormView(props: Props) {
           values: payload,
           ...(group ? { people: peoplePayload, batch: batchId } : {}),
           ticket: props.ticket,
+          lang,
           consent,
           website: honeypot,
           ...(props.personal ? { c: props.personal } : {}),
@@ -717,7 +718,7 @@ export function PublicFormView(props: Props) {
                 personKeys={props.confirmPage.personKeys}
                 showTime={props.confirmPage.showTime}
                 allowPrint={props.confirmPage.allowPrint}
-                pdfHref={done.pdf ? `${done.pdf}&lang=${encodeURIComponent(lang)}` : null}
+                pdfHref={done.pdf ?? null}
                 fields={fields}
                 optionText={optionText}
                 shared={done.shared}

@@ -17,6 +17,26 @@ import { isMaskedAnswer, SKIP, confirmationView, shown, submittedText, type Answ
 import { isSensitiveQuestion } from './form-group'
 import { maskValue } from '@/lib/verify/sheet-verify'
 
+/** 'a•••@example.com': the first letter and the domain, nothing else. */
+export function maskEmail(v: string): string {
+  const at = v.lastIndexOf('@')
+  if (at < 1) return maskValue(v)
+  return `${v.slice(0, 1)}•••${v.slice(at)}`
+}
+
+const PERSONAL_HEADING = /address|birth|\bdob\b|date\s*of\s*birth/i
+
+/** A detail that is shown to someone who proved only they know one phone number: phones, emails, addresses and birth dates are masked. */
+export function maskPersonal(f: Pick<PublicFormField, 'key' | 'label' | 'columnLabel' | 'type'>, v: string): string | null {
+  if (f.type === 'phone') return maskValue(v)
+  if (f.type === 'email') return maskEmail(v)
+  const words = [f.label, f.columnLabel, f.key.replace(/_/g, ' ')].filter((w): w is string => !!w)
+  if (words.some((w) => PERSONAL_HEADING.test(w))) return '•'.repeat(Math.min(8, Math.max(4, v.length)))
+  return null
+}
+
+export type AnswerMode = 'mask' | 'omit' | 'omit-masked'
+
 const MAX_ANSWER_CHARS = 1500
 
 function asAnswer(v: unknown): string | boolean | undefined {
@@ -33,12 +53,15 @@ function asAnswer(v: unknown): string | boolean | undefined {
   return undefined
 }
 
-/** Answers per field, for the questions the form asks only. `how`: mask a
- *  sensitive answer (the page) or leave it out (the PDF). */
+/** Answers per field, for the questions the form asks only. `how`:
+ *  'mask' — sensitive answers masked, and phones, emails, addresses and birth
+ *            dates masked too (the lookup page);
+ *  'omit' — sensitive answers left out (the PDF the submitter gets);
+ *  'omit-masked' — as 'omit', and the personal details masked as on the lookup page. */
 export function safeAnswers(
   fields: readonly PublicFormField[],
   row: Record<string, unknown>,
-  how: 'mask' | 'omit',
+  how: AnswerMode,
   only?: (key: string) => boolean,
 ): Answers {
   const out: Answers = {}
@@ -47,9 +70,16 @@ export function safeAnswers(
     const v = asAnswer(row[f.key])
     if (v === undefined) continue
     if (typeof v === 'string' && (isSensitiveQuestion(f) || isMaskedAnswer(f, v))) {
-      if (how === 'omit') continue
+      if (how !== 'mask') continue
       out[f.key] = maskValue(v)
       continue
+    }
+    if (typeof v === 'string' && how !== 'omit') {
+      const hidden = maskPersonal(f, v)
+      if (hidden !== null) {
+        out[f.key] = hidden
+        continue
+      }
     }
     out[f.key] = v
   }
@@ -61,7 +91,7 @@ export function splitRows(
   fields: readonly PublicFormField[],
   groupKeys: readonly string[],
   rows: ReadonlyArray<Record<string, unknown>>,
-  how: 'mask' | 'omit',
+  how: AnswerMode,
 ): { shared: Answers; people: Answers[] } {
   const grouped = new Set(groupKeys)
   const first = rows[0] ?? {}
@@ -117,6 +147,8 @@ export interface PdfModelInput {
   reference: string | null
   submittedAt: string | null
   rows: ReadonlyArray<Record<string, unknown>>
+  /** From the lookup page: phones, emails, addresses and birth dates are left out. */
+  masked?: boolean
 }
 
 /** What the PDF says. Questions that are sensitive are removed before the
@@ -124,7 +156,7 @@ export interface PdfModelInput {
  *  choice of summary or person columns. */
 export function buildPdfModel(i: PdfModelInput): PdfModel {
   const fields = i.fields.filter((f) => !isSensitiveQuestion(f) && !SKIP.has(f.type))
-  const { shared, people } = splitRows(fields, i.groupKeys, i.rows, 'omit')
+  const { shared, people } = splitRows(fields, i.groupKeys, i.rows, i.masked ? 'omit-masked' : 'omit')
   const view = confirmationView({
     t: i.words,
     lang: i.lang,
