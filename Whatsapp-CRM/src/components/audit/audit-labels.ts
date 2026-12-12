@@ -111,6 +111,7 @@ export const ACTION_PHRASES: Record<string, string> = {
   'message.sent': 'sent a message',
   'message.deleted': 'deleted a message',
   'public.form_submitted': 'submitted a public form',
+  'public.confirmation_found': 'found a form confirmation again',
   'public.details_confirmed': 'confirmed their details',
   'export.downloaded': 'downloaded an export',
   'agent.record_written': 'saved a record',

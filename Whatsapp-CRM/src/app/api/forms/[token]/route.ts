@@ -5,6 +5,7 @@ import { checkRateLimit, rateLimitResponse } from '@/lib/rate-limit'
 import { clientIpKey } from '@/lib/net/client-ip'
 import { displayRef, formState } from '@/lib/data-store/public-form'
 import { makeRef } from '@/lib/verify/sheet-verify-link'
+import { PDF_LINK_TTL_MS, signPdfLink } from '@/lib/data-store/confirmation-link'
 import {
   FORM_TOKEN,
   checkRenderTicket,
@@ -265,7 +266,12 @@ export async function POST(req: Request, { params }: { params: Promise<{ token: 
       sensitive: new Set(form.fields.filter(isSensitiveQuestion).map((f) => f.key)),
     })
 
-    return reply({ ok: true, message: success, reference, submitted_at: created[0].created_at.toISOString(), count: rows.length })
+    // A signed link, good for an hour, to the PDF of this confirmation: only when the business switched it on.
+    const cp = form.config.confirm_page
+    const pdf = cp.enabled && cp.allow_pdf
+      ? `/api/forms/${token}/pdf?t=${encodeURIComponent(signPdfLink(token, { rid: created[0].id, ref: publicRef, exp: Date.now() + PDF_LINK_TTL_MS, lang: form.config.languages.main }))}`
+      : null
+    return reply({ ok: true, message: success, reference, submitted_at: created[0].created_at.toISOString(), count: rows.length, pdf })
   } catch (err) {
     console.error('[web-form] submit failed:', err instanceof Error ? err.message : err)
     return reply({ error: 'Something went wrong. Please try again in a moment.' }, 500)

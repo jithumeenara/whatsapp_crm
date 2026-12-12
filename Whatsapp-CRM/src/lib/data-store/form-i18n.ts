@@ -95,6 +95,8 @@ export const FORM_UI_WORDS: ReadonlySet<string> = new Set([
   'language', 'filledForYou', 'searchOptions', 'noMatch', 'contact', 'save', 'saveAndAdd', 'cancel', 'edit', 'remove',
   'keep', 'discardPerson', 'close',
   'confirmTitle', 'detailsBelow', 'detailsTitle', 'registered', 'dateTime', 'printPdf', 'registerAnother',
+  'downloadPdf', 'lookupTitle', 'lookupIntro', 'lookupRef', 'lookupLast4', 'lookupFind', 'lookupSearching', 'lookupNotFound',
+  'lookupTooMany', 'lookupAnother',
 ])
 
 /** All translations of one form together, in characters: the public page reads them on every visit. */

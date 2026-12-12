@@ -644,6 +644,7 @@ export function PublicFormPanel({
               onceQuestions={onceQuestions}
               personQuestions={perPersonQuestions}
               groupOn={groupOn}
+              findUrl={url ? `${url}/find` : null}
               onChange={(confirm_page) => patch({ confirm_page })}
             />
           </PanelSection>

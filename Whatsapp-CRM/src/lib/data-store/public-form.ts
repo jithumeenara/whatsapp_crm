@@ -154,6 +154,11 @@ export interface ConfirmPage {
   allow_print: boolean
   /** Shown before the reference ("REG" → REG-7K2M-9QXD-R5TB). */
   ref_prefix: string | null
+  /** A PDF made on the server, from a signed link that expires. Off unless switched on. */
+  allow_pdf?: boolean
+  /** A public page where a person finds this confirmation again from their
+   *  reference and the last 4 digits of the phone number they gave. Off unless switched on. */
+  lookup?: boolean
 }
 
 export const DEFAULT_CONFIRM_PAGE: ConfirmPage = {
@@ -182,6 +187,9 @@ function parseConfirmPage(raw: unknown, fieldKeys?: readonly string[]): ConfirmP
     show_time: r.show_time !== false,
     allow_print: r.allow_print !== false,
     ref_prefix: prefix || null,
+    // Only written when on: unset reads as off.
+    ...(r.allow_pdf === true ? { allow_pdf: true } : {}),
+    ...(r.lookup === true ? { lookup: true } : {}),
   }
 }
 

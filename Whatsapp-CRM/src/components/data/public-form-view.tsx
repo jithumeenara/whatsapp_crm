@@ -256,6 +256,8 @@ export function PublicFormView(props: Props) {
     reference: string | null
     names: string[]
     submittedAt: string | null
+    /** Signed, expiring link to the PDF made on the server (when the business allows it). */
+    pdf: string | null
     /** What was sent, for the full confirmation: asked once, and each person. */
     shared: Answers
     people: Answers[]
@@ -563,7 +565,7 @@ export function PublicFormView(props: Props) {
           ...(props.personal ? { c: props.personal } : {}),
         }),
       })
-      const data = (await res.json().catch(() => ({}))) as { ok?: boolean; reference?: string; submitted_at?: string; error?: string }
+      const data = (await res.json().catch(() => ({}))) as { ok?: boolean; reference?: string; submitted_at?: string; pdf?: string | null; error?: string }
       if (!res.ok || !data.ok) {
         setError(res.status === 429 ? t.errTooMany : data.error || t.errGeneric)
         return
@@ -575,6 +577,7 @@ export function PublicFormView(props: Props) {
         reference: data.reference ?? null,
         names: group ? people.map((p, i) => personTitle(p, i)) : [],
         submittedAt: data.submitted_at ?? null,
+        pdf: typeof data.pdf === "string" && data.pdf.startsWith("/api/forms/") ? data.pdf : null,
         // Only what was asked: a question hidden by a rule keeps no old
         // answer here, so it never appears on the confirmation or the PDF.
         // Filled-in (locked) answers stay — they are part of what was sent.
@@ -714,6 +717,7 @@ export function PublicFormView(props: Props) {
                 personKeys={props.confirmPage.personKeys}
                 showTime={props.confirmPage.showTime}
                 allowPrint={props.confirmPage.allowPrint}
+                pdfHref={done.pdf ? `${done.pdf}&lang=${encodeURIComponent(lang)}` : null}
                 fields={fields}
                 optionText={optionText}
                 shared={done.shared}

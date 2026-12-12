@@ -59,6 +59,16 @@ function hmac(label: string, body: string): string {
   return crypto.createHmac('sha256', secret()).update(`${label}:${body}`).digest('base64url').slice(0, 32)
 }
 
+/** Signs a value for this module's signed links (the same server key as the personal link and ticket). */
+export function signFormValue(label: string, body: string): string {
+  return hmac(label, body)
+}
+
+/** Equal signatures, compared in constant time. */
+export function sameSignature(a: string, b: string): boolean {
+  return same(a, b)
+}
+
 function same(a: string, b: string): boolean {
   const x = Buffer.from(a)
   const y = Buffer.from(b)

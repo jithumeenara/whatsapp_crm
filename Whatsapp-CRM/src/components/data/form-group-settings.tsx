@@ -81,9 +81,11 @@ export function GroupSettings({
  * a PDF button. Which questions show is the business's choice.
  */
 export function ConfirmPageSettings({
-  value, onceQuestions, personQuestions, groupOn, onChange,
+  value, onceQuestions, personQuestions, groupOn, findUrl, onChange,
 }: {
   value: ConfirmPage
+  /** Where people find their confirmation again (the form's link + /find), once the form has a link. */
+  findUrl?: string | null
   onceQuestions: QuestionLite[]
   personQuestions: QuestionLite[]
   groupOn: boolean
@@ -154,6 +156,27 @@ export function ConfirmPageSettings({
           <label className="flex items-center justify-between gap-3 text-[12.5px] text-slate-700">
             “Download / print (PDF)” button
             <Switch checked={value.allow_print} onCheckedChange={(v) => set({ allow_print: !!v })} aria-label="Download or print button" />
+          </label>
+          <label className="flex items-start justify-between gap-3 text-[12.5px] text-slate-700">
+            <span>
+              <span className="font-medium text-slate-800">“Download PDF” button</span>
+              <span className="mt-0.5 block text-[11.5px] leading-relaxed text-slate-400">
+                A PDF made on our server, with your logo and name, the reference and time. Never includes ID numbers or bank details. The link works for one hour.
+              </span>
+            </span>
+            <Switch checked={!!value.allow_pdf} onCheckedChange={(v) => set({ allow_pdf: !!v })} aria-label="Download PDF button" />
+          </label>
+          <label className="flex items-start justify-between gap-3 text-[12.5px] text-slate-700">
+            <span>
+              <span className="font-medium text-slate-800">Let people find their confirmation again</span>
+              <span className="mt-0.5 block text-[11.5px] leading-relaxed text-slate-400">
+                They type their reference and the last 4 digits of the phone number they gave. Needs a phone question on the form; without one nothing can be found. Anything else shows the same “not found”.
+              </span>
+              {!!value.lookup && findUrl && (
+                <span className="mt-1 block break-all font-mono text-[11.5px] text-slate-600">{findUrl}</span>
+              )}
+            </span>
+            <Switch checked={!!value.lookup} onCheckedChange={(v) => set({ lookup: !!v })} aria-label="Let people find their confirmation again" />
           </label>
         </>
       )}

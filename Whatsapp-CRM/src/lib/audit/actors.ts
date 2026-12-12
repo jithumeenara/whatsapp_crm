@@ -287,6 +287,17 @@ export function publicFormSubmitted(accountId: string, req: Request | HeaderLike
   )
 }
 
+/** A person found their confirmation again from the reference and the last digits of their phone. Only the random reference is recorded, never the digits. */
+export function publicConfirmationFound(accountId: string, req: Request | HeaderLike, meta: { table_id: string; ref: string }): Promise<void> {
+  return safe(() =>
+    audit(publicCtx(accountId, req, 'confirmation_lookup'), {
+      action: 'public.confirmation_found',
+      target: { type: 'data_table', id: meta.table_id },
+      meta,
+    }),
+  )
+}
+
 export function publicDetailsConfirmed(
   accountId: string,
   req: Request | HeaderLike,

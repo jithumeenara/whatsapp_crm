@@ -92,6 +92,7 @@ const A = {
   'message.sent': 'data',
   'message.deleted': 'data',
   'public.form_submitted': 'data',
+  'public.confirmation_found': 'data',
   'public.details_confirmed': 'data',
   // ── export ──────────────────────────────────────────────────────────
   'export.downloaded': 'export',
