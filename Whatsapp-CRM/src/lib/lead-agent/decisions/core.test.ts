@@ -305,6 +305,26 @@ describe('unknown_answer: the customer is messaged only after Send', () => {
     expect(h.calls).toEqual([])
   })
 
+  it('Send + save masks the customer\'s name and phone number in the question that is queued', async () => {
+    const q = unknownQuestion().question as Record<string, unknown>
+    const row = unknownQuestion({ question: { ...q, customer_question: 'Hi I am Anu, what is the fee? My number is 9876543210' } }); db.leadAgentDecision.reset([row])
+    await typed(row.id as string, 'The fee is on our website.')
+    expect(await press(row.id as string, 'send_reply_save')).toMatchObject({ ok: true })
+    const arg = vi.mocked(queueOwnerAnswerSuggestion).mock.calls[0][0]
+    expect(arg.question).not.toMatch(/Anu|9876543210/)
+    expect(arg.question).toContain('fee')
+  })
+
+  it('Send + save still sends, but queues nothing, when the owner\'s answer carries a phone number or e-mail', async () => {
+    const row = unknownQuestion(); db.leadAgentDecision.reset([row])
+    await typed(row.id as string, 'Call Ravi on 9847012345 or write to ravi@example.com.')
+    const r = await press(row.id as string, 'send_reply_save')
+    expect(r).toMatchObject({ ok: true })
+    expect(h.calls.filter((c) => c.startsWith('send:'))).toHaveLength(1)
+    expect(queueOwnerAnswerSuggestion).not.toHaveBeenCalled()
+    expect((r as { message: string }).message).toMatch(/personal details/i)
+  })
+
   it('Edit drops the typed answer and goes back to the original choices', async () => {
     const row = unknownQuestion(); db.leadAgentDecision.reset([row])
     await typed(row.id as string, 'The fee is on our website.')

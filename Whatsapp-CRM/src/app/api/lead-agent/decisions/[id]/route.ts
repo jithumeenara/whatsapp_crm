@@ -3,7 +3,7 @@ import { prisma } from '@/lib/db'
 import { assertPageAccess, requireRole, toErrorResponse } from '@/lib/auth/account'
 import { audit, auditCtx } from '@/lib/audit'
 import { checkRateLimit, rateLimitResponse } from '@/lib/rate-limit'
-import { parseOption, statusOfFailure } from '@/lib/lead-agent/decisions/api'
+import { parseOption, parsePendingVersion, statusOfFailure } from '@/lib/lead-agent/decisions/api'
 import { core } from '@/lib/lead-agent/decisions/core'
 import { isUuid } from '@/lib/lead-agent/decisions/store'
 
@@ -27,7 +27,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     const rl = checkRateLimit(`lead-decision:${ctx.userId}`, { limit: 60, windowMs: 60_000 })
     if (!rl.success) return rateLimitResponse(rl)
 
-    const body = (await req.json().catch(() => null)) as { option?: unknown; text?: unknown } | null
+    const body = (await req.json().catch(() => null)) as { option?: unknown; text?: unknown; pending_v?: unknown } | null
     if (!body || typeof body !== 'object') return NextResponse.json({ error: 'Send the answer as JSON.' }, { status: 400 })
     const profile = await prisma.profile.findFirst({ where: { user_id: ctx.userId, account_id: ctx.accountId }, select: { full_name: true } })
     const actor = { userId: ctx.userId, firstName: (profile?.full_name ?? '').trim().split(/\s+/)[0] || 'Someone', via: 'app' as const }
@@ -41,7 +41,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     } else {
       const option = parseOption(body.option)
       if (!option) return NextResponse.json({ error: 'Choose one of the buttons.' }, { status: 400 })
-      result = await core.answer({ accountId: ctx.accountId, decisionId: id, option, actor })
+      result = await core.answer({ accountId: ctx.accountId, decisionId: id, option, actor, pendingVersion: parsePendingVersion(body.pending_v) })
       op = option.startsWith('agent:') ? 'agent' : option
     }
     if (!result.ok) return NextResponse.json({ error: result.message, code: result.code }, { status: statusOfFailure(result.code) })

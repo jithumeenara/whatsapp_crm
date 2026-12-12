@@ -4,6 +4,7 @@ import { prisma } from '@/lib/db'
 import { requirePageAccess, toErrorResponse } from '@/lib/auth/account'
 import { audit, auditCtx } from '@/lib/audit'
 import { cleanQa, createQaEntry, QaInputError } from '@/lib/ai/knowledge-insights/qa'
+import { isUuid } from '@/lib/uuid'
 
 /**
  * PATCH /api/ai-knowledge/insights/suggestions/[id]
@@ -13,20 +14,19 @@ import { cleanQa, createQaEntry, QaInputError } from '@/lib/ai/knowledge-insight
  * The suggestion is claimed with a conditional update first, so two
  * people (or two clicks) approving it create one entry, not two.
  */
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 export async function PATCH(req: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
     const ctx = await requirePageAccess('/ai-quality', 'supervisor')
     const { id } = await params
-    if (!UUID.test(id)) return NextResponse.json({ error: 'Not found.' }, { status: 404 })
+    if (!isUuid(id)) return NextResponse.json({ error: 'Not found.' }, { status: 404 })
     const body = (await req.json().catch(() => null)) as { action?: unknown; question?: unknown; answer?: unknown } | null
     if (!body || (body.action !== 'approve' && body.action !== 'dismiss')) {
       return NextResponse.json({ error: 'Choose approve or dismiss.' }, { status: 400 })
     }
 
-    const rows = await prisma.$queryRaw<Array<{ question: string; answer: string }>>(Prisma.sql`
-      SELECT question, answer FROM knowledge_qa_suggestions
+    const rows = await prisma.$queryRaw<Array<{ question: string; answer: string; source: string }>>(Prisma.sql`
+      SELECT question, answer, source FROM knowledge_qa_suggestions
       WHERE id = ${id}::uuid AND account_id = ${ctx.accountId}::uuid AND status = 'pending'
     `)
     const row = rows[0]
@@ -48,7 +48,7 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
     if (claimed !== 1) return NextResponse.json({ error: 'That suggestion was already handled.' }, { status: 409 })
     let item
     try {
-      item = await createQaEntry(ctx.accountId, qa.question, qa.answer, 'chat_suggestion')
+      item = await createQaEntry(ctx.accountId, qa.question, qa.answer, row.source === 'owner_answer' ? 'owner_answer' : 'chat_suggestion', true)
     } catch (err) {
       // Give the suggestion back so it can be tried again.
       await prisma.$executeRaw(Prisma.sql`
@@ -64,7 +64,7 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
     await audit(auditCtx(req, ctx), {
       action: 'record.created',
       target: { type: 'knowledge_source', id: item.id, label: item.name },
-      meta: { kind: 'qa', from: 'chat_suggestion' },
+      meta: { kind: 'qa', from: row.source === 'owner_answer' ? 'owner_answer' : 'chat_suggestion' },
     })
     return NextResponse.json({ item }, { status: 201 })
   } catch (err) {

@@ -234,11 +234,11 @@ export async function findSuggestions(accountId: string, userId: string): Promis
   return { ok: true, created, searched: candidates.length }
 }
 
-export interface SuggestionRow { id: string; question: string; answer: string; conversation_id: string | null; created_at: Date }
+export interface SuggestionRow { id: string; question: string; answer: string; conversation_id: string | null; created_at: Date; source: string }
 
 export async function listPendingSuggestions(accountId: string): Promise<SuggestionRow[]> {
   return prisma.$queryRaw<SuggestionRow[]>(Prisma.sql`
-    SELECT id, question, answer, conversation_id, created_at
+    SELECT id, question, answer, conversation_id, created_at, source
     FROM knowledge_qa_suggestions
     WHERE account_id = ${accountId}::uuid AND status = 'pending' AND question <> ''
     ORDER BY created_at DESC

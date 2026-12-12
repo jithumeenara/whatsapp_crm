@@ -59,8 +59,8 @@ export function answerOf(row: Pick<DecisionRow, 'answer'>): StoredAnswer {
 
 export const isOpen = (row: Pick<DecisionRow, 'status'>): boolean => (OPEN_STATUSES as readonly string[]).includes(row.status)
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-export const isUuid = (v: unknown): v is string => typeof v === 'string' && UUID.test(v)
+import { isUuid } from '@/lib/uuid'
+export { isUuid }
 
 export async function getDecision(accountId: string, id: string): Promise<DecisionRow | null> {
   if (!isUuid(id)) return null

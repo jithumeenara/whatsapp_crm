@@ -23,7 +23,8 @@ export function cleanQa(question: unknown, answer: unknown): { question: string;
   return { question: q, answer: a }
 }
 
-export async function createQaEntry(accountId: string, question: string, answer: string, source = 'manual') {
+/** `reviewed`: a person already approved this text (the review list), so an owner answer is usable at once. */
+export async function createQaEntry(accountId: string, question: string, answer: string, source = 'manual', reviewed = false) {
   const config = await prisma.aiConfig.findUnique({ where: { account_id: accountId }, select: { id: true } })
   if (!config) throw new QaInputError('Connect an AI provider first. The knowledge base belongs to your AI configuration.')
   const item = await prisma.aiKnowledgeItem.create({
@@ -37,7 +38,7 @@ export async function createQaEntry(accountId: string, question: string, answer:
       answer,
       audience: 'customer',
       // An answer typed on a phone is not customer knowledge until somebody reviewed it: saved switched off.
-      status: source === 'owner_answer' ? 'disabled' : 'pending',
+      status: source === 'owner_answer' && !reviewed ? 'disabled' : 'pending',
     },
     select: { id: true, name: true, ai_config_id: true },
   })

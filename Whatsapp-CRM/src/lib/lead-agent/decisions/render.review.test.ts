@@ -81,3 +81,25 @@ describe('low: who is offered on WhatsApp and on Telegram', () => {
     expect(r.keyboard.flat().filter((b) => /leads?$/.test(b.text))).toHaveLength(6)
   })
 })
+
+describe('a batch of typed replies keeps Send, Send + save and Edit reachable', () => {
+  const typedAsk = (n: number): DecisionAsk => ({
+    ...ask, decisionId: `6f1c2a40-1111-4b5e-9c3d-00000000000${n}`, pendingVersion: 1,
+    options: [{ key: 'send_reply', label: 'Send' }, { key: 'send_reply_save', label: 'Send + save to knowledge' }, { key: 'edit_reply', label: 'Edit' }, { key: 'snooze_30', label: 'Snooze 30 min' }],
+  })
+  it('WhatsApp list: three rows per ask, the short save label, no cut word', () => {
+    const r = renderWhatsApp([typedAsk(1), typedAsk(2)], '919000000001', none)
+    expect(r?.kind).toBe('list')
+    const titles = (r as { rows: Array<{ title: string }> }).rows.map((x) => x.title)
+    expect(titles).toHaveLength(6)
+    expect(titles.some((t) => /Edit/.test(t))).toBe(true)
+    expect(titles.some((t) => /Send \+ save/.test(t))).toBe(true)
+    expect(titles.join('|')).not.toContain('…')
+  })
+  it('Telegram batch: all three choices, short save label', () => {
+    const r = renderTelegram([typedAsk(1), typedAsk(2)], '5123456789', none)
+    const texts = r.keyboard[0].map((b) => b.text)
+    expect(texts.some((t) => /Edit/.test(t))).toBe(true)
+    expect(texts.some((t) => /Send \+ save$/.test(t))).toBe(true)
+  })
+})

@@ -50,7 +50,7 @@ interface Insights {
   unused_days: number
   expiring_days: number
 }
-interface Suggestion { id: string; question: string; answer: string; conversation_id: string | null; created_at: string }
+interface Suggestion { id: string; question: string; answer: string; conversation_id: string | null; created_at: string; source?: string }
 
 const pct = (n: number) => `${Math.round(n * 100)}%`
 
@@ -337,6 +337,7 @@ function Suggestions({ onChanged }: { onChanged: () => void }) {
         <ul className="space-y-3">
           {items.map((s) => (
             <li key={s.id} className="rounded-2xl border border-slate-100 bg-white p-4 shadow-[0_1px_4px_rgba(0,0,0,0.06)]">
+              {s.source === "owner_answer" && <span className="mb-2 inline-block rounded-full bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold text-indigo-700">Owner&apos;s answer</span>}
               <p className="text-[11px] font-medium uppercase tracking-wide text-slate-400">Question</p>
               <p className="break-words text-[13.5px] font-medium text-slate-800">{s.question}</p>
               <p className="mt-2 text-[11px] font-medium uppercase tracking-wide text-slate-400">Answer</p>

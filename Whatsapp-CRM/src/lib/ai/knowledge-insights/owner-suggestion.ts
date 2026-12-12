@@ -25,16 +25,16 @@ export async function queueOwnerAnswerSuggestion(args: {
   // Any suggestion with text (waiting, approved or dismissed) stays as it was.
   const n = conversationId
     ? await prisma.$executeRaw(Prisma.sql`
-        INSERT INTO knowledge_qa_suggestions (account_id, conversation_id, question, answer, status, created_by)
-        VALUES (${accountId}::uuid, ${conversationId}::uuid, ${question}, ${answer}, 'pending', ${userId}::uuid)
+        INSERT INTO knowledge_qa_suggestions (account_id, conversation_id, question, answer, status, created_by, source)
+        VALUES (${accountId}::uuid, ${conversationId}::uuid, ${question}, ${answer}, 'pending', ${userId}::uuid, 'owner_answer')
         ON CONFLICT (account_id, conversation_id) WHERE conversation_id IS NOT NULL
-        DO UPDATE SET question = EXCLUDED.question, answer = EXCLUDED.answer, status = 'pending',
+        DO UPDATE SET question = EXCLUDED.question, answer = EXCLUDED.answer, status = 'pending', source = 'owner_answer',
                       created_by = EXCLUDED.created_by, decided_by = NULL, decided_at = NULL
         WHERE knowledge_qa_suggestions.question = ''
       `)
     : await prisma.$executeRaw(Prisma.sql`
-        INSERT INTO knowledge_qa_suggestions (account_id, conversation_id, question, answer, status, created_by)
-        VALUES (${accountId}::uuid, NULL, ${question}, ${answer}, 'pending', ${userId}::uuid)
+        INSERT INTO knowledge_qa_suggestions (account_id, conversation_id, question, answer, status, created_by, source)
+        VALUES (${accountId}::uuid, NULL, ${question}, ${answer}, 'pending', ${userId}::uuid, 'owner_answer')
       `)
   return Number(n) > 0 ? 'queued' : 'already_there'
 }

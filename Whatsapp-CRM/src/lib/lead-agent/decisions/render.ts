@@ -38,6 +38,13 @@ const tidy = (text: string) => maskNumbers(text).replace(/[*_~`]/g, '').replace(
 
 const isSnooze = (o: DecisionOption) => o.key === 'snooze_30' || o.key === 'snooze_60'
 
+const isTyped = (ask: DecisionAsk) => ask.options.some((o) => o.key === 'edit_reply')
+/** The choices a batch shows for one ask: a typed reply keeps Send, Send + save and Edit; the rest show two. */
+function batchChoices(ask: DecisionAsk): DecisionOption[] {
+  const all = ask.options.filter((x) => !isSnooze(x))
+  return all.slice(0, isTyped(ask) ? 3 : 2)
+}
+
 function label(o: DecisionOption, max: number): string {
   // WhatsApp's button title holds 20 characters: the long name would be cut mid-word.
   const text = o.key === 'send_reply_save' && max < 24 ? 'Send + save' : tidy(o.label)
@@ -140,11 +147,11 @@ export function renderTelegram(asks: DecisionAsk[], recipientKey: string, links:
     batch.forEach((ask, i) => {
       const row: TelegramButton[] = []
       // Two choices and a snooze: the row stays within three buttons.
-      const choices = ask.options.filter((x) => !isSnooze(x)).slice(0, 2)
+      const choices = batchChoices(ask)
       const snooze = ask.options.find((x) => x.key === 'snooze_30')
       for (const o of snooze ? [...choices, snooze] : ask.options.filter((x) => !isSnooze(x)).slice(0, 3)) {
         const data = callback(ask, o, recipientKey)
-        if (data) row.push({ text: label(isSnooze(o) ? o : { ...o, label: `${i + 1}. ${o.label}` }, LIMITS.tgButton), callback_data: data })
+        if (data) row.push({ text: label(isSnooze(o) ? o : { ...o, label: `${i + 1}. ${o.key === 'send_reply_save' ? 'Send + save' : o.label}` }, LIMITS.tgButton), callback_data: data })
       }
       if (row.length) keyboard.push(row)
     })
@@ -194,10 +201,10 @@ export function renderWhatsApp(asks: DecisionAsk[], recipientKey: string, links:
     const rows: Array<{ id: string; title: string; description?: string }> = []
     for (const ask of batch) {
       const name = itemName(ask)
-      for (const o of ask.options.filter((x) => !isSnooze(x)).slice(0, 2)) {
+      for (const o of batchChoices(ask)) {
         const id = callback(ask, o, recipientKey)
         if (!id || rows.length >= LIMITS.waRows) continue
-        const short = cut(tidy(o.label), 14)
+        const short = cut(o.key === 'send_reply_save' ? 'Send + save' : tidy(o.label), 14)
         const nameRoom = Math.max(3, LIMITS.waRowTitle - 2 - Array.from(short).length)
         rows.push({
           id,

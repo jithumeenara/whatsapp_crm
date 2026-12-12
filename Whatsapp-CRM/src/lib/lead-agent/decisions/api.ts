@@ -10,12 +10,17 @@ import { answerOf, questionOf, type DecisionRow } from './store'
 const FIXED = new Set<string>([
   'make_lead', 'not_lead', 'write_reply', 'pool', 'reply_now', 'assign_someone', 'not_now', 'snooze_30', 'snooze_60', 'send_reply', 'edit_reply', 'send_reply_save',
 ])
-const AGENT = /^agent:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+import { isUuid } from '@/lib/uuid'
+
+/** The typed reply's version a dashboard button was made for: a small whole number, or nothing. */
+export function parsePendingVersion(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 90 ? value : undefined
+}
 
 /** An option key from a request body: one of the fixed keys or agent:<uuid>. */
 export function parseOption(value: unknown): OptionKey | null {
   if (typeof value !== 'string') return null
-  return FIXED.has(value) || AGENT.test(value) ? (value as OptionKey) : null
+  return FIXED.has(value) || (value.startsWith('agent:') && isUuid(value.slice('agent:'.length))) ? (value as OptionKey) : null
 }
 
 export interface DecisionView {
@@ -29,6 +34,8 @@ export interface DecisionView {
   options: DecisionOption[]
   customer_question: string | null
   pending_reply: string | null
+  /** Version of that typed reply: send it back with Send / Send + save / Edit, so an old tab cannot act on a newer reply. */
+  pending_v: number | null
   lead_id: string | null
   created_at: string
   /** When it escalates / when the safe default applies, as instants (the browser formats them). */
@@ -51,6 +58,7 @@ export function decisionView(row: DecisionRow, role: string): DecisionView {
     fields: q.fields,
     options: q.options,
     customer_question: q.customer_question ?? null,
+    pending_v: typeof answerOf(row).pending_v === 'number' ? (answerOf(row).pending_v as number) : null,
     pending_reply: typeof answerOf(row).pending_reply === 'string' ? (answerOf(row).pending_reply as string) : null,
     lead_id: row.lead_id,
     created_at: row.created_at.toISOString(),

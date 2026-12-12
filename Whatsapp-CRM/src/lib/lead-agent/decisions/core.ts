@@ -20,6 +20,7 @@ import { audit, auditCtx } from '@/lib/audit'
 import { accuracyRulesFor, checkAccuracyRules } from '@/lib/ai/accuracy-rules'
 import { cleanQa, MAX_QUESTION } from '@/lib/ai/knowledge-insights/qa'
 import { queueOwnerAnswerSuggestion } from '@/lib/ai/knowledge-insights/owner-suggestion'
+import { looksPersonal, maskPersonalData, nameWords } from '@/lib/ai/knowledge-insights/mask'
 import type { AnswerResult, DecisionActor, DecisionCore, OptionKey } from './contract'
 import { buildAsk, roleMayAnswer, roleOf, withSnooze } from './ask'
 import { markDecided } from './delivery'
@@ -276,10 +277,14 @@ async function sendReply(row: DecisionRow, q: StoredQuestion, actor: DecisionAct
   await ctx.deps.timeline('Owner answered the customer', `${actor.firstName} replied to a question the AI could not answer.`).catch(() => {})
   if (!saveToKnowledge) return finish(row, actor, 'Answer sent to the customer', 'answered', 'Sent to the customer. Nothing was saved to the Knowledge Base.', { option: 'send_reply', saved: false })
   // The owner asked for it: the answer waits in the knowledge review list (AI quality), where staff approve it. It is never usable knowledge until then.
-  let saved: 'queued' | 'already_there' | 'failed' = 'failed'
+  let saved: 'queued' | 'already_there' | 'failed' | 'personal' = 'failed'
   try {
-    const asked = (q.customer_question ?? '').slice(0, MAX_QUESTION)
-    if (asked) {
+    // Personal details never go to the review list: the customer's name and numbers are masked in the question, and an answer that carries any is not queued.
+    const names = nameWords(q.fields.find((x) => /^(customer|lead)$/i.test(x.label))?.value)
+    const asked = maskPersonalData(q.customer_question ?? '', names).slice(0, MAX_QUESTION)
+    if (looksPersonal(text, names)) {
+      saved = 'personal'
+    } else if (asked) {
       const qa = cleanQa(asked, text)
       saved = await queueOwnerAnswerSuggestion({ accountId, conversationId: row.conversation_id, question: qa.question, answer: qa.answer, userId: actor.userId })
     }
@@ -287,6 +292,7 @@ async function sendReply(row: DecisionRow, q: StoredQuestion, actor: DecisionAct
     console.error('[lead-decisions] sent, but the answer could not be added to the knowledge review list:', err instanceof Error ? err.message : err)
   }
   const note = saved === 'queued' ? 'Sent to the customer. It was added to the knowledge review list: it is used only after someone approves it.'
+    : saved === 'personal' ? 'Sent to the customer. The answer holds personal details (a name, phone number or e-mail), so it was not added to the knowledge review list.'
     : saved === 'already_there' ? 'Sent to the customer. This chat already has a suggestion in the knowledge review list, so yours was not added.'
     : 'Sent to the customer. It could not be added to the knowledge review list.'
   return finish(row, actor, 'Answer sent to the customer', 'answered', note, { option: 'send_reply_save', saved })

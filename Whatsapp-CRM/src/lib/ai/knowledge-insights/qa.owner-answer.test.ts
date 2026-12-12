@@ -27,3 +27,10 @@ describe('createQaEntry', () => {
     expect(h.created.map((c) => c.status)).toEqual(['pending', 'pending'])
   })
 })
+
+describe('createQaEntry for an owner answer a person approved', () => {
+  it('is usable (pending) once reviewed, and keeps its owner_answer source', async () => {
+    await createQaEntry('acc', 'What is the fee?', 'Rs 5000', 'owner_answer', true)
+    expect(h.created[0]).toMatchObject({ source: 'owner_answer', status: 'pending' })
+  })
+})
