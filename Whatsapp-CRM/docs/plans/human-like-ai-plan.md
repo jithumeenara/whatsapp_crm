@@ -28,6 +28,27 @@ The owner confirmed that ACSTI and Hospital have all channels ticked in AI setti
 - Pick the greeting from the time: Good morning, Good afternoon or Good evening.
 - "Good night" is a farewell. Use it only when closing a late-night chat, never as a greeting.
 
+### 2b. Festival and national-day greetings (owner, 2026-12-12)
+
+- **Which days.** Pick the festivals and national days for the business's own region.
+  - In Kerala: Onam ("Happy Onam").
+  - In North India: Holi ("Happy Holi").
+  - In Tamil Nadu: Pongal.
+  - In Karnataka: the Karnataka days.
+  - All over India: Independence Day and Republic Day.
+  - Any other country works the same way: its own national days.
+- **Where the region comes from.** A new account setting holds the business's country and state, stored in the database with a Settings field. The address is never guessed.
+- **Dates.** Many festivals move with the lunar calendar every year (Onam, Holi, Diwali, Eid, Vishu). So the dates come from a holiday table per region and per year.
+  - It ships with the coming year filled in.
+  - The owner can see it, edit it and switch any day off in Settings.
+  - Dates are never computed from a formula.
+- **How it is said.**
+  - Only on that day.
+  - Once per customer per day, in the first reply of the day.
+  - In the customer's language.
+  - Together with the time-of-day greeting, never instead of the answer.
+- **Switch.** The owner can turn festival greetings off for the whole account. Some businesses will not want religious greetings.
+
 ## 3. An angry customer gets a calm reply and an agent
 
 - However angry the customer is, the AI stays calm and polite. It never argues and never defends itself.
@@ -64,7 +85,11 @@ This applies whenever the AI tells a customer that a person will contact them, f
   - Then ask which time within those hours suits them.
   - Their answer becomes a call-back follow-up at that time (`schedule_callback`), assigned and alerted like any other.
 - Reuse what exists: `alertHandover`, `team-hours` handover, `schedule_callback`, and the per-member alerts once WEBb's 1c lands. Check each one end to end before adding anything new.
-- **Night-time wording:** waiting for the owner to finish this part.
+- **At night:** no change from the outside-hours rule, as the owner confirmed.
+  - State the working hours.
+  - Ask which time within them suits the customer.
+  - Save their answer as a follow-up.
+  - Say "Good night" when the chat closes.
 
 ### Code check, 2026-12-12 (read-only, before the build)
 
