@@ -11,7 +11,7 @@ export const MAX_UPLOAD_BYTES = 10 * MB
 /** A picture is read by the model in one request; a phone photo above this is better shrunk first. */
 export const MAX_IMAGE_BYTES = 5 * MB
 
-export type UploadKind = 'pdf' | 'docx' | 'image' | 'html' | 'text' | 'old_office' | 'unknown'
+export type UploadKind = 'pdf' | 'docx' | 'xlsx' | 'image' | 'html' | 'text' | 'old_office' | 'unknown'
 
 export const IMAGE_TYPES: Record<string, string> = {
   '.png': 'image/png',
@@ -21,12 +21,14 @@ export const IMAGE_TYPES: Record<string, string> = {
 }
 const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
 export const DOCX_TYPE = DOCX_MIME
+const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+export const XLSX_TYPE = XLSX_MIME
 
 const TEXT_EXTENSIONS = ['.txt', '.md', '.markdown', '.csv', '.tsv', '.json', '.log']
 
 /** The file input's accept attribute. */
-export const UPLOAD_ACCEPT = '.pdf,.docx,.png,.jpg,.jpeg,.webp,.txt,.md,.csv,.json,.html'
-export const UPLOAD_HINT = 'PDF, Word (DOCX), PNG, JPG, WebP, TXT, MD, CSV, JSON or HTML'
+export const UPLOAD_ACCEPT = '.pdf,.docx,.xlsx,.png,.jpg,.jpeg,.webp,.txt,.md,.csv,.json,.html'
+export const UPLOAD_HINT = 'PDF, Word (DOCX), Excel (XLSX), PNG, JPG, WebP, TXT, MD, CSV, JSON or HTML'
 
 export function extensionOf(name: string): string {
   const dot = name.lastIndexOf('.')
@@ -38,10 +40,11 @@ export function classifyUpload(name: string, mime: string): UploadKind {
   const type = mime.toLowerCase()
   if (ext === '.pdf' || type === 'application/pdf') return 'pdf'
   if (ext === '.docx' || type === DOCX_MIME) return 'docx'
+  if (ext === '.xlsx' || type === XLSX_MIME) return 'xlsx'
   if (ext in IMAGE_TYPES) return 'image'
   if (ext === '.html' || ext === '.htm' || type === 'text/html') return 'html'
   if (TEXT_EXTENSIONS.includes(ext) || type.startsWith('text/') || type === 'application/json') return 'text'
-  if (['.doc', '.xlsx', '.xls', '.pptx', '.ppt'].includes(ext)) return 'old_office'
+  if (['.doc', '.xls', '.xlsm', '.xlsb', '.pptx', '.ppt'].includes(ext)) return 'old_office'
   return 'unknown'
 }
 

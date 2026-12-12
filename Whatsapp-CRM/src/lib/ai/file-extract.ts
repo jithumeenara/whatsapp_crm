@@ -51,13 +51,13 @@ function decodeXml(s: string): string {
   })
 }
 
-const TOO_MUCH_TEXT = 'That Word file holds too much text to read in one go. Split it into parts.'
+export const TOO_MUCH_TEXT = 'That Word file holds too much text to read in one go. Split it into parts.'
 /** A real document's XML squeezes 5 to 20 times; a zip bomb squeezes thousands of times. */
 const MAX_DOCX_RATIO = 100
 /** Below this, a high ratio is harmless (a tiny, repetitive document) and is not judged. */
 const RATIO_FREE_BYTES = 64 * 1024
 
-interface CompressedEntry {
+export interface CompressedEntry {
   _data?: { compressedSize?: number; uncompressedSize?: number }
   internalStream: (type: 'uint8array') => {
     on: (evt: string, fn: (...args: any[]) => void) => unknown // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -73,7 +73,7 @@ interface CompressedEntry {
  * never trusted: JSZip only compares it with the real size after it has
  * inflated everything, which is too late for a bomb.
  */
-function readEntryCapped(entry: CompressedEntry, maxBytes: number): Promise<Uint8Array> {
+export function readEntryCapped(entry: CompressedEntry, maxBytes: number): Promise<Uint8Array> {
   const stored = entry._data?.compressedSize
   const declared = entry._data?.uncompressedSize
   if (typeof declared === 'number' && declared > maxBytes) return Promise.reject(new Error(TOO_MUCH_TEXT))
@@ -301,6 +301,7 @@ async function bytesMatch(kind: UploadKind, mime: string, bytes: Uint8Array): Pr
   switch (kind) {
     case 'pdf': return contentMatchesType('application/pdf', buf)
     case 'docx': return contentMatchesType('application/vnd.openxmlformats-officedocument.wordprocessingml.document', buf)
+    case 'xlsx': return contentMatchesType('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', buf)
     case 'image': return contentMatchesType(mime, buf)
     default: return contentMatchesType('text/plain', buf)
   }
@@ -311,7 +312,11 @@ export async function extractFileText(file: File, opts: PdfReadOptions = {}): Pr
   const kind = classifyUpload(file.name, file.type)
 
   if (kind === 'old_office') {
-    throw new Error(`Only Word .docx files are supported, not ${ext}. Save it as .docx or export it as PDF. ${SUPPORTED_UPLOAD_HINT}`)
+    throw new Error(
+      ext === '.xlsm' || ext === '.xlsb'
+        ? `Excel files with macros (${ext}) are not supported. Save a copy as .xlsx, which holds no macros. ${SUPPORTED_UPLOAD_HINT}`
+        : `Only Word .docx and Excel .xlsx files are supported, not ${ext}. Save it as .docx or .xlsx, or export it as PDF. ${SUPPORTED_UPLOAD_HINT}`,
+    )
   }
   if (kind === 'unknown') throw new Error(`That file type isn't supported. ${SUPPORTED_UPLOAD_HINT}`)
 
@@ -325,7 +330,7 @@ export async function extractFileText(file: File, opts: PdfReadOptions = {}): Pr
     throw new Error(
       kind === 'text' || kind === 'html'
         ? 'That file looks like binary data, not text. Check it is the right file.'
-        : `That file is not really a ${kind === 'docx' ? 'Word (.docx)' : kind === 'pdf' ? 'PDF' : 'PNG, JPG or WebP picture'}, whatever its name says. Check it is the right file.`,
+        : `That file is not really ${kind === 'docx' ? 'a Word (.docx)' : kind === 'xlsx' ? 'an Excel (.xlsx)' : kind === 'pdf' ? 'a PDF' : 'a PNG, JPG or WebP picture'}, whatever its name says. Check it is the right file.`,
     )
   }
 
@@ -335,6 +340,10 @@ export async function extractFileText(file: File, opts: PdfReadOptions = {}): Pr
     return text
   }
   if (kind === 'docx') return extractDocxText(bytes)
+  if (kind === 'xlsx') {
+    const { extractXlsxText } = await import('./xlsx-extract')
+    return extractXlsxText(bytes)
+  }
   if (kind === 'image') return ocrImageWithGemini(bytes, imageMime, opts)
   if (kind === 'html') {
     const { htmlToText } = await import('./web-extract')
