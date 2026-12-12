@@ -18,6 +18,8 @@ import { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/db'
 import { sendStaffAlert, cleanNumbers, templateSafe, alertExtras } from '@/lib/whatsapp/staff-alert'
 import { mappingFor } from '@/lib/whatsapp/alert-fields'
+import { formatAlert } from '@/lib/alerts/format'
+import { appLink, handoverAlert } from '@/lib/alerts/staff-alerts'
 import { sendTelegramStaffAlert } from './staff-telegram'
 import { telegramAlertsOn } from './telegram-alert-setting'
 
@@ -198,15 +200,8 @@ async function deliver(input: HandoffAlertInput): Promise<HandoffAlertResult> {
       .then((m) => m.notifyLeadOwnerOfHandover({ accountId: input.accountId, conversationId: input.conversationId, who, reason, ownerListTelegram: !filtered }))
       .catch((err) => console.error('[handoff-alert] could not tell the lead owner:', err instanceof Error ? err.message : err))
     if (filtered) return { ...empty, skipped: 'reason_filtered' }
-    const plain = [
-      '🔔 A customer needs a person.',
-      '',
-      `From: ${who}`,
-      `Number: ${phone}`,
-      `Reason: ${reason}`,
-      '',
-      `They said: "${quote}"`,
-    ].join('\n')
+    const chatUrl = appLink(`/inbox?c=${encodeURIComponent(input.conversationId)}`)
+    const plain = formatAlert(handoverAlert({ who, phone, reason, quote, scope: 'actions', chatUrl })).whatsapp.plain
 
     // Telegram first and regardless of the WhatsApp settings: it is free
     // and has no 24-hour window, so admins who opted in hear of it even
@@ -214,7 +209,7 @@ async function deliver(input: HandoffAlertInput): Promise<HandoffAlertResult> {
     // Each member sees only what their Admin Chat scope allows.
     // "Alert staff on Telegram" in Settings → AI (on unless switched off).
     const telegram = (await telegramAlertsOn(input.accountId))
-      ? await sendTelegramStaffAlert(input.accountId, { who, phone, quote, reason })
+      ? await sendTelegramStaffAlert(input.accountId, { who, phone, quote, reason, chatUrl })
       : 0
 
     if (!aiConfig?.handoff_alert_enabled) return { ...empty, skipped: 'disabled', telegram }

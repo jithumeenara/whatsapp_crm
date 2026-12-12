@@ -23,6 +23,8 @@ import { scheduleKnowledgeRefresh } from '@/lib/ai/knowledge-refresh'
 import { dispatchWebhooks } from '@/lib/webhooks/deliver'
 import { sendPushToUser } from '@/lib/push'
 import { sendStaffAlert } from '@/lib/whatsapp/staff-alert'
+import { formatAlert } from '@/lib/alerts/format'
+import { appLink, recordAlert } from '@/lib/alerts/staff-alerts'
 import { sendEmail } from '@/lib/messaging/channels/email'
 import { ALERTABLE_SOURCES, isRecordSource, sourceLabel, type RecordSource } from './sources'
 import { parseAlertConfig, wantsSource, matchesCondition, summarizeRecord } from './record-alert'
@@ -229,7 +231,6 @@ async function sendRecordAlert({
   const lines = summarizeRecord(table.fields, data)
   const via = sourceLabel(record.source)
   const who = contact ? `${contact.name?.trim() || 'Customer'} · ${contact.phone}` : null
-  const detail = [...(note ? [note] : []), ...lines.map((l) => `${l.label}: ${l.value}`)]
   const oneLine = [note, lines.slice(0, 3).map((l) => `${l.label}: ${l.value}`).join(' · ')].filter(Boolean).join(' · ') || 'No details'
 
   // In the app. Only to people who are still members of this account —
@@ -291,14 +292,16 @@ async function sendRecordAlert({
       template: config.whatsapp_template,
       templateParams: [table.name, oneLine, via],
       label: 'record-alert',
-      text: [
-        `🗂️ New record in ${table.name}`,
-        '',
-        ...detail,
-        '',
-        `Via: ${via}`,
-        ...(who ? [`Customer: ${who}`] : []),
-      ].join('\n'),
+      text: formatAlert(
+        recordAlert({
+          tableName: table.name,
+          via,
+          note,
+          lines,
+          customer: who,
+          recordUrl: appLink(`/data/${encodeURIComponent(table.id)}?r=${encodeURIComponent(record.id)}`),
+        }),
+      ).whatsapp.plain,
     })
   }
 }

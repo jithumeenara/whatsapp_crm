@@ -85,7 +85,19 @@ export async function sweepDeliveryDrops(now = Date.now()): Promise<number> {
         const { sendPushToUser } = await import('@/lib/push')
         void sendPushToUser(cfg.user_id, { title: 'WhatsApp delivery dropped', body: text, tag: `wa-delivery-${s.whatsapp_config_id}`, data: { type: 'whatsapp_account_alert', field: 'delivery' } })
         const { sendTelegramAdminNotice } = await import('@/lib/ai/staff-telegram')
-        void sendTelegramAdminNotice(account_id, `⚠️ WhatsApp delivery dropped\n\n${text}`)
+        const { accountWarning, appLink } = await import('@/lib/alerts/staff-alerts')
+        // The figures go in fields so they always show, even with a very long number name.
+        void sendTelegramAdminNotice(account_id, accountWarning({
+          title: 'WhatsApp delivery dropped',
+          headline: `${name}: delivery dropped`,
+          fields: [
+            { label: 'Delivered, last 24 h', value: pct(s.delivered_rate_24h) },
+            { label: 'Usually', value: pct(s.delivered_rate_7d) },
+            { label: 'Failed, last 24 h', value: String(s.failed_24h) },
+          ],
+          text: "Check Settings → Channels → WhatsApp and the number's quality in Meta.",
+          url: appLink('/settings'),
+        }))
         alerts++
       }
     }

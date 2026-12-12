@@ -15,6 +15,8 @@
 import { prisma } from '@/lib/db'
 import { sendStaffAlert, cleanNumbers, templateSafe, alertExtras } from '@/lib/whatsapp/staff-alert'
 import { mappingFor } from '@/lib/whatsapp/alert-fields'
+import { formatAlert } from '@/lib/alerts/format'
+import { appLink, newContactAlert } from '@/lib/alerts/staff-alerts'
 
 export interface NewContactAlertInput {
   accountId: string
@@ -64,15 +66,12 @@ export async function sendNewContactAlert(input: NewContactAlertInput): Promise<
       mapping: mappingFor(config.new_contact_alert_params, config.new_contact_alert_template),
       values: { ...extras, customer_name: who, customer_phone: phone, customer_message: quote, channel },
       label: 'new-contact-alert',
-      text: [
-        '👋 A new contact just messaged.',
-        '',
-        `Name: ${who}`,
-        `Number: ${phone}`,
-        `Channel: ${channel}`,
-        '',
-        `They said: "${quote}"`,
-      ].join('\n'),
+      text: formatAlert(
+        newContactAlert({
+          who, phone, channel, quote,
+          chatUrl: input.conversationId ? appLink(`/inbox?c=${encodeURIComponent(input.conversationId)}`) : null,
+        }),
+      ).whatsapp.plain,
     })
   } catch (err) {
     console.error(
