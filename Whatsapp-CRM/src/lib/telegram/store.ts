@@ -3,6 +3,7 @@
  * The decrypted token never leaves the server process.
  */
 
+import { isUuid } from '@/lib/uuid'
 import crypto from 'crypto'
 import { prisma } from '@/lib/db'
 import { decrypt } from '@/lib/whatsapp/encryption'
@@ -29,7 +30,7 @@ export async function botForAccount(accountId: string): Promise<LiveBot | null> 
 }
 
 export async function botById(id: string): Promise<LiveBot | null> {
-  if (!/^[0-9a-f-]{36}$/i.test(id)) return null
+  if (!isUuid(id)) return null
   const row = await prisma.telegramBot.findUnique({ where: { id } })
   if (!row || row.status === 'disconnected') return null
   return live(row)

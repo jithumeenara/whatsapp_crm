@@ -1,3 +1,4 @@
+import { isUuid } from '@/lib/uuid'
 import { NextResponse } from 'next/server'
 import { auth } from '@/auth'
 import { prisma } from '@/lib/db'
@@ -181,7 +182,7 @@ export async function GET(request?: Request) {
     // ?id=<config_id>: only that number (still this account's) is checked
     // with Meta — one number's panel no longer verifies every number.
     const onlyId = request ? new URL(request.url).searchParams.get('id') : null
-    const onlyOne = onlyId && /^[0-9a-f-]{36}$/i.test(onlyId) ? onlyId : null
+    const onlyOne = onlyId && isUuid(onlyId) ? onlyId : null
     let configs: ConfigRow[]
     try {
       configs = await prisma.whatsAppConfig.findMany({

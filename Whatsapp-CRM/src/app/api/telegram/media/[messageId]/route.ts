@@ -1,3 +1,4 @@
+import { isUuid } from '@/lib/uuid'
 import { NextResponse } from 'next/server'
 import { prisma } from '@/lib/db'
 import { requireRole, toErrorResponse } from '@/lib/auth/account'
@@ -22,7 +23,7 @@ export async function GET(_req: Request, { params }: { params: Promise<{ message
   try {
     const ctx = await requireRole('viewer')
     const { messageId } = await params
-    if (!/^[0-9a-f-]{36}$/i.test(messageId)) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+    if (!isUuid(messageId)) return NextResponse.json({ error: 'Not found' }, { status: 404 })
 
     const message = await prisma.message.findFirst({
       where: { id: messageId, conversation: { account_id: ctx.accountId, channel: 'telegram' } },

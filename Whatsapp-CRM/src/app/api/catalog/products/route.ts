@@ -1,3 +1,4 @@
+import { isUuid } from '@/lib/uuid'
 import { randomUUID } from "node:crypto"
 import { catalogForConversation } from "@/lib/catalog/for-number"
 import { NextResponse } from "next/server"
@@ -15,7 +16,7 @@ export async function GET(request: Request) {
     const search = searchParams.get("search")?.trim()
     // From a chat: only the products of the catalog that chat's number uses.
     const conversationId = searchParams.get("conversation_id")
-    if (conversationId !== null && !/^[0-9a-f-]{36}$/i.test(conversationId)) return NextResponse.json({ error: "Unknown conversation." }, { status: 400 })
+    if (conversationId !== null && !isUuid(conversationId)) return NextResponse.json({ error: "Unknown conversation." }, { status: 400 })
     const catalogId = conversationId ? await catalogForConversation(ctx.accountId, conversationId) : null
 
     const products = await prisma.product.findMany({

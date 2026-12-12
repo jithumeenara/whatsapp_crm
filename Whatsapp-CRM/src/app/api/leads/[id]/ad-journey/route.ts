@@ -1,3 +1,4 @@
+import { isUuid } from '@/lib/uuid'
 import { NextRequest, NextResponse } from 'next/server'
 import { assertPageAccess, requireRole, toErrorResponse } from '@/lib/auth/account'
 import { prisma } from '@/lib/db'
@@ -19,7 +20,7 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
     const ctx = await requireRole('viewer')
     assertPageAccess(ctx, '/leads')
     const { id } = await params
-    if (!/^[0-9a-f-]{36}$/i.test(id)) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+    if (!isUuid(id)) return NextResponse.json({ error: 'Not found' }, { status: 404 })
 
     const lead = await prisma.lead.findFirst({
       where: { id, account_id: ctx.accountId },

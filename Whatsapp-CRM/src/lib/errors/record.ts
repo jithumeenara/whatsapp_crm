@@ -21,6 +21,7 @@
  * server-ts-cannot-import-next-server).
  */
 
+import { isUuid } from '@/lib/uuid'
 import { createHash } from 'node:crypto'
 import { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/db'
@@ -90,7 +91,7 @@ export function recordAppError(input: AppErrorInput, now: number = Date.now()): 
 
 async function write(fp: string, input: AppErrorInput, where: string, message: string, add: number): Promise<void> {
   try {
-    const accountId = input.accountId && /^[0-9a-f-]{36}$/i.test(input.accountId) ? input.accountId : null
+    const accountId = input.accountId && isUuid(input.accountId) ? input.accountId : null
     // A resolved error that comes back starts over, so it is alerted again.
     await prisma.$executeRaw(Prisma.sql`
       INSERT INTO app_errors (fingerprint, account_id, source, where_at, message, count)

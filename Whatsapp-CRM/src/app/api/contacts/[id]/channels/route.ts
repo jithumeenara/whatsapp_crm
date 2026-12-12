@@ -1,3 +1,4 @@
+import { isUuid } from '@/lib/uuid'
 import { NextResponse } from 'next/server'
 import { prisma } from '@/lib/db'
 import { requireRole, toErrorResponse } from '@/lib/auth/account'
@@ -12,7 +13,7 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
   try {
     const ctx = await requireRole('viewer')
     const { id } = await params
-    if (!/^[0-9a-f-]{36}$/i.test(id)) return NextResponse.json({ error: 'Contact not found.' }, { status: 404 })
+    if (!isUuid(id)) return NextResponse.json({ error: 'Contact not found.' }, { status: 404 })
     const contact = await prisma.contact.findFirst({ where: { id, account_id: ctx.accountId }, select: { id: true } })
     if (!contact) return NextResponse.json({ error: 'Contact not found.' }, { status: 404 })
 

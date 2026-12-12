@@ -13,6 +13,7 @@
  * of them so far (the same cohort as the stage funnel).
  */
 
+import { isUuid } from '@/lib/uuid'
 import { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/db'
 import { cleanPersonName } from '@/lib/auth/person-name'
@@ -248,7 +249,7 @@ function emptyStats(stages: ReturnType<typeof parseFunnel>, days: number): Slice
 }
 
 async function loadCalls(accountId: string, users: string[], from: Date, to: Date) {
-  const ids = users.filter((u) => /^[0-9a-f-]{36}$/i.test(u))
+  const ids = users.filter((u) => isUuid(u))
   if (!ids.length) return new Map<string, { calls: number; connected: number }>()
   const rows = await prisma.$queryRaw<Array<{ uid: string; total: bigint; connected: bigint }>>`
     SELECT a.user_id::text AS uid, count(*) AS total, count(*) FILTER (WHERE (a.metadata->>'connected')::boolean) AS connected

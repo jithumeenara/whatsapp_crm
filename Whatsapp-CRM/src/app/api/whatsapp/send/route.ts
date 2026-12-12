@@ -1,3 +1,4 @@
+import { isUuid } from '@/lib/uuid'
 import { NextResponse } from 'next/server'
 import { catalogForWaba } from '@/lib/catalog/for-number'
 import { envelopeFor, humanAgentEnabled, lastInboundAt, loadSocialTarget, socialPost, socialSendAttachment, windowDecision, type SocialChannel, type SocialTarget } from '@/lib/meta/social-messaging'
@@ -47,7 +48,7 @@ const SOCIAL_MESSAGE_TYPES = new Set(['text', 'image', 'video', 'audio', 'docume
 async function handleMessengerTemplateSend(input: {
   accountId: string; userId: string; conversationId: string; contactId: string; templateId: unknown; params: unknown
 }): Promise<NextResponse> {
-  const id = typeof input.templateId === 'string' && /^[0-9a-f-]{36}$/i.test(input.templateId) ? input.templateId : null
+  const id = typeof input.templateId === 'string' && isUuid(input.templateId) ? input.templateId : null
   if (!id) return NextResponse.json({ error: 'Choose a template.' }, { status: 400 })
   const rows = await prisma.$queryRaw<{ name: string; language: string; body: string; param_count: number; status: string }[]>`
     SELECT name, language, body, param_count, status FROM messenger_templates
@@ -578,7 +579,7 @@ async function sendPost(request: Request, onSender: (who: SentBy) => void): Prom
         return NextResponse.json({ error: err instanceof Error ? err.message : 'Invalid address' }, { status: 400 })
       }
       const fileIds = Array.isArray(body.attachment_ids)
-        ? body.attachment_ids.filter((v: unknown): v is string => typeof v === 'string' && /^[0-9a-f-]{36}$/i.test(v))
+        ? body.attachment_ids.filter((v: unknown): v is string => typeof v === 'string' && isUuid(v))
         : []
       return handleEmailSend({
         accountId,

@@ -1,3 +1,4 @@
+import { isUuid } from '@/lib/uuid'
 import { NextResponse } from 'next/server'
 import { prisma } from '@/lib/db'
 import { requireRole, toErrorResponse } from '@/lib/auth/account'
@@ -19,7 +20,7 @@ import { parseMemberFields, MemberFieldError } from '@/lib/admin-chat/member-fie
 const VERIFY_MINUTES = 30
 
 async function load(accountId: string, id: string) {
-  if (!/^[0-9a-f-]{36}$/i.test(id)) return null
+  if (!isUuid(id)) return null
   return prisma.adminChatMember.findFirst({ where: { id, account_id: accountId, status: { not: 'disabled' } } })
 }
 

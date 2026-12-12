@@ -1,3 +1,4 @@
+import { isUuid } from '@/lib/uuid'
 import { NextRequest, NextResponse } from "next/server"
 import { cleanSubject, parseAddresses } from "@/lib/email/conversation-send"
 import { ensureEmailColumns } from "@/lib/email/schema"
@@ -84,7 +85,7 @@ export async function POST(req: NextRequest) {
       if (kind === "new" && !subject) return NextResponse.json({ error: "A new email needs a subject" }, { status: 400 })
       if (kind === "forward" && to.length === 0) return NextResponse.json({ error: "Forward to whom?" }, { status: 400 })
       const fileIds = Array.isArray(body.attachment_ids)
-        ? body.attachment_ids.filter((v: unknown): v is string => typeof v === "string" && /^[0-9a-f-]{36}$/i.test(v)).slice(0, 5)
+        ? body.attachment_ids.filter((v: unknown): v is string => typeof v === "string" && isUuid(v)).slice(0, 5)
         : []
       // An answered email must be one of this conversation's.
       let replyTo: string | null = null

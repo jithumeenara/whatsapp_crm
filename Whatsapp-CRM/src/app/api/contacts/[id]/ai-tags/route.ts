@@ -1,3 +1,4 @@
+import { isUuid } from '@/lib/uuid'
 import { NextResponse } from 'next/server'
 import { prisma } from '@/lib/db'
 import { requireRole, toErrorResponse } from '@/lib/auth/account'
@@ -15,7 +16,7 @@ import { audit, auditCtx } from '@/lib/audit'
  */
 
 async function contactInAccount(accountId: string, id: string) {
-  if (!/^[0-9a-f-]{36}$/i.test(id)) return null
+  if (!isUuid(id)) return null
   return prisma.contact.findFirst({ where: { id, account_id: accountId }, select: { id: true } })
 }
 

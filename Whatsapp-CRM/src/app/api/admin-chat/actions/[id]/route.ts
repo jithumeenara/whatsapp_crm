@@ -1,3 +1,4 @@
+import { isUuid } from '@/lib/uuid'
 import { NextResponse } from 'next/server'
 import { prisma } from '@/lib/db'
 import { requireRole, toErrorResponse } from '@/lib/auth/account'
@@ -21,7 +22,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   try {
     const ctx = await requireRole('admin')
     const { id } = await params
-    if (!/^[0-9a-f-]{36}$/i.test(id)) return NextResponse.json({ error: 'Not found.' }, { status: 404 })
+    if (!isUuid(id)) return NextResponse.json({ error: 'Not found.' }, { status: 404 })
     const action = await prisma.adminChatAction.findFirst({ where: { id, account_id: ctx.accountId, status: 'awaiting_web' } })
     if (!action) return NextResponse.json({ error: 'This request is no longer waiting.' }, { status: 404 })
     if (action.expires_at <= new Date()) {
