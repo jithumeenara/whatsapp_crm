@@ -14,6 +14,8 @@
 import { prisma } from '@/lib/db'
 import type { QaPair, KnowledgeDocument } from './knowledge'
 import { looksLikeContactList, peopleTableIds } from '@/lib/data-store/people-tables'
+import { businessTimezone } from './human-date'
+import { isValidNow, VALIDITY_PREFILTER_MS } from './knowledge-validity'
 
 export interface LoadedKnowledge {
   qaPairs: QaPair[]
@@ -109,15 +111,21 @@ export async function loadKnowledge(
   //
   // Both bounds are null for the overwhelming majority of entries, and a
   // null bound means "no limit that way".
+  //
+  // The database only narrows the list, with a window wider than any time
+  // zone; the exact decision is made below in the business's own zone
+  // (knowledge-validity.ts). A bare date from the Training screen is stored
+  // as midnight UTC, and read as an instant it would end an offer "until
+  // 12 December" at 05:30 Kolkata time on the 12th.
   const now = new Date()
   const withinValidityWindow = {
     AND: [
-      { OR: [{ effective_from: null }, { effective_from: { lte: now } }] },
-      { OR: [{ effective_until: null }, { effective_until: { gte: now } }] },
+      { OR: [{ effective_from: null }, { effective_from: { lte: new Date(now.getTime() + VALIDITY_PREFILTER_MS) } }] },
+      { OR: [{ effective_until: null }, { effective_until: { gte: new Date(now.getTime() - VALIDITY_PREFILTER_MS) } }] },
     ],
   }
 
-  const items = await prisma.aiKnowledgeItem.findMany({
+  const allItems = await prisma.aiKnowledgeItem.findMany({
     where: {
       ai_config_id: aiConfigId,
       status: { in: USABLE_STATUSES },
@@ -140,6 +148,8 @@ export async function loadKnowledge(
       department: true,
       priority: true,
       account_id: true,
+      effective_from: true,
+      effective_until: true,
     },
     // Priority first, so an entry marked important wins a tie against
     // one that merely embeds slightly closer. created_at breaks the
@@ -147,6 +157,12 @@ export async function loadKnowledge(
     // the content-hash cache depends on.
     orderBy: [{ priority: 'desc' }, { created_at: 'asc' }],
   })
+
+  // The exact window, in the account's business zone. Only looked up when
+  // some entry actually has a date.
+  const dated = allItems.some((i) => i.effective_from || i.effective_until)
+  const zone = dated && allItems[0] ? await businessTimezone(allItems[0].account_id) : 'Asia/Kolkata'
+  const items = allItems.filter((i) => isValidNow(i, now, zone))
 
   // A table of people's own submissions never reaches a customer,
   // whatever audience its entry was saved with (see people-tables.ts).
