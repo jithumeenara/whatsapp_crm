@@ -104,7 +104,7 @@ interface Member {
   /** The team this member is in (Spending report), or none. */
   team?: string | null;
   /** Gets lead alerts on their own Telegram. A status word only. */
-  telegram?: 'linked' | 'waiting' | 'not_linked';
+  telegram?: 'linked' | 'waiting' | 'not_linked' | 'broken';
 }
 
 interface Invitation {

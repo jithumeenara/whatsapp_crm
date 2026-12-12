@@ -16,6 +16,7 @@ const h = vi.hoisted(() => ({
   chosen: [] as string[],
   adminMember: null as any,
   role: 'agent' as string,
+  lastWhere: undefined as any,
 }))
 vi.mock('@/lib/db', () => ({
   prisma: {
