@@ -53,6 +53,9 @@ export async function POST(req: Request) {
       if (err instanceof ImageRejected) return bad(err.message)
       throw err
     }
+    // The cleaned picture is what is stored, so it must pass the PDF writer too.
+    const cleanedProblem = pdfkitProblem(bytes)
+    if (cleanedProblem) return bad(cleanedProblem)
 
     const saved = await saveAccountFile({ accountId: ctx.accountId, name: 'business-logo', mime: file.type, bytes })
     await prisma.accountReportProfile.upsert({

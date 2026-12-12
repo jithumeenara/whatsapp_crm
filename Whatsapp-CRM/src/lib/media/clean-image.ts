@@ -151,7 +151,10 @@ function stripJpeg(b: Buffer): Buffer {
         ? payload.toString('latin1', 0, 5) === 'JFIF\0'
         : m === 0xe2
           ? payload.toString('latin1', 0, 12) === 'ICC_PROFILE\0'
-          : !(m === 0xfe || (m >= 0xe1 && m <= 0xef))
+          : m === 0xee
+            ? // APP14 "Adobe" says how CMYK/YCCK is stored; without it the colours come out inverted.
+              payload.toString('latin1', 0, 5) === 'Adobe'
+            : !(m === 0xfe || (m >= 0xe1 && m <= 0xef))
     if (keep) out.push(seg)
     if (m === 0xda) {
       // The scan: entropy-coded bytes follow, up to the next real marker.
@@ -251,8 +254,22 @@ function oneAtATime<T>(job: () => Promise<T>): Promise<T> {
   return run
 }
 
+/** A real acTL chunk, found by walking the chunks: the letters inside a text chunk do not count. */
+function pngHasAnimationChunk(b: Buffer): boolean {
+  let i = 8
+  while (i + 12 <= b.length) {
+    const end = i + 12 + b.readUInt32BE(i)
+    if (end > b.length) return false
+    const type = b.toString('latin1', i + 4, i + 8)
+    if (type === 'acTL') return true
+    if (type === 'IDAT' || type === 'IEND') return false // acTL must come before the picture data
+    i = end
+  }
+  return false
+}
+
 function isAnimated(bytes: Buffer, mime: string): boolean {
-  if (mime === 'image/png') return bytes.includes(Buffer.from('acTL'))
+  if (mime === 'image/png') return pngHasAnimationChunk(bytes)
   if (mime === 'image/webp') return bytes.length > 20 && bytes.toString('latin1', 12, 16) === 'VP8X' && (bytes[20] & 0x02) !== 0
   return false
 }
@@ -283,7 +300,7 @@ async function clean(bytes: Buffer, mime: string): Promise<Buffer> {
   try {
     return await oneAtATime(async () => {
       const encode = (quality: number) => {
-        const img = sharp(stripped, { limitInputPixels: SHARP_MAX_PIXELS, failOn: 'error' }).rotate().keepIccProfile()
+        const img = sharp(stripped, { limitInputPixels: SHARP_MAX_PIXELS, failOn: 'error' }).rotate().keepIccProfile().timeout({ seconds: 15 })
         if (mime === 'image/jpeg') return img.jpeg({ quality }).toBuffer()
         if (mime === 'image/webp') return img.webp({ quality }).toBuffer()
         return img.png().toBuffer()

@@ -3,6 +3,7 @@ import { requireRole, toErrorResponse } from '@/lib/auth/account'
 import { checkRateLimit, rateLimitResponse, RATE_LIMITS } from '@/lib/rate-limit'
 import { contentMatchesType, isAllowedMime, saveAccountFile } from '@/lib/files/account-files'
 import { audit, auditCtx } from '@/lib/audit'
+import { cleanUploadedImage, ImageRejected } from '@/lib/media/clean-image'
 
 /**
  * A file from the agent's own PC or phone, for an email.
@@ -73,12 +74,21 @@ export async function POST(req: Request) {
       )
     }
 
-    const bytes = Buffer.from(await file.arrayBuffer())
+    let bytes: Buffer = Buffer.from(await file.arrayBuffer())
     if (!contentMatchesType(mime, bytes)) {
       return NextResponse.json(
         { error: `${file.name} is not really a ${ext.toUpperCase() || 'file of that type'} — it was not attached.` },
         { status: 415 },
       )
+    }
+    // A picture leaves the app inside an email: no GPS, camera or hidden trailing bytes.
+    if (mime.startsWith('image/')) {
+      try {
+        bytes = await cleanUploadedImage(bytes, mime)
+      } catch (err) {
+        if (err instanceof ImageRejected) return NextResponse.json({ error: err.message }, { status: 400 })
+        throw err
+      }
     }
 
     const saved = await saveAccountFile({ accountId: ctx.accountId, name: file.name, mime, bytes })
