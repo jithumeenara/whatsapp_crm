@@ -19,18 +19,24 @@ Today these behaviours exist only on WhatsApp:
 
 The owner confirmed that ACSTI and Hospital have all channels ticked in AI settings. So the gaps above are code gaps.
 
-## 1b. A phone number for every lead (owner, 2026-12-13)
+## 1b. A phone number for every lead: the three gaps (owner, 2026-12-13)
 
-Instagram, Messenger, Website chat and Telegram give us no phone number, so an agent cannot call the lead. The AI gets one.
+Already built and kept as it is (`reach-instruction.ts`, owner's decision 2026-11-29):
+- On Instagram and Messenger the AI answers first. When the customer shows real interest, it asks once for their WhatsApp number and offers the business's WhatsApp link.
+- On Website chat it asks for a name and number when something must be done for the customer.
+- A typed number is saved as `alternate_phone`, so agents can call it on the lead, follow-up and task screens.
+- A typed number never merges contacts.
+- Telegram's "share my number" button is verified by Telegram and links at once.
 
-- **Ask for it.** On a lead from these four channels with no phone number, the AI asks once for their mobile / WhatsApp number. It asks at a natural moment: when they show interest, ask for a call or a booking, or before a handover. It does not ask on the first message, and it never asks twice in one conversation if they decline.
-- **Check it and save it.** The number is checked (a real mobile number, country code from the business's country) and saved on the contact, so an agent can call it. It is marked "given by the customer, not verified".
-- **Link to WhatsApp, safely.** When a WhatsApp contact with that number already exists, the two are not joined on the typed number alone. Anyone could type someone else's number and see their history. Instead the AI sends the existing "Continue on WhatsApp" link with a one-time code (wa-bridge.ts). When the person writes from that WhatsApp number with the code, the two contacts become one, with one history. Telegram's "share my number" button is already verified, so it links at once (as today).
-- **Staff see it.** The lead shows the number and where it came from. Agents can call it at once, even before the link is made.
-- **Any business, every channel.** The wording follows the customer's language. The owner can switch the ask off, and can choose "before handover only".
-- **Tests first:** ask once, no repeat after a no, bad number refused, typed number never merges on its own, code merges, a WhatsApp contact already tied to another social account is never merged.
+Only these three gaps are built:
 
-Website chat is already one of the five channels in this plan (see the line at the top). It gets every part of part 1 too: typing, photos, the handover Yes/No, and this phone ask.
+1. **The WhatsApp link carries a one-time code.** The link offered in a DM today is a plain wa.me link, so a customer who follows it becomes a second contact and a second lead. Use the comment bridge (`wa-bridge.ts`, one-time code, 14 days, single use, scoped to the workspace) for DM links too. When they write from WhatsApp with the code, the two contacts become one with one history. A WhatsApp contact already tied to a different social account is never merged.
+2. **Staff see "this may be the same person".** When a typed number matches an existing WhatsApp contact, the contact and lead screens show a hint naming that contact. After confirming, for example by phone, an agent can join the two with one button using the existing `mergeContacts`, behind the usual role check. Nothing joins on its own.
+3. **Telegram asks too.** When a Telegram customer with no number shows real interest, the AI offers Telegram's "share my number" button once, under the same rules as Instagram and Messenger. If they decline, it does not ask again.
+
+Tests first for each: the DM link holds a code and the code merges; an unknown, used or expired code does nothing; the hint appears only on a real match and merges only on a staff click; Telegram asks once and never again after a no.
+
+Also: check live that the current ask works. If an Instagram chat with real interest shows no ask, or a number the customer gave is not saved, find the cause from that conversation and fix it first.
 
 ## 2. Greeting by time of day
 
