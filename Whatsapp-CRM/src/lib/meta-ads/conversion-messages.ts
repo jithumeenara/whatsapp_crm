@@ -16,7 +16,7 @@ export const SKIP = {
   noMessenger: 'Connect Messenger first.',
   noInstagramPage: 'Instagram results need the Instagram account linked to a Facebook Page.',
   switchedOff: 'Sending is switched off.',
-  tooOld: 'Too old for Meta (more than 7 days).',
+  tooOld: 'Too old for Meta (about 7 days).',
 } as const
 
 /** Rows fail (or wait to be tried again) with these. */

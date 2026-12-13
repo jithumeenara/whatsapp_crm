@@ -154,19 +154,22 @@ async function whatsappToken(accountId: string, wabaId: string | null, fallback:
   return fallback
 }
 
-async function messengerDataset(accountId: string, pageId: string, pageToken: string): Promise<string | null> {
+type DatasetResult = { id: string } | { busy: true } | { denied: true }
+
+/** The Page's results dataset (made on first use). Told apart: no answer / timeout / 5xx / rate limit = try again; anything else = refused. */
+async function messengerDataset(accountId: string, pageId: string, pageToken: string): Promise<DatasetResult> {
   const s = await prisma.conversionSettings.findUnique({ where: { account_id: accountId }, select: { datasets: true } })
   const known = ((s?.datasets ?? {}) as Record<string, unknown>)[`page:${pageId}`]
-  if (typeof known === 'string' && ID.test(known)) return known
+  if (typeof known === 'string' && ID.test(known)) return { id: known }
   const res = await fetch(`${GRAPH}/${pageId}/dataset`, { method: 'POST', headers: { Authorization: `Bearer ${pageToken}` }, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) }).catch(() => null)
   const body = (await res?.json().catch(() => ({})) ?? {}) as { id?: string; error?: { code?: number; message?: string } }
   if (!res?.ok || !body.id || !ID.test(body.id)) {
     console.warn('[conversions] Messenger dataset not created:', res?.status ?? 0, body.error?.code, body.error?.message)
-    return null
+    return explain(body.error?.code, res?.status ?? 0).retry ? { busy: true } : { denied: true }
   }
   const datasets = { ...((s?.datasets ?? {}) as Record<string, string>), [`page:${pageId}`]: body.id } as Record<string, string>
   await prisma.conversionSettings.upsert({ where: { account_id: accountId }, create: { account_id: accountId, datasets }, update: { datasets } })
-  return body.id
+  return { id: body.id }
 }
 
 async function sendConversion(row: Row): Promise<SendResult> {
@@ -196,8 +199,9 @@ async function sendConversion(row: Row): Promise<SendResult> {
     if (!pageId || !ID.test(pageId) || !token) return { ok: false, error: SKIP.noMessenger, retry: false, skip: true }
     if (!p.psid) return { ok: false, error: SKIP.noMessengerId, retry: false, skip: true }
     const dataset = await messengerDataset(row.account_id, pageId, token)
-    if (!dataset) return { ok: false, error: ERR.noPageEvents, retry: false }
-    return postEvents(dataset, token, {
+    if ('busy' in dataset) return { ok: false, error: ERR.busy, retry: true }
+    if ('denied' in dataset) return { ok: false, error: ERR.noPageEvents, retry: false }
+    return postEvents(dataset.id, token, {
       event_name: row.event_name, event_time: eventTime, event_id: row.event_id, action_source: 'business_messaging', messaging_channel: 'messenger',
       user_data: { page_id: pageId, page_scoped_user_id: p.psid }, ...(Object.keys(custom).length ? { custom_data: custom } : {}),
     })
@@ -241,6 +245,11 @@ export async function processConversion(row: Row): Promise<void> {
     where: { id: row.id, account_id: row.account_id, status: 'sending' },
     data: { attempts: { decrement: 1 }, updated_at: new Date(), ...data },
   })
+  // Too old is a plain age check: it must not wait on a settings read that may fail.
+  if (Date.now() - row.created_at.getTime() > TOO_OLD_MS) {
+    await back({ status: 'skipped', last_error: SKIP.tooOld })
+    return
+  }
   let settings: { enabled: boolean } | null
   try {
     settings = await prisma.conversionSettings.findUnique({ where: { account_id: row.account_id }, select: { enabled: true } })
@@ -250,11 +259,9 @@ export async function processConversion(row: Row): Promise<void> {
     await back({ status: 'pending', next_attempt_at: new Date(Date.now() + 60_000) })
     return
   }
-  const nowCheck = new Date()
-  const stop = settings && !settings.enabled ? SKIP.switchedOff : nowCheck.getTime() - row.created_at.getTime() > TOO_OLD_MS ? SKIP.tooOld : null
-  if (stop) {
-    // Switched off after queueing, or too old for Meta (it refuses the whole request): do not send.
-    await back({ status: 'skipped', last_error: stop })
+  if (settings && !settings.enabled) {
+    // Switched off after queueing: do not send.
+    await back({ status: 'skipped', last_error: SKIP.switchedOff })
     return
   }
   let result: SendResult

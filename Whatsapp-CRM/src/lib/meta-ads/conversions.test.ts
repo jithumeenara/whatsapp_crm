@@ -19,6 +19,7 @@ const h = vi.hoisted(() => ({
   fetchStatus: 200,
   fetchError: null as { code: number } | null,
   fetchThrow: false,
+  datasetMode: 'ok' as 'ok' | 'timeout' | 'five' | 'denied',
   settingsFail: false,
   pageRows: [{ page_id: '101489656173087', access_token: 'sealed:PAGE' }] as Array<Record<string, unknown>>,
 }))
@@ -67,12 +68,17 @@ vi.mock('@/lib/db', () => ({
 import { processConversion, reportConversion } from './conversions'
 
 beforeEach(() => {
-  h.events = []; h.settings = null; h.conv = null; h.touch = null; h.sub = null; h.fetches = []; h.fetchStatus = 200; h.fetchError = null; h.fetchThrow = false; h.settingsFail = false; seq = 0
+  h.events = []; h.settings = null; h.conv = null; h.touch = null; h.sub = null; h.fetches = []; h.fetchStatus = 200; h.fetchError = null; h.fetchThrow = false; h.datasetMode = 'ok'; h.settingsFail = false; seq = 0
   h.contact = { facebook_id: '27453671160961579', phone: '919847012345' }
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: { body?: string; signal?: unknown }) => {
     if (h.fetchThrow) throw new DOMException('The operation timed out.', 'TimeoutError')
     h.fetches.push({ url, body: init?.body ? JSON.parse(init.body) : null, signal: init?.signal })
-    if (url.endsWith('/dataset')) return Response.json({ id: '888' })
+    if (url.endsWith('/dataset')) {
+      if (h.datasetMode === 'timeout') throw new DOMException('The operation timed out.', 'TimeoutError')
+      if (h.datasetMode === 'five') return new Response('{}', { status: 503 })
+      if (h.datasetMode === 'denied') return Response.json({ error: { code: 10 } }, { status: 403 })
+      return Response.json({ id: '888' })
+    }
     if (h.fetchError) return Response.json({ error: h.fetchError }, { status: h.fetchStatus })
     return new Response('{}', { status: h.fetchStatus })
   }))
@@ -184,7 +190,7 @@ describe('send time rules', () => {
     const e = pending({ created_at: new Date(Date.now() - 8 * 86_400_000) })
     await processConversion(e as never)
     expect(h.fetches).toHaveLength(0)
-    expect(e).toMatchObject({ status: 'skipped', last_error: 'Too old for Meta (more than 7 days).' })
+    expect(e).toMatchObject({ status: 'skipped', last_error: 'Too old for Meta (about 7 days).' })
   })
 })
 
@@ -229,5 +235,42 @@ describe('send time safety', () => {
     h.fetchThrow = true
     await reportConversion({ accountId: 'a', stage: 'qualified', contactId: 'c', leadId: 'L6' })
     expect(h.events[0]).toMatchObject({ status: 'pending', attempts: 1, last_error: 'Meta was busy — will try again.' })
+  })
+})
+
+describe('Messenger dataset and old rows', () => {
+  const row = (over: Record<string, unknown> = {}) => {
+    const e = { id: 'ev-m', account_id: 'a', event_id: 'qualifiedlead:lead:M1', status: 'pending', attempts: 0, next_attempt_at: new Date(0), target: 'business_messaging', channel: 'messenger', stage: 'qualified', event_name: 'QualifiedLead', payload: { psid: '27453671160961579' }, created_at: new Date(), ...over } as Ev
+    h.events.push(e)
+    return e
+  }
+
+  it('the Page dataset call times out: the row waits and is tried again (busy), it does not fail', async () => {
+    h.datasetMode = 'timeout'
+    const e = row()
+    await processConversion(e as never)
+    expect(e).toMatchObject({ status: 'pending', last_error: 'Meta was busy — will try again.' })
+  })
+
+  it('the Page dataset call gets a 5xx: busy and tried again', async () => {
+    h.datasetMode = 'five'
+    const e = row()
+    await processConversion(e as never)
+    expect(e).toMatchObject({ status: 'pending', last_error: 'Meta was busy — will try again.' })
+  })
+
+  it('a real permission refusal still says the Messenger permission is missing, and is not retried', async () => {
+    h.datasetMode = 'denied'
+    const e = row()
+    await processConversion(e as never)
+    expect(e.status).toBe('failed')
+    expect(String(e.last_error)).toMatch(/page_events permission/)
+  })
+
+  it('a row that is too old ages out even when the on/off switch cannot be read', async () => {
+    h.settingsFail = true
+    const e = row({ created_at: new Date(Date.now() - 8 * 86_400_000) })
+    await processConversion(e as never)
+    expect(e).toMatchObject({ status: 'skipped', last_error: 'Too old for Meta (about 7 days).' })
   })
 })

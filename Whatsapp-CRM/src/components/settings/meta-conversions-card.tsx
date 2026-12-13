@@ -111,6 +111,9 @@ export function MetaConversionsCard() {
             </Button>
           )}
         </div>
+        {((data.retryable?.failed ?? 0) + (data.retryable?.skipped ?? 0)) > 0 && (
+          <p className="mt-1 text-[11px] text-slate-500">Meta may count a result twice if it is resent more than 2 days after it first went.</p>
+        )}
         {data.events.length === 0 ? (
           <p className="mt-2 text-[12px] text-slate-500">Nothing sent yet. Results appear here when a lead from an ad changes stage.</p>
         ) : (

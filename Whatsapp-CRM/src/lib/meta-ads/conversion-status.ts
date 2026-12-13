@@ -13,7 +13,7 @@ export type StatusChannel = 'whatsapp' | 'instagram' | 'messenger' | 'lead_ads' 
 export const STATUS_CHANNELS: StatusChannel[] = ['whatsapp', 'instagram', 'messenger', 'lead_ads', 'website']
 
 export type StatusRow = { channel: string; status: string; reason: string | null; n: number; last_sent: Date | string | null; old?: boolean }
-export type ReasonLine = { text: string; action: string; count: number }
+export type ReasonLine = { text: string; action: string; count: number; tooOld?: boolean }
 export type ChannelStatus = {
   channel: StatusChannel
   sent: number
@@ -101,16 +101,16 @@ export function summarize(rows: StatusRow[], sendingOn = true): ChannelStatus[] 
       const real = explainReason(r.reason, r.status, ch.channel, sendingOn)
       const old = explainReason(SKIP.tooOld, 'skipped', ch.channel, sendingOn)
       // An old result keeps its real cause in view, after the too-old line.
-      const text = tooOld ? `${old.text} Last error: ${real.text}` : real.text
+      const text = tooOld && r.reason !== SKIP.tooOld ? `${old.text} Last error: ${real.text}` : tooOld ? old.text : real.text
       const action = tooOld ? old.action : real.action
       const m = reasons.get(ch.channel) ?? new Map<string, ReasonLine>()
       const key = tooOld ? `old|${r.status}|${text}` : `${r.status === 'failed' ? 'f' : r.status === 'skipped' ? 's' : 'w'}|${text}`
-      m.set(key, { text, action, count: (m.get(key)?.count ?? 0) + n })
+      m.set(key, { text, action, tooOld, count: (m.get(key)?.count ?? 0) + n })
       reasons.set(ch.channel, m)
     }
   }
   for (const [c, m] of reasons) {
-    const all = [...m.values()].sort((a, b) => b.count - a.count)
+    const all = [...m.values()].sort((a, b) => Number(Boolean(a.tooOld)) - Number(Boolean(b.tooOld)) || b.count - a.count)
     out.get(c)!.reasons = all.slice(0, 3)
     out.get(c)!.reasonsMore = Math.max(0, all.length - 3)
   }

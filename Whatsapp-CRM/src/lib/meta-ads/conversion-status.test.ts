@@ -122,10 +122,28 @@ describe('old results', () => {
   it('an old failed or skipped result says it is too old and keeps its real cause visible', () => {
     const wa = summarize([row('whatsapp', 'failed', 'Meta refused the event — check the connection in Settings.', 2, null, true), row('whatsapp', 'skipped', 'Connect Ads first.', 1, null, true)]).find((c) => c.channel === 'whatsapp')!
     expect(wa.reasons).toHaveLength(2)
-    expect(wa.reasons.every((r) => r.text.startsWith('Too old for Meta (more than 7 days).'))).toBe(true)
+    expect(wa.reasons.every((r) => r.text.startsWith('Too old for Meta (about 7 days).'))).toBe(true)
     expect(wa.reasons.map((r) => r.text).join(' ')).toMatch(/Meta refused the result/)
     expect(wa.reasons.map((r) => r.text).join(' ')).toMatch(/Ads is not connected/)
     expect(wa.reasons[0].action).toMatch(/cannot be sent/i)
+  })
+  it('a row skipped as too old at send time shows the line once, with no "Last error" repeat', () => {
+    const wa = summarize([row('whatsapp', 'skipped', 'Too old for Meta (about 7 days).', 2, null, true)]).find((c) => c.channel === 'whatsapp')!
+    expect(wa.reasons).toHaveLength(1)
+    expect(wa.reasons[0].text).toBe('Too old for Meta (about 7 days).')
+  })
+  it('recent problems stay on top even when old rows outnumber them', () => {
+    const wa = summarize([
+      row('whatsapp', 'failed', 'Meta refused the event — check the connection in Settings.', 50, null, true),
+      row('whatsapp', 'failed', 'Meta did not allow it — the app needs the events permission (and Advanced Access for other businesses).', 40, null, true),
+      row('whatsapp', 'skipped', 'Connect Ads first.', 30, null, true),
+      row('whatsapp', 'skipped', 'Connect WhatsApp with Quick Connect so the results dataset is created.', 20, null, true),
+      row('whatsapp', 'failed', 'The connection expired — reconnect it in Settings.', 1),
+    ]).find((c) => c.channel === 'whatsapp')!
+    expect(wa.reasons).toHaveLength(3)
+    expect(wa.reasons[0].text).toMatch(/connection has expired/i)
+    expect(wa.reasons[0].text).not.toMatch(/^Too old/)
+    expect(wa.reasonsMore).toBe(2)
   })
   it('the switched-off skip tells the owner what to do only when sending really is off', () => {
     const off = summarize([row('whatsapp', 'skipped', 'Sending is switched off.', 1)], false).find((c) => c.channel === 'whatsapp')!
