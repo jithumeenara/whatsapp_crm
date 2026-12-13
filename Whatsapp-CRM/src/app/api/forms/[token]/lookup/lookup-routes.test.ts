@@ -207,7 +207,7 @@ describe('the PDF link', () => {
     expect((await get(null)).status).toBe(404)
     expect((await get('abc.def')).status).toBe(404)
     expect((await get(link({ exp: Date.now() - 1 }))).status).toBe(404)
-    expect((await get(link().replace(/.$/, 'x'))).status).toBe(404)
+    expect((await get(link().replace(/.$/, (c) => (c === 'x' ? 'y' : 'x')))).status).toBe(404)
   })
 
   it('is a 404 when the PDF is off, the form is off, or the record is gone', async () => {

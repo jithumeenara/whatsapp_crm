@@ -71,6 +71,13 @@ export interface ConfirmRow {
   data: Record<string, unknown>
 }
 
+/** True when the error says the message never left: template missing, not
+ *  approved, stored incomplete, or Meta refused the request with its own error
+ *  code. A timeout or an unreadable reply may mean Meta already has it. */
+export function refusedBeforeSending(error: string): boolean {
+  return /not approved|stored incomplete|\(code \d+|Meta API error: 4\d\d/i.test(error)
+}
+
 export async function sendFormConfirmations(args: {
   accountId: string
   tableId: string
@@ -130,13 +137,19 @@ export async function sendFormConfirmations(args: {
       const attempt = (template: string, language: string | null | undefined) =>
         sendStaffAlert({ accountId: args.accountId, numbers: [s.to], template, templateParams: s.params, text: '', label: 'form-confirm', language })
       let failed: Array<{ to: string; error: string }>
+      // sendStaffAlert catches every per-number send, so a throw means it
+      // stopped before anything went to Meta.
+      let threw = false
       try {
         failed = (await attempt(wanted, args.lang)).failed
       } catch (err) {
+        threw = true
         failed = [{ to: s.to, error: err instanceof Error ? err.message : String(err) }]
       }
-      // The reader's own template is not approved or not complete: send the usual one once.
-      if (failed.length && wanted !== s.spec.template) {
+      // The reader's own template is not approved, not complete, or Meta refused
+      // it outright: send the usual one once. A timeout or an odd reply may mean
+      // Meta already has the first message, so never a second one then.
+      if (failed.length && wanted !== s.spec.template && (threw || failed.every((f) => refusedBeforeSending(f.error)))) {
         console.warn('[form-confirm] language template not delivered, using the usual one:', failed.map((f) => f.error).join('; '))
         try {
           failed = (await attempt(s.spec.template, args.mainLang)).failed

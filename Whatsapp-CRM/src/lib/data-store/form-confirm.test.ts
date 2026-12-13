@@ -4,6 +4,7 @@ const h = vi.hoisted(() => ({
   calls: [] as Array<Record<string, unknown>>,
   failFor: new Set<string>(),
   throwFor: new Set<string>(),
+  errorText: 'Template not approved',
 }))
 
 vi.mock('@/lib/db', () => ({
@@ -17,7 +18,7 @@ vi.mock('@/lib/whatsapp/staff-alert', () => ({
     h.calls.push(a)
     const template = a.template as string
     if (h.throwFor.has(template)) return Promise.reject(new Error('boom'))
-    if (h.failFor.has(template)) return Promise.resolve({ sent: 0, failed: [{ to: (a.numbers as string[])[0], error: 'Template not approved' }] })
+    if (h.failFor.has(template)) return Promise.resolve({ sent: 0, failed: [{ to: (a.numbers as string[])[0], error: h.errorText }] })
     return Promise.resolve({ sent: 1, failed: [] })
   },
 }))
@@ -49,6 +50,7 @@ beforeEach(() => {
   h.calls = []
   h.failFor = new Set()
   h.throwFor = new Set()
+  h.errorText = 'Template not approved'
 })
 
 describe('the confirmation in the reader’s language', () => {
@@ -80,5 +82,22 @@ describe('the confirmation in the reader’s language', () => {
     h.failFor.add('reg_confirm')
     await sendFormConfirmations(args({ lang: 'en' }))
     expect(h.calls).toHaveLength(1)
+  })
+
+  it('never sends a second message when Meta may already have the first (timeout, odd reply)', async () => {
+    h.failFor.add('reg_confirm_hi')
+    for (const err of ['The operation was aborted due to timeout', "Cannot read properties of undefined (reading 'id')"]) {
+      h.calls = []
+      h.errorText = err
+      await sendFormConfirmations(args())
+      expect(h.calls.map((c) => c.template)).toEqual(['reg_confirm_hi'])
+    }
+  })
+
+  it('still falls back when Meta refused the language template outright', async () => {
+    h.failFor.add('reg_confirm_hi')
+    h.errorText = 'Template name does not exist in the translation (code 132001)'
+    await sendFormConfirmations(args())
+    expect(h.calls.map((c) => c.template)).toEqual(['reg_confirm_hi', 'reg_confirm'])
   })
 })
