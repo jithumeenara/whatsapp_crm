@@ -40,6 +40,7 @@ import { useRealtime } from "@/hooks/use-realtime"
 import type { MessageTemplate, Contact } from "@/types"
 import dynamic from "next/dynamic"
 import Link from "next/link"
+import { SamePersonHint } from "@/components/contacts/same-person-hint"
 
 // Admins only (the component checks, the API enforces); loaded on demand.
 const RecordHistoryButton = dynamic(() => import("@/components/audit/record-history").then((m) => m.RecordHistoryButton))
@@ -993,6 +994,9 @@ export default function LeadDetailPage() {
           <LeadAgentCard leadId={id} />
 
           {/* Scheduled calls, and Done / Reschedule / Couldn't reach on each. */}
+          {/* A typed number that is another contact's number (1b item 2). */}
+          <SamePersonHint contactId={contactId} onMerged={() => loadLead()} />
+
           <LeadFollowUps
             items={(lead as Lead & { follow_ups?: LeadFollowUp[] }).follow_ups ?? []}
             onChanged={loadLead}

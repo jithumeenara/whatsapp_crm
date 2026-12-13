@@ -14,6 +14,7 @@ import {
 import { format } from "date-fns"
 import { checkEmail, checkPhone, isPlaceholderPhone, isPlatformIdPhone } from "@/lib/contacts/validate"
 import { readableTextColor } from "@/lib/readable-color"
+import { SamePersonHint } from "@/components/contacts/same-person-hint"
 import dynamic from "next/dynamic"
 
 // Admins only (the component checks, the API enforces); loaded on demand.
@@ -404,6 +405,19 @@ export function ContactDetailViewV2({ open, onOpenChange, contactId, onUpdated }
                     </p>
                   )}
                 </div>
+              </div>
+
+              {/* A typed number that is another contact's number (1b item 2). */}
+              <div className="px-5 pb-3 empty:hidden">
+                <SamePersonHint
+                  contactId={contact.id}
+                  onMerged={(keptId) => {
+                    onUpdated()
+                    // This contact was joined into the other one: it is gone.
+                    if (keptId !== contact.id) onOpenChange(false)
+                    else void load()
+                  }}
+                />
               </div>
 
               {/* Quick actions */}
