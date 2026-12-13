@@ -139,7 +139,7 @@ describe('the reply counter never starts over', () => {
     h.duringChecks = null
     const stale = rowOf(row.id)
     const realUpdate = db.leadAgentDecision.updateMany
-    db.leadAgentDecision.updateMany = async (a: never) => {
+    db.leadAgentDecision.updateMany = async (a: Parameters<typeof realUpdate>[0]) => {
       stale.answer = { pending_reply: 'Reply C.', pending_by: 'owner1', pending_v: 9 }
       db.leadAgentDecision.updateMany = realUpdate
       return realUpdate(a)
