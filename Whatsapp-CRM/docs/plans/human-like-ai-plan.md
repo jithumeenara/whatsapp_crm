@@ -28,11 +28,29 @@ Already built and kept as it is (`reach-instruction.ts`, owner's decision 2026-1
 - A typed number never merges contacts.
 - Telegram's "share my number" button is verified by Telegram and links at once.
 
-Only these three gaps are built:
+Only these gaps are built:
 
 1. **The WhatsApp link carries a one-time code.** The link offered in a DM today is a plain wa.me link, so a customer who follows it becomes a second contact and a second lead. Use the comment bridge (`wa-bridge.ts`, one-time code, 14 days, single use, scoped to the workspace) for DM links too. When they write from WhatsApp with the code, the two contacts become one with one history. A WhatsApp contact already tied to a different social account is never merged.
 2. **Staff see "this may be the same person".** When a typed number matches an existing WhatsApp contact, the contact and lead screens show a hint naming that contact. After confirming, for example by phone, an agent can join the two with one button using the existing `mergeContacts`, behind the usual role check. Nothing joins on its own.
 3. **Telegram asks too.** When a Telegram customer with no number shows real interest, the AI offers Telegram's "share my number" button once, under the same rules as Instagram and Messenger. If they decline, it does not ask again.
+
+4. **"Was this you?" on WhatsApp (automatic and safe).** Owner, 2026-12-13. Switched off by default; each business turns it on in Settings.
+   - **When it runs.** A typed number matches an existing WhatsApp contact. The business sends that WhatsApp number one message: "Was it you who spoke to us on Instagram (or Messenger, or our website)?" with Yes and No buttons.
+   - **How it is sent.** Inside the 24-hour window it goes as a normal message. Outside it, it uses the business's own approved Utility template, chosen in Settings. Meta charges about 12–15 paise for each one. With no template chosen, nothing is sent, and gaps 1 and 2 still work.
+   - **The answer.**
+     - Yes, tapped from that WhatsApp number, joins the two contacts at once (`mergeContacts`).
+     - No, or no answer within 24 hours, joins nothing. Staff see that the number was not confirmed.
+     - The button carries a signed, single-use id tied to both contacts.
+   - **Limits.**
+     - Asked at most once for each pair of contacts.
+     - The account's normal send limits apply.
+     - Never sent when the WhatsApp contact is already tied to a different social account. That pair is never joined.
+     - `APP_ENV=development` blocks the send as usual.
+   - **Tests first.**
+     - Yes joins the two.
+     - No, a timeout, a second tap and a forged or old button id join nothing.
+     - No template outside 24 hours means no send.
+     - A contact already tied elsewhere is never asked.
 
 Tests first for each: the DM link holds a code and the code merges; an unknown, used or expired code does nothing; the hint appears only on a real match and merges only on a staff click; Telegram asks once and never again after a no.
 
