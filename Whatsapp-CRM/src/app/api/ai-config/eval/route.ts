@@ -27,6 +27,21 @@ function cleanSource(value: unknown): string | null {
   return typeof value === 'string' && value.trim() ? value.trim().slice(0, 200) : null
 }
 
+/** Longest question, expected answer, category or note a test case may hold. */
+const CASE_TEXT_MAX = 5000
+const CASE_TEXT_FIELDS = { question: 'The question', expected: 'The expected answer', category: 'The category', notes: 'The notes' } as const
+
+/** A plain message when a test case's text field is not text (null is allowed) or is too long; null when all are fine. */
+function badCaseText(body: Record<string, unknown>): string | null {
+  for (const [key, label] of Object.entries(CASE_TEXT_FIELDS)) {
+    const v = body[key]
+    if (v === undefined || v === null) continue
+    if (typeof v !== 'string') return `${label} must be text.`
+    if (v.trim().length > CASE_TEXT_MAX) return `${label} is too long (at most ${CASE_TEXT_MAX} characters).`
+  }
+  return null
+}
+
 /** GET — the cases, the last few runs, and one run's results. */
 export async function GET(req: Request) {
   let accountId: string
@@ -160,9 +175,8 @@ export async function POST(req: Request) {
     }
 
     case 'create_case': {
-      if (body.question !== undefined && typeof body.question !== 'string') {
-        return NextResponse.json({ error: 'The question must be text.' }, { status: 400 })
-      }
+      const bad = badCaseText(body)
+      if (bad) return NextResponse.json({ error: bad }, { status: 400 })
       const question = body.question?.trim()
       if (!question) return NextResponse.json({ error: 'A test case needs a question.' }, { status: 400 })
       const created = await prisma.aiEvalCase.create({
@@ -185,9 +199,8 @@ export async function POST(req: Request) {
 
     case 'update_case': {
       if (!isUuid(body.id)) return NextResponse.json({ error: 'Test case not found.' }, { status: 404 })
-      if (body.question !== undefined && typeof body.question !== 'string') {
-        return NextResponse.json({ error: 'The question must be text.' }, { status: 400 })
-      }
+      const badText = badCaseText(body)
+      if (badText) return NextResponse.json({ error: badText }, { status: 400 })
       // Scoped by ai_config_id as well as id, so an id from another
       // account cannot be updated even if one were guessed.
       const updated = await prisma.aiEvalCase.updateMany({

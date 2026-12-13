@@ -59,6 +59,22 @@ describe('test-case actions refuse bad input plainly', () => {
     expect((await post({ action: 'create_case', question: { a: 1 } })).status).toBe(400)
   })
 
+  it('other text fields that are not text are a 400, never a 500', async () => {
+    for (const field of ['expected', 'category', 'notes']) {
+      expect((await post({ action: 'create_case', question: 'q', [field]: 5 })).status).toBe(400)
+      expect((await post({ action: 'create_case', question: 'q', [field]: { a: 1 } })).status).toBe(400)
+      expect((await post({ action: 'update_case', id: h.GOOD, [field]: 5 })).status).toBe(400)
+    }
+  })
+
+  it('a too-long question or answer is a 400 on create and update', async () => {
+    const long = 'x'.repeat(5001)
+    expect((await post({ action: 'create_case', question: long })).status).toBe(400)
+    expect((await post({ action: 'create_case', question: 'q', expected: long })).status).toBe(400)
+    expect((await post({ action: 'update_case', id: h.GOOD, question: long })).status).toBe(400)
+    expect((await post({ action: 'update_case', id: h.GOOD, notes: long })).status).toBe(400)
+  })
+
   it('valid input still works', async () => {
     expect((await post({ action: 'update_case', id: h.GOOD, question: ' hello ' })).status).toBe(200)
     expect((await post({ action: 'delete_case', id: h.GOOD })).status).toBe(200)
