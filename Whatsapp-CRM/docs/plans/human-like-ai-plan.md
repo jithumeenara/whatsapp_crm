@@ -19,6 +19,19 @@ Today these behaviours exist only on WhatsApp:
 
 The owner confirmed that ACSTI and Hospital have all channels ticked in AI settings. So the gaps above are code gaps.
 
+## 1b. A phone number for every lead (owner, 2026-12-13)
+
+Instagram, Messenger, Website chat and Telegram give us no phone number, so an agent cannot call the lead. The AI gets one.
+
+- **Ask for it.** On a lead from these four channels with no phone number, the AI asks once for their mobile / WhatsApp number. It asks at a natural moment: when they show interest, ask for a call or a booking, or before a handover. It does not ask on the first message, and it never asks twice in one conversation if they decline.
+- **Check it and save it.** The number is checked (a real mobile number, country code from the business's country) and saved on the contact, so an agent can call it. It is marked "given by the customer, not verified".
+- **Link to WhatsApp, safely.** When a WhatsApp contact with that number already exists, the two are not joined on the typed number alone. Anyone could type someone else's number and see their history. Instead the AI sends the existing "Continue on WhatsApp" link with a one-time code (wa-bridge.ts). When the person writes from that WhatsApp number with the code, the two contacts become one, with one history. Telegram's "share my number" button is already verified, so it links at once (as today).
+- **Staff see it.** The lead shows the number and where it came from. Agents can call it at once, even before the link is made.
+- **Any business, every channel.** The wording follows the customer's language. The owner can switch the ask off, and can choose "before handover only".
+- **Tests first:** ask once, no repeat after a no, bad number refused, typed number never merges on its own, code merges, a WhatsApp contact already tied to another social account is never merged.
+
+Website chat is already one of the five channels in this plan (see the line at the top). It gets every part of part 1 too: typing, photos, the handover Yes/No, and this phone ask.
+
 ## 2. Greeting by time of day
 
 - Today the AI is told the date and the weekday, never the time.
