@@ -1,5 +1,5 @@
 import { assertPageAccess, requireRole, toErrorResponse } from '@/lib/auth/account'
-import { canViewAllLeads } from '@/lib/auth/roles'
+import { canViewAllLeads, type AccountRole } from '@/lib/auth/roles'
 import { prisma } from '@/lib/db'
 import { businessTimezone } from '@/lib/ai/human-date'
 import { zonedDaysAgoStart } from '@/lib/dashboard/date-utils'
@@ -38,7 +38,7 @@ import { NextResponse, type NextRequest } from 'next/server'
 const DEFAULT_DAYS = 7
 const MAX_DAYS = 90
 /** The people Reports lists. */
-const REPORT_ROLES = ['agent', 'supervisor', 'admin', 'owner']
+const REPORT_ROLES: AccountRole[] = ['agent', 'supervisor', 'admin', 'owner']
 
 interface Row extends Performance {
   user_id: string
