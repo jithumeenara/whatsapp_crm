@@ -7,6 +7,7 @@ import { STARTER_CASES } from '@/lib/ai/eval/starter-cases'
 import { cleanPhrases, ensureEvalColumns } from '@/lib/ai/eval/schema'
 import { realQuestions } from '@/lib/ai/eval/real-questions'
 import { qualityReport } from '@/lib/ai/eval/quality-report'
+import { isUuid } from '@/lib/uuid'
 import { checkRateLimit, rateLimitResponse, RATE_LIMITS } from '@/lib/rate-limit'
 import { auditCtx } from '@/lib/audit'
 import { auditConfigChange } from '@/lib/audit/config-change'
@@ -63,8 +64,18 @@ export async function GET(req: Request) {
     }),
   ])
 
-  // Defaults to the most recent run, which is what the screen opens on.
-  const targetRunId = runId ?? runs[0]?.id ?? null
+  // A run id from the URL is never enough: the run must belong to this
+  // account's AI config, or it is not found.
+  let selected: (typeof runs)[number] | null = null
+  if (runId !== null) {
+    selected = isUuid(runId)
+      ? await prisma.aiEvalRun.findFirst({ where: { id: runId, ai_config_id: aiConfig.id, account_id: accountId } })
+      : null
+    if (!selected) return NextResponse.json({ error: 'Test run not found.' }, { status: 404 })
+  } else {
+    selected = runs[0] ?? null
+  }
+  const targetRunId = selected?.id ?? null
   const results = targetRunId
     ? await prisma.aiEvalResult.findMany({
         where: { run_id: targetRunId },
@@ -72,7 +83,16 @@ export async function GET(req: Request) {
       })
     : []
 
-  return NextResponse.json({ cases, runs, results, run_id: targetRunId })
+  // Per-case metrics are only sent for the selected run, not the list.
+  const withoutPerCase = (r: (typeof runs)[number]) => {
+    const snap = r.settings_snapshot as { metrics?: Record<string, unknown> } | null
+    if (!snap || typeof snap !== 'object' || !snap.metrics) return r
+    const { per_case: _drop, ...metrics } = snap.metrics
+    void _drop
+    return { ...r, settings_snapshot: { ...snap, metrics } }
+  }
+
+  return NextResponse.json({ cases, runs: runs.map(withoutPerCase), results, run_id: targetRunId, run: selected })
 }
 
 type PostBody =
