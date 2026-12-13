@@ -5,6 +5,7 @@ import { auditCtx } from '@/lib/audit'
 import { auditConfigChange } from '@/lib/audit/config-change'
 import { checkRateLimit } from '@/lib/rate-limit'
 import { stageNames, type ConversionStage } from '@/lib/meta-ads/conversions'
+import { requeueSkipped } from '@/lib/meta-ads/conversion-status'
 
 const STAGES: ConversionStage[] = ['raw', 'qualified', 'won', 'lost']
 
@@ -40,7 +41,7 @@ export async function GET() {
 
 /**
  * PATCH /api/meta-ads/conversions — body { enabled?, stageNames?, crmDatasetId?, action? }.
- * `action: 'retry'` puts this workspace's failed events back in the queue.
+ * `action: 'retry'` puts this workspace's failed events, and skipped ones whose cause is fixed, back in the queue.
  */
 export async function PATCH(req: NextRequest) {
   try {
@@ -55,8 +56,10 @@ export async function PATCH(req: NextRequest) {
         where: { account_id: ctx.accountId, status: 'failed' },
         data: { status: 'pending', attempts: 0, next_attempt_at: new Date(), updated_at: new Date() },
       })
-      await auditConfigChange(auditCtx(req, ctx), 'config.channel_changed', { area: 'meta_conversions', fields: ['retry'], meta: { count: r.count } })
-      return NextResponse.json({ retried: r.count })
+      // Skipped results whose cause is now fixed (dataset connected, sending on) go too.
+      const skipped = await requeueSkipped(ctx.accountId)
+      await auditConfigChange(auditCtx(req, ctx), 'config.channel_changed', { area: 'meta_conversions', fields: ['retry'], meta: { count: r.count, skipped } })
+      return NextResponse.json({ retried: r.count + skipped })
     }
 
     const data: { enabled?: boolean; stage_names?: Record<ConversionStage, string>; crm_dataset_id?: string | null } = {}

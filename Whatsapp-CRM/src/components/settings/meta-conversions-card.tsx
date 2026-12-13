@@ -101,9 +101,9 @@ export function MetaConversionsCard() {
           <p className="text-[12.5px] font-semibold text-slate-700">
             Send log <span className="font-normal text-slate-500">· {data.counts.sent ?? 0} sent · {data.counts.failed ?? 0} failed · {(data.counts.pending ?? 0) + (data.counts.sending ?? 0)} waiting</span>
           </p>
-          {(data.counts.failed ?? 0) > 0 && (
+          {((data.counts.failed ?? 0) + (data.counts.skipped ?? 0)) > 0 && (
             <Button type="button" variant="outline" size="sm" disabled={busy !== null} onClick={() => void save({ action: 'retry' }, 'retry')}>
-              {busy === 'retry' ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />} Retry failed
+              {busy === 'retry' ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />} {(data.counts.skipped ?? 0) > 0 ? 'Retry failed and skipped' : 'Retry failed'}
             </Button>
           )}
         </div>

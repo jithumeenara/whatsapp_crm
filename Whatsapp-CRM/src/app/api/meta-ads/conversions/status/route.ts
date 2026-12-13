@@ -6,12 +6,12 @@ import { loadConversionStatus } from '@/lib/meta-ads/conversion-status'
 
 /**
  * GET /api/meta-ads/conversions/status — per channel, how many results
- * reached Meta in the last 30 days and why the others did not. Admin and
- * owner; this workspace only; counts and reasons only.
+ * reached Meta in the last 30 days and why the others did not. Owner only;
+ * this workspace only; counts and reasons only.
  */
 export async function GET() {
   try {
-    const ctx = await requireRole('admin')
+    const ctx = await requireRole('owner')
     const limited = checkRateLimit(`conversions-status:${ctx.accountId}`, { limit: 30, windowMs: 60_000 })
     if (!limited.success) return NextResponse.json({ error: 'Too many refreshes. Try again in a minute.' }, { status: 429 })
     const zone = await businessTimezone(ctx.accountId)
