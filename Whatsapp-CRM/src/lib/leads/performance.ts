@@ -111,3 +111,16 @@ export function summarise(args: {
     leadsWorked,
   }
 }
+
+/** The card's period, said so it is not mistaken for Reports' "This week". */
+export function windowLabel(days: number): string {
+  return days <= 1 ? 'Today' : `Last ${days} days, counted back from today`
+}
+
+/** The same note Reports shows when the window starts before the first logged call. */
+export function callsNote(countedSince: string | null, timeZone: string): string | null {
+  if (!countedSince) return null
+  const d = new Date(countedSince)
+  if (Number.isNaN(d.getTime())) return null
+  return `Calls are counted from ${d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone })}, when call recording started.`
+}

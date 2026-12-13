@@ -42,6 +42,7 @@ import { NewLeadsButton } from "@/components/dashboard/new-leads-button"
 import { pathAllowedBy } from "@/lib/auth/page-access"
 import { OwnerDashboardView } from "@/components/dashboard/owner/owner-dashboard"
 import { TelegramLinkBanner } from "@/components/dashboard/telegram-link-banner"
+import { callsNote, windowLabel } from "@/lib/leads/performance"
 import type {
   ActivityItem,
   ConversationsSeriesPoint,
@@ -198,6 +199,7 @@ function ActivityRow({ item }: { item: ActivityItem }) {
 
 function TeamTable({ days, isManager }: { days: number; isManager: boolean }) {
   const [rows, setRows] = useState<PerfRow[] | null>(null)
+  const [note, setNote] = useState<string | null>(null)
 
   useEffect(() => {
     let cancelled = false
@@ -205,6 +207,7 @@ function TeamTable({ days, isManager }: { days: number; isManager: boolean }) {
       .then((r) => (r.ok ? r.json() : null))
       .then((body) => {
         if (cancelled || !body) return
+        setNote(callsNote(body.callsCountedSince ?? null, body.timeZone || 'UTC'))
         if (isManager && Array.isArray(body.team)) setRows(body.team)
         else if (body.me) setRows([{ ...body.me, user_id: "me", full_name: "You" }])
         else setRows([])
@@ -222,7 +225,8 @@ function TeamTable({ days, isManager }: { days: number; isManager: boolean }) {
       <div className="mb-3 flex items-center justify-between">
         <div>
           <h2 className="text-[15px] font-semibold text-slate-900">{isManager ? "Team Performance" : "Your Work"}</h2>
-          <p className="text-[12px] text-slate-500">Last {days} days</p>
+          <p className="text-[12px] text-slate-500">{windowLabel(days)}</p>
+          {note && <p className="text-[12px] text-slate-500">{note}</p>}
         </div>
         <Link href="/leads" className="flex items-center gap-1 text-[13px] font-medium text-primary hover:underline">
           View all <ArrowRight className="h-3.5 w-3.5" />
