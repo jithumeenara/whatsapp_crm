@@ -495,7 +495,9 @@ async function runAutoReply(args: AutoReplyArgs): Promise<AutoReplyOutcome> {
     }
   }
 
-  if (args.image?.ask && args.channel === 'whatsapp') {
+  // Every channel: Yes / No go out as buttons on Instagram, Messenger,
+  // Telegram and the website too (engineSendInteractiveButtons).
+  if (args.image?.ask) {
     try {
       const { askImageConfirmation } = await import('./image-confirm')
       const sent = await askImageConfirmation({

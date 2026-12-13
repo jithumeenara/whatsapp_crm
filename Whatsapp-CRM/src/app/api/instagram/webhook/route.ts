@@ -11,7 +11,9 @@ import { dispatchInboundToFlows } from "@/lib/flows/engine"
 import { runAutomationsForTrigger } from "@/lib/automations/engine"
 import { autoReplyToMessage } from "@/lib/ai/auto-reply"
 import { logAutoReplyOutcome } from "@/lib/ai/auto-reply-log"
-import { fetchMetaCdnAudio, transcribeStoredAudio } from "@/lib/ai/inbound-voice"
+import { fetchMetaCdnAudio, fetchMetaCdnMedia, transcribeStoredAudio } from "@/lib/ai/inbound-voice"
+import { answerImageOnChannel, imageAutoReply, readImageOnChannel, type ChannelImageReading } from "@/lib/ai/channel-image"
+import { MAX_FILE_BYTES } from "@/lib/ai/image-reading"
 import { openStoredSecret } from "@/lib/whatsapp/encryption"
 import { maskForLog } from "@/lib/whatsapp/phone-utils"
 import { webhookRejected } from "@/lib/audit/actors"
@@ -600,6 +602,24 @@ async function processIgMessage({
     }
   }
 
+  // --- A photo or file is read (channel-image.ts) ---
+  // Under the account's own switches, as on WhatsApp, so the assistant can
+  // answer what it shows. A story mention is someone's story, not a document.
+  let image: ChannelImageReading | null = null
+  const firstType = attachments[0]?.type
+  if ((firstType === "image" || firstType === "file") && mediaUrl && savedRowId) {
+    const photoUrl = mediaUrl
+    image = await readImageOnChannel({
+      accountId,
+      conversationId: conversation.id,
+      messageId: savedRowId,
+      caption: text?.trim() || null,
+      source: firstType === "file" ? "file" : "image",
+      filename: null,
+      getMedia: () => fetchMetaCdnMedia(photoUrl, MAX_FILE_BYTES, "image/jpeg"),
+    })
+  }
+
   // --- Dispatch to chatbot flow engine (Instagram channel only) ---
   // Button Template tap → messaging_postbacks → postbackPayload = button id (reply_id)
   // Quick Reply tap   → messages.quick_reply  → quickReplyPayload = button payload
@@ -617,6 +637,13 @@ async function processIgMessage({
     return { handled: false, outcome: "error" }
   })
   if (gate.handled) return
+
+  // "Is this what your photo shows?" — a tapped Yes / No or a typed one,
+  // only while that question is waiting (image-confirm.ts).
+  if (await answerImageOnChannel({
+    accountId, userId: ownerUserId, conversationId: conversation.id, contactId: contact.id,
+    replyId, text: replyId ? null : text, currentMessageId: savedRowId ?? undefined,
+  })) return
   const engineMessage = replyId
     ? { kind: "interactive_reply" as const, reply_id: replyId, reply_title: contentText ?? "", meta_message_id: messageId }
     : { kind: "text" as const, text: contentText ?? "", meta_message_id: messageId }
@@ -725,13 +752,17 @@ async function processIgMessage({
   // on and chose Instagram (Chatbots page → AI assistant → channels), and
   // replies in this Instagram conversation through engineSendText.
   const replyText = (text ?? '').trim() // the customer's own words, never a [image] or [message] label
-  if (!flowResult.consumed && automationsMatched === 0 && replyText && !replyId) {
+  // A read photo is answered from its reading — first asking whether it
+  // was read right, unless the account turned confirming off.
+  const imageTurn = image ? imageAutoReply(image, text?.trim() || null) : null
+  if (!flowResult.consumed && automationsMatched === 0 && (imageTurn || replyText) && !replyId) {
     void autoReplyToMessage({
       accountId,
       userId: ownerUserId,
       conversationId: conversation.id,
       contactId: contact.id,
-      message: replyText,
+      message: imageTurn?.message ?? replyText,
+      ...(imageTurn ? { image: imageTurn.image } : {}),
       channel: 'instagram',
     })
       .then((outcome) => logAutoReplyOutcome('instagram', conversation.id, outcome))

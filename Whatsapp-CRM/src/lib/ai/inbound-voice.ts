@@ -84,12 +84,21 @@ export function isMetaCdnUrl(raw: string): boolean {
 }
 
 /** Downloads an Instagram/Messenger attachment from Meta's CDN, size-capped. */
-export async function fetchMetaCdnAudio(url: string): Promise<{ buffer: Buffer; mimeType: string }> {
-  if (!isMetaCdnUrl(url)) throw new Error('Audio link is not on Meta’s CDN')
+export async function fetchMetaCdnMedia(
+  url: string,
+  maxBytes: number,
+  fallbackType: string,
+): Promise<{ buffer: Buffer; mimeType: string }> {
+  if (!isMetaCdnUrl(url)) throw new Error('Media link is not on Meta’s CDN')
   const res = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(20_000) })
-  if (!res.ok) throw new Error(`Audio download failed (${res.status})`)
+  if (!res.ok) throw new Error(`Media download failed (${res.status})`)
   const declared = Number(res.headers.get('content-length') ?? 0)
-  if (declared > MAX_VOICE_BYTES) throw new Error('Audio is too large')
+  if (declared > maxBytes) throw new Error('Media is too large')
   const buffer = Buffer.from(await res.arrayBuffer())
-  return { buffer, mimeType: (res.headers.get('content-type') ?? 'audio/mp4').split(';')[0] }
+  if (buffer.length > maxBytes) throw new Error('Media is too large')
+  return { buffer, mimeType: (res.headers.get('content-type') ?? fallbackType).split(';')[0] }
+}
+
+export function fetchMetaCdnAudio(url: string): Promise<{ buffer: Buffer; mimeType: string }> {
+  return fetchMetaCdnMedia(url, MAX_VOICE_BYTES, 'audio/mp4')
 }

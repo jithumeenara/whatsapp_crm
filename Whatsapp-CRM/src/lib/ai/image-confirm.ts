@@ -244,6 +244,13 @@ export async function answerImageConfirmation(args: {
   })
   if (!image?.transcript) return true
   const isFile = image.content_type === 'document'
+  // Answered where they asked: Instagram, Messenger and Telegram read
+  // photos too, and a confirmed reading must not be sent down WhatsApp.
+  const conv = await prisma.conversation.findFirst({
+    where: { id: args.conversationId, account_id: args.accountId },
+    select: { channel: true },
+  })
+  const channel = conv?.channel || 'whatsapp'
 
   const { autoReplyToMessage } = await import('./auto-reply')
   void autoReplyToMessage({
@@ -258,7 +265,7 @@ export async function answerImageConfirmation(args: {
       source: isFile ? 'file' : 'image',
       filename: isFile ? image.media_filename : null,
     }),
-    channel: 'whatsapp',
+    channel,
     providerMessageId: args.providerMessageId,
     image: { confirmed: true, languageSample: await recentCustomerWords(args.conversationId) },
   })

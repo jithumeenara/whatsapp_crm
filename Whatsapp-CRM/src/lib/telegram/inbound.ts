@@ -27,6 +27,8 @@ import { runAutomationsForTrigger } from '@/lib/automations/engine'
 import { isContactBlocked, checkForFlood } from '@/lib/whatsapp/spam-guard'
 import { shouldReleaseOnReturn } from '@/lib/agents/presence'
 import { autoReplyToMessage } from '@/lib/ai/auto-reply'
+import { answerImageOnChannel, imageAutoReply, readImageOnChannel, type ChannelImageReading } from '@/lib/ai/channel-image'
+import { isImageType, MAX_FILE_BYTES } from '@/lib/ai/image-reading'
 import { logAutoReplyOutcome } from '@/lib/ai/auto-reply-log'
 import { transcribeStoredAudio } from '@/lib/ai/inbound-voice'
 import { autoCreateLead } from '@/lib/leads/auto-create'
@@ -393,16 +395,25 @@ async function handleMessage(bot: LiveBot, event: Extract<TelegramEvent, { kind:
     ? await transcribeStoredAudio({
         accountId: bot.accountId,
         messageId: stored.row.id,
-        getAudio: async () => {
-          const { url } = await fileDownloadUrl(bot.token, customerVoice.fileId)
-          const res = await fetch(url, { signal: AbortSignal.timeout(30_000) })
-          if (!res.ok) throw new Error(`Telegram file download ${res.status}`)
-          return { buffer: Buffer.from(await res.arrayBuffer()), mimeType: customerVoice.mimeType || 'audio/ogg' }
-        },
+        getAudio: () => downloadTelegramFile(bot.token, customerVoice.fileId, 25 * 1024 * 1024, customerVoice.mimeType || 'audio/ogg'),
+      })
+    : null
+  // A photo or file is read (channel-image.ts) under the account's own
+  // switches, as on WhatsApp, so the assistant can answer what it shows.
+  const photo = event.media && (event.media.kind === 'image' || event.media.kind === 'document') ? event.media : null
+  const image = photo && stored.row?.id
+    ? await readImageOnChannel({
+        accountId: bot.accountId,
+        conversationId: thread.conversationId,
+        messageId: stored.row.id,
+        caption: event.text?.trim() || null,
+        source: photo.kind === 'document' && !isImageType(photo.mimeType) ? 'file' : 'image',
+        filename: photo.kind === 'document' ? photo.fileName : null,
+        getMedia: () => downloadTelegramFile(bot.token, photo.fileId, MAX_FILE_BYTES, photo.mimeType || 'image/jpeg'),
       })
     : null
   // "/start" is a greeting, not a question: chatbots and the assistant see "Hi".
-  await react(bot, thread, { text: isStart ? 'Hi' : event.contact ? '' : voiceWords ?? event.text, key, stored: voiceWords ?? text })
+  await react(bot, thread, { text: isStart ? 'Hi' : event.contact ? '' : voiceWords ?? event.text, key, stored: voiceWords ?? text, rowId: stored.row?.id, image })
   return { handled: true }
 }
 
@@ -422,11 +433,25 @@ async function handleButton(bot: LiveBot, event: Extract<TelegramEvent, { kind: 
   const stored = await storeInbound({ bot, thread, key, text: reply.title, contentType: 'interactive', replyId: reply.id })
   if (stored.duplicate) return { handled: true, reason: 'duplicate' }
   emitToAccount(bot.accountId, 'message', { eventType: 'INSERT', new: stored.row, old: {} })
-  await react(bot, thread, { text: reply.title, key, stored: reply.title, reply })
+  await react(bot, thread, { text: reply.title, key, stored: reply.title, reply, rowId: stored.row?.id })
   return { handled: true }
 }
 
-async function react(bot: LiveBot, thread: Thread, msg: { text: string; key: string; stored: string; reply?: { id: string; title: string } }) {
+async function react(
+  bot: LiveBot,
+  thread: Thread,
+  msg: {
+    text: string
+    key: string
+    stored: string
+    reply?: { id: string; title: string }
+    /** Our stored row for this message — so a typed "yes" is not counted
+     *  as the customer having said something else (image-confirm.ts). */
+    rowId?: string
+    /** What was read from a photo or file they sent. */
+    image?: ChannelImageReading | null
+  },
+) {
   const accountId = bot.accountId
   const conversation = await prisma.conversation.findUnique({ where: { id: thread.conversationId } })
   if (!conversation) return
@@ -459,12 +484,24 @@ async function react(bot: LiveBot, thread: Thread, msg: { text: string; key: str
   const block = await isContactBlocked(thread.contactId).catch(() => ({ blocked: false as const }))
   if (block.blocked) return
   if (await checkForFlood({ contactId: thread.contactId, conversationId: conversation.id }).catch(() => false)) return
-  if (!msg.text && !msg.reply) return
+  if (!msg.text && !msg.reply && !msg.image) return
+
+  // "Is this what your photo shows?" — a tapped Yes / No or a typed one,
+  // only while that question is waiting.
+  if ((msg.text || msg.reply) && await answerImageOnChannel({
+    accountId,
+    userId: bot.userId,
+    conversationId: conversation.id,
+    contactId: thread.contactId,
+    replyId: msg.reply?.id ?? null,
+    text: msg.reply ? null : msg.text,
+    currentMessageId: msg.rowId,
+  })) return
 
   const priorInbound = await prisma.message.count({ where: { conversation_id: conversation.id, sender_type: 'customer' } })
   const isFirstInboundMessage = priorInbound <= 1
 
-  const flowResult = await dispatchInboundToFlows({
+  const flowResult = !msg.text && !msg.reply ? { consumed: false as const } : await dispatchInboundToFlows({
     accountId,
     userId: bot.userId,
     contactId: thread.contactId,
@@ -479,7 +516,7 @@ async function react(bot: LiveBot, thread: Thread, msg: { text: string; key: str
   const triggers: ('new_contact_created' | 'first_inbound_message' | 'new_message_received' | 'keyword_match')[] = []
   if (thread.contactCreated) triggers.push('new_contact_created')
   if (isFirstInboundMessage) triggers.push('first_inbound_message')
-  if (!flowResult.consumed) triggers.push('new_message_received', 'keyword_match')
+  if (!flowResult.consumed && (msg.text || msg.reply)) triggers.push('new_message_received', 'keyword_match')
   let automationsMatched = 0
   for (const triggerType of triggers) {
     const result = await runAutomationsForTrigger({
@@ -495,13 +532,30 @@ async function react(bot: LiveBot, thread: Thread, msg: { text: string; key: str
   }
   if (flowResult.consumed || automationsMatched > 0) return
 
+  // A read photo is answered from its reading — first asking whether it
+  // was read right, unless the account turned confirming off.
+  const imageTurn = msg.image ? imageAutoReply(msg.image, msg.text || null) : null
   const outcome = await autoReplyToMessage({
     accountId,
     userId: bot.userId,
     conversationId: conversation.id,
     contactId: thread.contactId,
-    message: msg.text,
+    message: imageTurn?.message ?? msg.text,
+    ...(imageTurn ? { image: imageTurn.image } : {}),
     channel: TELEGRAM_CHANNEL,
   })
   logAutoReplyOutcome('telegram', conversation.id, outcome)
+}
+
+/** A customer's file from Telegram, size-capped (voice notes, photos, PDFs). */
+async function downloadTelegramFile(token: string, fileId: string, maxBytes: number, fallbackType: string): Promise<{ buffer: Buffer; mimeType: string }> {
+  const { url } = await fileDownloadUrl(token, fileId)
+  const res = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(30_000) })
+  if (!res.ok) throw new Error(`Telegram file download ${res.status}`)
+  if (Number(res.headers.get('content-length') ?? 0) > maxBytes) throw new Error('Telegram file is too large')
+  const buffer = Buffer.from(await res.arrayBuffer())
+  if (buffer.length > maxBytes) throw new Error('Telegram file is too large')
+  const declared = (res.headers.get('content-type') ?? '').split(';')[0]
+  // Telegram's file server answers application/octet-stream for most files.
+  return { buffer, mimeType: declared && declared !== 'application/octet-stream' ? declared : fallbackType }
 }
