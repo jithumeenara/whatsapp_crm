@@ -8,17 +8,20 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
  * for that chat's contact, so consumeBridgeCode joins the two.
  */
 type Code = { account_id: string; code: string; channel: string; comment_id: string | null; from_id: string; source_contact_id: string | null; used: boolean }
-type C = { id: string; account_id: string; instagram_id: string | null; facebook_id: string | null }
+type C = { id: string; account_id: string; instagram_id: string | null; facebook_id: string | null; phone?: string | null; alternate_phone?: string | null; name?: string | null; merged_into_contact_id?: string | null }
 
 const h = vi.hoisted(() => ({
   codes: [] as Code[],
   contacts: [] as C[],
   link: 'https://wa.me/919999900000' as string | null,
   fail: false,
+  claim: null as null | { id: string; channel: string; from_id: string; source_contact_id: string | null; comment_id: string | null },
+  merges: [] as unknown[],
+  notes: [] as { contact_id: string; note_text: string }[],
 }))
 
 vi.mock('@/lib/ai/reach-instruction', () => ({ businessWhatsAppLink: async () => h.link }))
-vi.mock('@/lib/contacts/merge', () => ({ mergeContacts: async () => {} }))
+vi.mock('@/lib/contacts/merge', () => ({ mergeContacts: async (a: unknown) => { h.merges.push(a) } }))
 vi.mock('@/lib/db', () => ({
   prisma: {
     $queryRaw: async (strings: TemplateStringsArray, ...v: unknown[]) => {
@@ -34,16 +37,31 @@ vi.mock('@/lib/db', () => ({
         h.codes.push({ account_id: acc, code, channel, comment_id: null, from_id: from, source_contact_id: src, used: false })
         return [{ code }]
       }
+      if (sql.includes('UPDATE wa_bridge_codes SET used_at = now()')) {
+        const c = h.claim
+        h.claim = null
+        return c ? [c] : []
+      }
       return []
     },
+    $executeRaw: async () => 1,
+    profile: { findFirst: async () => ({ user_id: 'owner-1' }) },
+    contactNote: { create: async (q: { data: { contact_id: string; note_text: string } }) => { h.notes.push(q.data); return q.data } },
     contact: {
-      findFirst: async (q: { where: { id: string; account_id: string } }) =>
-        h.contacts.find((c) => c.id === q.where.id && c.account_id === q.where.account_id) ?? null,
+      findFirst: async (q: { where: Record<string, unknown> }) =>
+        h.contacts.find((c) => c.account_id === q.where.account_id && Object.entries(q.where).every(([k, v]) => k === 'account_id' || (c as Record<string, unknown>)[k] === v)) ?? null,
+      updateMany: async (q: { where: Record<string, unknown>; data: Record<string, unknown> }) => {
+        let count = 0
+        for (const c of h.contacts) {
+          if (Object.entries(q.where).every(([k, v]) => ((c as Record<string, unknown>)[k] ?? null) === v)) { Object.assign(c, q.data); count++ }
+        }
+        return { count }
+      },
     },
   },
 }))
 
-const { createDmBridgeCode, socialWhatsAppLink } = await import('./wa-bridge')
+const { createDmBridgeCode, socialWhatsAppLink, consumeBridgeCode, clearBridgeAttempts } = await import('./wa-bridge')
 
 beforeEach(() => {
   h.codes = []
@@ -53,6 +71,10 @@ beforeEach(() => {
   ]
   h.link = 'https://wa.me/919999900000'
   h.fail = false
+  h.claim = null
+  h.merges = []
+  h.notes = []
+  clearBridgeAttempts()
 })
 
 describe('a coded WhatsApp link from an Instagram / Messenger chat', () => {
@@ -112,5 +134,59 @@ describe('the AI is given the coded link', () => {
     const src = fs.readFileSync(path.join(process.cwd(), 'src/lib/ai/customer-pipeline.ts'), 'utf8')
     expect(src).toContain('socialWhatsAppLink(args.accountId, args.contactId')
     expect(src).not.toContain('await businessWhatsAppLink(args.accountId)')
+  })
+})
+
+/**
+ * Security review M2 (2026-12-14): a DM link can be forwarded. A friend who
+ * taps it writes from their own WhatsApp number carrying the code, and the
+ * code joined the Instagram person with the friend for good. The owner chose
+ * "hint only": a DM code never joins two contacts on its own — it leaves
+ * notes and the "may be the same person" hint, and staff join by hand.
+ */
+describe('using a DM code on WhatsApp (hint only, never an automatic join)', () => {
+  const dmClaim = () => ({ id: 'code-1', channel: 'instagram', from_id: 'ig-777', source_contact_id: 'ig-contact', comment_id: null })
+  const contact = (id: string) => h.contacts.find((c) => c.id === id)!
+
+  beforeEach(() => {
+    h.contacts.push({ id: 'wa-contact', account_id: 'acc-1', instagram_id: null, facebook_id: null, phone: '+919876543210', name: 'Friend' })
+  })
+
+  it('does not merge the two contacts', async () => {
+    h.claim = dmClaim()
+    const out = await consumeBridgeCode('acc-1', 'wa-contact', 'My code: WA-ABCDEF')
+    expect(h.merges).toEqual([])
+    expect(out).toBe('suggested')
+  })
+
+  it('does not hand the Instagram id to the WhatsApp contact', async () => {
+    h.claim = dmClaim()
+    await consumeBridgeCode('acc-1', 'wa-contact', 'My code: WA-ABCDEF')
+    expect(contact('wa-contact').instagram_id).toBeNull()
+  })
+
+  it('puts the WhatsApp number on the Instagram contact as its other number, so the hint shows on both', async () => {
+    h.claim = dmClaim()
+    await consumeBridgeCode('acc-1', 'wa-contact', 'My code: WA-ABCDEF')
+    expect(contact('ig-contact').alternate_phone).toBe('+919876543210')
+  })
+
+  it('leaves a note on both contacts', async () => {
+    h.claim = dmClaim()
+    await consumeBridgeCode('acc-1', 'wa-contact', 'My code: WA-ABCDEF')
+    expect(h.notes.map((n) => n.contact_id).sort()).toEqual(['ig-contact', 'wa-contact'])
+  })
+
+  it('never overwrites an other number the Instagram contact already has', async () => {
+    contact('ig-contact').alternate_phone = '+911111111111'
+    h.claim = dmClaim()
+    await consumeBridgeCode('acc-1', 'wa-contact', 'My code: WA-ABCDEF')
+    expect(contact('ig-contact').alternate_phone).toBe('+911111111111')
+  })
+
+  it('a comment code still joins as before', async () => {
+    h.claim = { ...dmClaim(), id: 'code-2', comment_id: 'comment-1' }
+    expect(await consumeBridgeCode('acc-1', 'wa-contact', 'My code: WA-ABCDEF')).toBe('linked')
+    expect(h.merges).toHaveLength(1)
   })
 })

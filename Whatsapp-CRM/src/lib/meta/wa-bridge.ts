@@ -72,8 +72,9 @@ export async function createBridgeCode(accountId: string, commentId: string): Pr
 
 /**
  * The code for one Instagram / Messenger chat (no comment), made for that
- * chat's contact — so the "continue on WhatsApp" link the AI offers in a DM
- * joins the two contacts instead of making a second one (migration 228).
+ * chat's contact — so when the "continue on WhatsApp" link the AI offers in a
+ * DM is used, staff see "may be the same person" on both contacts (migration
+ * 228). A chat link can be forwarded, so it never joins on its own.
  * One active code per contact and channel, reused on every reply.
  */
 export async function createDmBridgeCode(
@@ -141,7 +142,8 @@ export function bridgeMessage(link: string, code: string, lang: 'en' | 'ml' = 'e
 
 // ── Using the code ──────────────────────────────────────────────────
 
-export type BridgeResult = 'none' | 'linked' | 'conflict' | 'error'
+/** 'suggested': a chat-link code — notes and the same-person hint, no join. */
+export type BridgeResult = 'none' | 'linked' | 'suggested' | 'conflict' | 'error'
 
 /** A person cannot guess codes by trying: at most this many per hour. */
 const ATTEMPTS_PER_HOUR = 10
@@ -177,10 +179,10 @@ export async function consumeBridgeCode(accountId: string, waContactId: string, 
     if (!allowAttempt(`${accountId}:${waContactId}`)) return 'none'
 
     // Twice is once: only the first caller gets a row back.
-    const claimed = await prisma.$queryRaw<{ id: string; channel: 'instagram' | 'facebook'; from_id: string; source_contact_id: string | null }[]>`
+    const claimed = await prisma.$queryRaw<{ id: string; channel: 'instagram' | 'facebook'; from_id: string; source_contact_id: string | null; comment_id: string | null }[]>`
       UPDATE wa_bridge_codes SET used_at = now()
       WHERE code = ${code} AND account_id = ${accountId}::uuid AND used_at IS NULL AND expires_at > now()
-      RETURNING id::text AS id, channel, from_id, source_contact_id::text AS source_contact_id`
+      RETURNING id::text AS id, channel, from_id, source_contact_id::text AS source_contact_id, comment_id::text AS comment_id`
     const row = claimed[0]
     if (!row) return 'none'
     claimedId = row.id
@@ -224,6 +226,21 @@ export async function consumeBridgeCode(accountId: string, waContactId: string, 
     if (ig && ig.id === wa.id) {
       await markLinked(wa.id)
       return 'linked'
+    }
+
+    // A chat link (no comment) can be forwarded: whoever taps it carries the
+    // code. It never joins two people on its own — the WhatsApp number goes
+    // on the social contact as its other number (so "may be the same person"
+    // shows on both), each gets a note, and staff join by hand.
+    if (row.comment_id === null) {
+      if (ig && wa.phone) {
+        await prisma.contact.updateMany({ where: { id: ig.id, account_id: accountId, alternate_phone: null }, data: { alternate_phone: wa.phone } })
+      }
+      const why = 'could be the same person, or someone they forwarded the link to — check, then use Join if it is them.'
+      await note(wa.id, `Wrote here with the WhatsApp link from a ${label} chat${ig?.name ? ` (${ig.name})` : ''}. Not joined: ${why}`)
+      if (ig) await note(ig.id, `Someone wrote on WhatsApp${wa.phone ? ` (${wa.phone})` : ''} with the link from this ${label} chat. Not joined: ${why}`)
+      await markLinked(wa.id)
+      return 'suggested'
     }
 
     if (!ig) {
