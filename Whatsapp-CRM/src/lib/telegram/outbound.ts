@@ -159,6 +159,58 @@ export async function sendToTelegram(args: TelegramSendArgs) {
   return record(args, sent!, chatId, { contentType: args.contentType ?? (meta.length ? 'interactive' : 'text'), meta })
 }
 
+/**
+ * The assistant's spoken reply as a real Telegram voice message — the bytes
+ * synthesized for this reply, never a file on disk. OGG/Opus is what
+ * Telegram shows as a voice bubble (sendVoice); anything else goes as audio.
+ * The words are stored on the message, so staff read what was said.
+ */
+export async function sendVoiceToTelegram(args: {
+  accountId: string
+  conversationId: string
+  audio: Buffer
+  mimeType: string
+  transcript: string
+}) {
+  const conversation = await prisma.conversation.findFirst({
+    where: { id: args.conversationId, account_id: args.accountId, channel: TELEGRAM_CHANNEL },
+    select: { id: true, telegram_business_connection_id: true, contact: { select: { telegram_id: true } } },
+  })
+  if (!conversation) throw new TelegramSendError('Telegram conversation not found')
+  const chatId = conversation.contact?.telegram_id
+  if (!chatId) throw new TelegramSendError('This contact has no Telegram chat.')
+  const bot = await botForAccount(args.accountId)
+  if (!bot) throw new TelegramSendError('Telegram is not connected. Connect the bot in Settings → Channels → Telegram.')
+  if (args.audio.length === 0 || args.audio.length > MAX_UPLOAD) throw new TelegramSendError('The voice reply is empty or too large.')
+
+  const isVoice = args.mimeType.toLowerCase().startsWith('audio/ogg')
+  const field = isVoice ? 'voice' : 'audio'
+  const form = new FormData()
+  form.append('chat_id', chatId)
+  form.append(field, new Blob([new Uint8Array(args.audio)], { type: args.mimeType }), isVoice ? 'reply.ogg' : 'reply.mp3')
+  if (conversation.telegram_business_connection_id) form.append('business_connection_id', conversation.telegram_business_connection_id)
+  const sent = await tgCall<SentMessage>(bot.token, isVoice ? 'sendVoice' : 'sendAudio', form)
+
+  const row = await prisma.message.create({
+    data: {
+      conversation_id: args.conversationId,
+      sender_type: 'bot',
+      content_type: 'audio',
+      content_text: args.transcript,
+      transcript: args.transcript,
+      message_id: `tg:${chatId}:${sent.message_id}`,
+      status: 'sent',
+    },
+  })
+  const updated = await prisma.conversation.update({
+    where: { id: args.conversationId },
+    data: { last_message_text: args.transcript.slice(0, 120), last_message_at: new Date() },
+  })
+  emitToAccount(args.accountId, 'message', { eventType: 'INSERT', new: row, old: {} })
+  emitToAccount(args.accountId, 'conversation', { eventType: 'UPDATE', new: updated, old: {} })
+  return row
+}
+
 async function record(args: TelegramSendArgs, sent: SentMessage, chatId: string, opts: { contentType: string; meta: Array<{ id: string; title: string; cb: string }> }) {
   const telegramMeta = opts.meta.length ? { buttons: opts.meta } : undefined
   const row = await prisma.message.create({

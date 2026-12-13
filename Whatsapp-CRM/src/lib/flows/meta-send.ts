@@ -1148,10 +1148,14 @@ export async function engineSendVoiceNote(args: {
   transcript: string
 }): Promise<{ whatsapp_message_id: string }> {
   // A website window plays no voice notes; the visitor reads the words.
-  // Telegram gets the words too — the audio is made for WhatsApp's format.
+  // Telegram gets a real voice message (telegram/outbound.ts).
   const voiceChannel = await channelOf(args.conversationId)
   if (voiceChannel === 'website') return websiteSend(args, { text: args.transcript })
-  if (voiceChannel === 'telegram') return telegramSend(args, { text: args.transcript })
+  if (voiceChannel === 'telegram') {
+    const { sendVoiceToTelegram } = await import('@/lib/telegram/outbound')
+    const row = await sendVoiceToTelegram({ accountId: args.accountId, conversationId: args.conversationId, audio: args.audio, mimeType: args.mimeType, transcript: args.transcript })
+    return { whatsapp_message_id: row.message_id ?? row.id }
+  }
   const { contact, sanitized, config } = await resolveContactAndConfig(
     args.accountId,
     args.contactId,

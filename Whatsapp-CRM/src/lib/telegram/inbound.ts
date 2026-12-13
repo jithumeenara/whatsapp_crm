@@ -414,7 +414,7 @@ async function handleMessage(bot: LiveBot, event: Extract<TelegramEvent, { kind:
       })
     : null
   // "/start" is a greeting, not a question: chatbots and the assistant see "Hi".
-  await react(bot, thread, { text: isStart ? 'Hi' : event.contact ? '' : voiceWords ?? event.text, key, stored: voiceWords ?? text, rowId: stored.row?.id, image, isMedia: Boolean(photo) })
+  await react(bot, thread, { text: isStart ? 'Hi' : event.contact ? '' : voiceWords ?? event.text, key, stored: voiceWords ?? text, rowId: stored.row?.id, image, isMedia: Boolean(photo), wasVoice: Boolean(voiceWords) })
   return { handled: true }
 }
 
@@ -453,6 +453,8 @@ async function react(
     image?: ChannelImageReading | null
     /** A photo or file: its caption is never a registration answer. */
     isMedia?: boolean
+    /** The words are a voice note's: the reply may be spoken back (auto-reply.ts). */
+    wasVoice?: boolean
   },
 ) {
   const accountId = bot.accountId
@@ -546,6 +548,7 @@ async function react(
     contactId: thread.contactId,
     message: imageTurn?.message ?? msg.text,
     ...(imageTurn ? { image: imageTurn.image } : {}),
+    wasVoice: msg.wasVoice,
     channel: TELEGRAM_CHANNEL,
   })
   logAutoReplyOutcome('telegram', conversation.id, outcome)
