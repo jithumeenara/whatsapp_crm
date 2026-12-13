@@ -25,7 +25,7 @@ import { retrievalSettingsFor } from './retrieval-settings'
 import { geminiReranker } from './rerank'
 import { buildLanguageBlock, LANGUAGE_INSTRUCTION } from './language'
 import { isAnonymousVisitor } from '@/lib/contacts/update-field'
-import { anonymousInstruction, asksForNumber, businessWhatsAppLink, isSocialChannel } from './reach-instruction'
+import { anonymousInstruction, asksForNumber, isSocialChannel } from './reach-instruction'
 import { prisma } from '@/lib/db'
 
 /** A turn whose message is what was read from a customer's image. */
@@ -174,10 +174,15 @@ export async function loadPromptSources(args: {
     teamHoursNow(args.accountId).catch(() => null),
   ])
   // Instagram/Messenger customer with no number: a link to continue on the
-  // business's WhatsApp (cached per account, so usually no Meta call).
+  // business's WhatsApp (cached per account, so usually no Meta call). It
+  // carries a one-time code for this contact, so following it joins the two
+  // contacts instead of making a second one (wa-bridge.ts); plain wa.me if
+  // the code cannot be made.
   const whatsappLink =
     args.anonymousVisitor && isSocialChannel(args.currentChannel)
-      ? await businessWhatsAppLink(args.accountId).catch(() => null)
+      ? await import('@/lib/meta/wa-bridge')
+          .then((m) => m.socialWhatsAppLink(args.accountId, args.contactId, args.currentChannel as 'instagram' | 'facebook'))
+          .catch(() => null)
       : null
 
   // ── What day it is, where the business is ──────────────────────

@@ -70,6 +70,67 @@ export async function createBridgeCode(accountId: string, commentId: string): Pr
   return null
 }
 
+/**
+ * The code for one Instagram / Messenger chat (no comment), made for that
+ * chat's contact — so the "continue on WhatsApp" link the AI offers in a DM
+ * joins the two contacts instead of making a second one (migration 228).
+ * One active code per contact and channel, reused on every reply.
+ */
+export async function createDmBridgeCode(
+  accountId: string,
+  contactId: string,
+  channel: 'instagram' | 'facebook',
+): Promise<{ code: string; link: string } | null> {
+  const base = await businessWhatsAppLink(accountId)
+  if (!base) return null
+  const withLink = (code: string) => ({ code, link: `${base}?text=${encodeURIComponent(prefilledText(code))}` })
+
+  const contact = await prisma.contact.findFirst({
+    where: { id: contactId, account_id: accountId },
+    select: { id: true, instagram_id: true, facebook_id: true },
+  })
+  const fromId = channel === 'instagram' ? contact?.instagram_id : contact?.facebook_id
+  if (!contact || !fromId) return null
+
+  const existing = await prisma.$queryRaw<{ code: string }[]>`
+    SELECT code FROM wa_bridge_codes
+    WHERE account_id = ${accountId}::uuid AND source_contact_id = ${contactId}::uuid AND channel = ${channel}
+      AND comment_id IS NULL AND used_at IS NULL AND expires_at > now()
+    ORDER BY created_at DESC LIMIT 1`
+  if (existing[0]) return withLink(existing[0].code)
+
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const code = newCode()
+    const rows = await prisma.$queryRaw<{ code: string }[]>`
+      INSERT INTO wa_bridge_codes (account_id, code, channel, comment_id, from_id, source_contact_id)
+      VALUES (${accountId}::uuid, ${code}, ${channel}, NULL, ${fromId}, ${contactId}::uuid)
+      ON CONFLICT (code) DO NOTHING RETURNING code`
+    if (rows[0]) return withLink(code)
+  }
+  return null
+}
+
+/**
+ * The WhatsApp link the AI may offer in an Instagram / Messenger chat: the
+ * coded one when it can be made, else the plain wa.me link (a database
+ * without migration 228 still gets a working link). Never throws.
+ */
+export async function socialWhatsAppLink(
+  accountId: string,
+  contactId: string | null | undefined,
+  channel: 'instagram' | 'facebook',
+): Promise<string | null> {
+  if (contactId) {
+    try {
+      const coded = await createDmBridgeCode(accountId, contactId, channel)
+      if (coded) return coded.link
+    } catch (err) {
+      console.warn('[wa-bridge] DM code not made, plain link offered:', err instanceof Error ? err.message : err)
+    }
+  }
+  return businessWhatsAppLink(accountId).catch(() => null)
+}
+
 /** The short line offered to the person. */
 export function bridgeMessage(link: string, code: string, lang: 'en' | 'ml' = 'en'): string {
   void code // already inside the link; kept for a text-only fallback
