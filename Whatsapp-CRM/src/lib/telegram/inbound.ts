@@ -414,7 +414,7 @@ async function handleMessage(bot: LiveBot, event: Extract<TelegramEvent, { kind:
       })
     : null
   // "/start" is a greeting, not a question: chatbots and the assistant see "Hi".
-  await react(bot, thread, { text: isStart ? 'Hi' : event.contact ? '' : voiceWords ?? event.text, key, stored: voiceWords ?? text, rowId: stored.row?.id, image })
+  await react(bot, thread, { text: isStart ? 'Hi' : event.contact ? '' : voiceWords ?? event.text, key, stored: voiceWords ?? text, rowId: stored.row?.id, image, isMedia: Boolean(photo) })
   return { handled: true }
 }
 
@@ -451,6 +451,8 @@ async function react(
     rowId?: string
     /** What was read from a photo or file they sent. */
     image?: ChannelImageReading | null
+    /** A photo or file: its caption is never a registration answer. */
+    isMedia?: boolean
   },
 ) {
   const accountId = bot.accountId
@@ -497,6 +499,7 @@ async function react(
     replyId: msg.reply?.id ?? null,
     text: msg.reply ? null : msg.text,
     currentMessageId: msg.rowId,
+    isMedia: msg.isMedia,
   })) return
 
   const priorInbound = await prisma.message.count({ where: { conversation_id: conversation.id, sender_type: 'customer' } })

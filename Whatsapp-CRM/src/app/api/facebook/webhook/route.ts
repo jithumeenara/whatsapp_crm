@@ -795,6 +795,7 @@ async function processFbMessage({
   if (await answerOnChannel({
     accountId, userId: ownerUserId, conversationId: conversation.id, contactId: contact.id,
     replyId, text: replyId ? null : text, currentMessageId: savedRowId ?? undefined,
+    isMedia: contentType === "image" || contentType === "document",
   })) return
 
   const engineMessage = replyId

@@ -476,7 +476,7 @@ async function runAutoReply(args: AutoReplyArgs): Promise<AutoReplyOutcome> {
   //
   // After the same guards. Falls through to the general question when
   // the details cannot be used (no matching form, nothing valid read).
-  if (args.image?.registration && args.channel === 'whatsapp') {
+  if (args.image?.registration) {
     try {
       const { startRegistrationFromImage } = await import('./registration-draft')
       const started = await startRegistrationFromImage({
@@ -520,12 +520,12 @@ async function runAutoReply(args: AutoReplyArgs): Promise<AutoReplyOutcome> {
   // A registration from the customer's photo is half done: the assistant
   // answers whatever they asked, and leaves the registration to it —
   // starting a second one on top would save two half-records.
-  const waitingFor =
-    args.channel === 'whatsapp'
-      // The light module: the full registration-draft (AI SDK, record
-      // events, alerts) took 4.5 s to load on a cold start for this check.
-      ? await import('./registration-draft-state').then((m) => m.activeDraftWaitingFor(args.accountId, args.conversationId)).catch(() => null)
-      : null
+  // Every channel: a photo registration runs on each (channel-answers.ts).
+  // The light module: the full registration-draft (AI SDK, record events,
+  // alerts) took 4.5 s to load on a cold start for this check.
+  const waitingFor = await import('./registration-draft-state')
+    .then((m) => m.activeDraftWaitingFor(args.accountId, args.conversationId))
+    .catch(() => null)
 
   const startedAt = Date.now()
   let turn: Awaited<ReturnType<typeof runCustomerTurn>>

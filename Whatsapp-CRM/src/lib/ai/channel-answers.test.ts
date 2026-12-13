@@ -12,6 +12,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const h = vi.hoisted(() => ({
   callback: false,
   consent: false,
+  registration: false,
   image: false,
   calls: [] as string[],
 }))
@@ -29,6 +30,12 @@ vi.mock('./handover-consent', async (orig) => ({
     return h.consent
   },
 }))
+vi.mock('./registration-draft', () => ({
+  handleRegistrationReply: async (a: { text: string | null; interactiveReplyId: string | null }) => {
+    h.calls.push(`registration:${a.interactiveReplyId ?? a.text}`)
+    return h.registration
+  },
+}))
 vi.mock('./channel-image', () => ({
   answerImageOnChannel: async () => {
     h.calls.push('image')
@@ -44,6 +51,7 @@ const who = { accountId: 'acc', userId: 'u', conversationId: 'conv', contactId: 
 beforeEach(() => {
   h.callback = false
   h.consent = false
+  h.registration = false
   h.image = false
   h.calls.length = 0
 })
@@ -69,12 +77,25 @@ describe('answerOnChannel', () => {
   it('a yes with no handover question waiting goes on to the photo question', async () => {
     h.image = true
     expect(await answerOnChannel({ ...who, replyId: null, text: 'yes' })).toBe('image')
-    expect(h.calls).toEqual(['consent:yes', 'image'])
+    expect(h.calls).toEqual(['consent:yes', 'registration:yes', 'image'])
   })
 
   it('an ordinary message is not an answer to anything', async () => {
     expect(await answerOnChannel({ ...who, replyId: null, text: 'what are the fees?' })).toBeNull()
-    expect(h.calls).toEqual(['image'])
+    expect(h.calls).toEqual(['registration:what are the fees?', 'image'])
+  })
+})
+
+describe('a registration from a photo continues on every channel', () => {
+  it('a detail typed for a photo registration under way is taken by it', async () => {
+    h.registration = true
+    expect(await answerOnChannel({ ...who, replyId: null, text: 'Anu Mathew' })).toBe('registration')
+  })
+
+  it('a photo is never an answer to the registration question', async () => {
+    h.registration = true
+    expect(await answerOnChannel({ ...who, replyId: null, text: 'this is the back side', isMedia: true })).toBeNull()
+    expect(h.calls.some((c) => c.startsWith('registration'))).toBe(false)
   })
 })
 

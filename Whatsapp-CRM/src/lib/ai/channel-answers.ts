@@ -7,7 +7,10 @@
  *  1. "When should we call you back?" — a tapped time (ask-callback.ts).
  *  2. "Shall I connect you to our team?" — a tapped or typed yes / no
  *     (handover-consent.ts).
- *  3. "Is this what your photo shows?" — a tapped or typed yes / no
+ *  3. A registration from the customer's photo that is under way — a
+ *     tapped month / option / Yes / No, or a typed detail it asked for
+ *     (registration-draft.ts). A photo or file is never such an answer.
+ *  4. "Is this what your photo shows?" — a tapped or typed yes / no
  *     (image-confirm.ts).
  *
  * Each step checks its own question is actually waiting, so an ordinary
@@ -15,7 +18,7 @@
  * it handled, or null: then handle the message as usual. Never throws.
  */
 
-export type ChannelAnswer = 'callback' | 'consent' | 'image'
+export type ChannelAnswer = 'callback' | 'consent' | 'registration' | 'image'
 
 export async function answerOnChannel(args: {
   accountId: string
@@ -27,6 +30,8 @@ export async function answerOnChannel(args: {
   text: string | null
   /** Our stored row for this message (so it does not count as "said something else"). */
   currentMessageId?: string
+  /** The message is a photo or file — its caption is not a registration answer. */
+  isMedia?: boolean
 }): Promise<ChannelAnswer | null> {
   try {
     if (args.replyId?.startsWith('cb_')) {
@@ -40,6 +45,19 @@ export async function answerOnChannel(args: {
     const consent = args.replyId ? parseConsentButton(args.replyId) : consentFromText(args.text)
     if (consent && (await answerConsent({ accountId: args.accountId, conversationId: args.conversationId, answer: consent }))) {
       return 'consent'
+    }
+
+    if (!args.isMedia) {
+      const { handleRegistrationReply } = await import('./registration-draft')
+      const taken = await handleRegistrationReply({
+        accountId: args.accountId,
+        userId: args.userId,
+        conversationId: args.conversationId,
+        contactId: args.contactId,
+        text: args.text ?? '',
+        interactiveReplyId: args.replyId,
+      })
+      if (taken) return 'registration'
     }
 
     const { answerImageOnChannel } = await import('./channel-image')
