@@ -73,7 +73,7 @@ async function lostResult(accountId: string, id: string): Promise<AnswerResult> 
 /** A conditional write on the reply version lost: if the question is still open, a newer reply took its place. */
 async function lostNewer(accountId: string, id: string): Promise<AnswerResult> {
   const fresh = await getDecision(accountId, id)
-  return (fresh && (await closedResult(fresh))) ?? fail('conflict', "There's a newer reply — use that one.")
+  return (fresh && (await closedResult(fresh))) ?? fail('conflict', 'A newer reply was saved at the same moment, so yours was not. Reply again to replace it.')
 }
 
 async function auditAnswer(row: DecisionRow, actor: DecisionActor, what: string, extra: Record<string, unknown> = {}): Promise<void> {
@@ -340,6 +340,7 @@ export async function answerWithText(args: { accountId: string; decisionId: stri
     // hundred thousand is still a small number): the Send / Edit buttons of an older one then refuse to act.
     // The write only lands if no other reply was stored since this one was read.
     const stored = answerOf(row).pending_v
+    // Capped at 999 because the dashboard accepts versions up to 999 (api.pending-version.test.ts); 999 replies to one question is not realistic.
     const version = typeof stored === 'number' && stored < 999 ? stored + 1 : 1
     if (!(await updateQuestion(accountId, row.id, next, { pending_reply: text, pending_by: actor.userId, pending_v: version }, { ifVersion: typeof stored === 'number' ? stored : null, ifAnswer: row.answer as StoredAnswer | null }))) return lostNewer(accountId, row.id)
     await auditAnswer(row, actor, 'typed_answer')
