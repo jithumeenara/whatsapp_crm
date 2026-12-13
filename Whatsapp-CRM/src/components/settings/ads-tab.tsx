@@ -16,6 +16,7 @@ import { ConfirmIconDialog } from '@/components/ui/confirm-icon-dialog';
 import { Switch } from '@/components/ui/switch';
 import { MetaAssetPanel } from '@/components/settings/meta-asset-connect';
 import { MetaConversionsCard } from '@/components/settings/meta-conversions-card';
+import { MetaResultsStatusCard } from '@/components/settings/meta-results-status-card';
 
 type Provider = 'meta' | 'google';
 
@@ -298,6 +299,7 @@ function MetaAdsOverview() {
       <MetaAssetPanel kind="ads" onChanged={() => void fetchConfig()} />
 
       <MetaConversionsCard />
+      <MetaResultsStatusCard />
 
       {/* Quick Connect / Manual Connect — only relevant pre-connection */}
       {!config && (
