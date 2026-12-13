@@ -22,6 +22,9 @@ import { pushVisitorStatus, pushVisitorTyping } from '@/lib/webchat/realtime'
 
 const GIVE_UP_AFTER_MS = 6 * 60 * 60 * 1000
 
+const SWEPT_CHANNELS = ['whatsapp', 'website', 'telegram', 'instagram', 'facebook'] as const
+type SweptChannel = (typeof SWEPT_CHANNELS)[number]
+
 /** Customer message ids already handed to the assistant by this process. */
 const attempted = new Set<string>()
 const ATTEMPTED_MAX = 5000
@@ -55,11 +58,12 @@ async function sweepStaffWaitsRun(now: Date = new Date()): Promise<number> {
     const oldest = new Date(now.getTime() - GIVE_UP_AFTER_MS)
     // WhatsApp and the website chat. The website used to be left out, so a
     // visitor answered once by a colleague who then went quiet was never
-    // answered again by anyone. Telegram the same way.
+    // answered again by anyone. Telegram, Instagram and Messenger the same
+    // way (the six-hour limit is inside Meta's 24-hour reply window).
     const conversations = await prisma.conversation.findMany({
       where: {
         account_id: { in: accounts.map((a) => a.account_id) },
-        channel: { in: ['whatsapp', 'website', 'telegram'] },
+        channel: { in: [...SWEPT_CHANNELS] },
         last_message_at: { gte: oldest, lte: newest },
       },
       select: { id: true, account_id: true, user_id: true, contact_id: true, channel: true },
@@ -90,6 +94,8 @@ async function sweepStaffWaitsRun(now: Date = new Date()): Promise<number> {
 
       const isWebsite = c.channel === 'website'
       const isTelegram = c.channel === 'telegram'
+      const channel: SweptChannel = (SWEPT_CHANNELS as readonly string[]).includes(c.channel ?? '') ? (c.channel as SweptChannel) : 'whatsapp'
+      const isWhatsApp = channel === 'whatsapp'
       // The website chat's own daily ceiling applies here as well.
       if (isWebsite) {
         const limit = await widgetLimitForConversation(c.id)
@@ -104,9 +110,9 @@ async function sweepStaffWaitsRun(now: Date = new Date()): Promise<number> {
           conversationId: c.id,
           contactId: c.contact_id,
           message: text,
-          channel: isWebsite ? 'website' : isTelegram ? 'telegram' : 'whatsapp',
+          channel,
           wasVoice: !isWebsite && !isTelegram && !last.content_text && Boolean(last.transcript),
-          providerMessageId: isWebsite || isTelegram ? undefined : last.message_id ?? undefined,
+          providerMessageId: isWhatsApp ? last.message_id ?? undefined : undefined,
           afterStaffWait: true,
         })
         if (outcome === 'replied' || outcome === 'handed_off') answered++

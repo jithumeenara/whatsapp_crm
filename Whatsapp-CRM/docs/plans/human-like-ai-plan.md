@@ -22,6 +22,8 @@ Today these behaviours exist only on WhatsApp:
   - **Unclear photo.** It still says the photo cannot be read clearly and asks for a clearer one, or for the details typed out. This exists already and stays.
   - **Tests first:** the chat reaches the reader; a non-document photo skips the confirm; a document keeps it; no diagnosis words.
 - **Why no reply was sent.** Instagram and Messenger discard the reason today. Log it the way WhatsApp and Telegram do.
+- **Voice reply on Instagram and Messenger (2026-12-13).** Meta takes audio there only as aac, m4a, wav or mp4 (25 MB), not WhatsApp's OGG. The spoken reply is made as WAV and uploaded with the message, so no public link is opened. If it fails, the words go as text. Whether Instagram shows it as a voice bubble or as an audio file is not in Meta's docs; check on a live chat after the deploy.
+- **The AI steps in for a quiet agent on Instagram and Messenger too (owner, 2026-12-13).** When an agent answered and then went quiet for an hour, the AI answers (`staff-wait-sweep.ts`). That sweep looked only at WhatsApp, website and Telegram, and labelled every other chat "whatsapp". Include Instagram and Messenger (their 6-hour limit is inside Meta's 24-hour window) and pass each chat's real channel, so the handover question, call-back, voice format and logs follow that channel. Test first.
 
 The owner confirmed that ACSTI and Hospital have all channels ticked in AI settings. So the gaps above are code gaps.
 

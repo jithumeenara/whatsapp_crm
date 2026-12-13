@@ -74,6 +74,25 @@ describe('stepping in after a quiet team member', () => {
     expect(h.replied).toEqual([{ conversationId: 'wa1', channel: 'whatsapp' }])
   })
 
+  // Human-like AI plan, part 1 (2026-12-13): Instagram and Messenger were
+  // never swept, so a customer there answered once by a colleague who then
+  // went quiet waited for good — and anything not website/Telegram was
+  // labelled "whatsapp".
+  it('answers Instagram and Messenger on their own channel', async () => {
+    h.conversations = [conv('ig1', 'instagram'), conv('fb1', 'facebook')]
+    expect(await sweepStaffWaits(now)).toBe(2)
+    expect(h.replied).toEqual([
+      { conversationId: 'ig1', channel: 'instagram' },
+      { conversationId: 'fb1', channel: 'facebook' },
+    ])
+  })
+
+  it('answers Telegram as Telegram', async () => {
+    h.conversations = [conv('tg1', 'telegram')]
+    await sweepStaffWaits(now)
+    expect(h.replied).toEqual([{ conversationId: 'tg1', channel: 'telegram' }])
+  })
+
   it('keeps to the website chat\'s daily assistant limit', async () => {
     h.conversations = [conv('web2', 'website')]
     h.repliesToday = 300
