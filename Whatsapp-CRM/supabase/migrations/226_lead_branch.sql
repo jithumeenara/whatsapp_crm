@@ -1,18 +1,18 @@
--- 226: a supervisor's own choice of branch for one lead.
+-- 226: the branch a lead belongs to.
 --
--- Normally a lead's branch is the branch of the WhatsApp number it came in on
--- (migration 225). This column lets a supervisor say "this one belongs to
--- another branch". It wins over the number's branch. Empty means "follow the
--- number"; a lead with neither is "Unassigned". If the branch is removed the
--- column goes back to empty (ON DELETE SET NULL).
---
--- One rule: a lead keeps the branch it was stamped with. History must not move when a number is later given another branch, so a new
--- lead that arrives on a number with a branch gets that branch written into this
--- column at once (a BEFORE INSERT trigger). Leads from before this migration have
--- no such record and keep following their number's current branch. The column
--- therefore holds either the branch a lead arrived in or a supervisor's override;
--- both mean "this lead belongs here". "Use the number's branch" writes the number's current branch.
--- Safe to run twice.
+-- One rule: a lead keeps the branch it was given when it arrived (or the branch
+-- a supervisor chose). Moving a WhatsApp number to another branch later never
+-- moves a lead that already arrived. A new lead that comes in on a number with
+-- a switched-on branch gets that branch written into this column at once (a
+-- BEFORE INSERT trigger); a lead from Instagram, Messenger, a website or a form
+-- has no number, so a supervisor chooses its branch. If the lead's own branch is
+-- switched off, reports count it under its number's current branch, or
+-- Unassigned. Leads from before this migration have an empty column: the first
+-- time a number is given a branch the app stamps its empty leads (see
+-- setNumberBranch), and when a number moves, empty leads are stamped with the
+-- branch they were counted under. "Use the number's branch" writes the number's
+-- current branch. If a branch is removed the column goes back to empty
+-- (ON DELETE SET NULL). Safe to run twice.
 
 ALTER TABLE leads ADD COLUMN IF NOT EXISTS branch_id UUID;
 

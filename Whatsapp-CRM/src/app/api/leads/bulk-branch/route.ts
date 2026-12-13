@@ -44,7 +44,9 @@ export async function POST(req: NextRequest): Promise<Response> {
       meta: { op: branchId ? 'branch_set' : 'branch_cleared', count: rows.length, selected: ids.length, changed: rows.slice(0, 200).map((r) => ({ id: r.id, previous: r.previous })) },
     })
     const updated = rows.length
-    return NextResponse.json({ updated, skipped: ids.length - updated })
+    // Leads that became Unassigned only because they have no WhatsApp number to follow.
+    const unassigned = branchId === null ? rows.filter((r) => r.no_number).length : 0
+    return NextResponse.json({ updated, skipped: ids.length - updated, unassigned })
   } catch (err) {
     const res = toErrorResponse(err)
     if (res.status === 500) {

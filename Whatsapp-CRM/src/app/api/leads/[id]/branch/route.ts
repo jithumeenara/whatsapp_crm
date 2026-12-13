@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { requireRole, toErrorResponse } from '@/lib/auth/account'
+import { assertPageAccess, requireRole, toErrorResponse } from '@/lib/auth/account'
 import { audit, auditCtx } from '@/lib/audit'
 import { isUuid } from '@/lib/uuid'
 import { activeBranch, leadBranch, setLeadsBranch } from '@/lib/branches/store'
@@ -18,10 +18,11 @@ async function load(accountId: string, id: string) {
 export async function GET(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   try {
     const ctx = await requireRole('supervisor')
+    assertPageAccess(ctx, '/leads')
     const { id } = await params
     const b = await load(ctx.accountId, id)
     if (!b) return NextResponse.json({ error: 'Lead not found.' }, { status: 404 })
-    return NextResponse.json({ branch_id: b.own, number_branch_id: b.fromNumber, counted_branch_id: b.counted })
+    return NextResponse.json({ branch_id: b.own, number_branch_id: b.fromNumber, counted_branch_id: b.counted, has_number: b.hasNumber })
   } catch (err) {
     const res = toErrorResponse(err)
     if (res.status === 500) {
@@ -35,6 +36,7 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
 export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   try {
     const ctx = await requireRole('supervisor')
+    assertPageAccess(ctx, '/leads')
     const { id } = await params
     const body = (await req.json().catch(() => null)) as { branch_id?: unknown } | null
     if (!body || !('branch_id' in body)) return NextResponse.json({ error: 'Choose a branch, or none.' }, { status: 400 })
@@ -46,9 +48,10 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
       branchId = b.id
     }
     const rows = await setLeadsBranch(ctx.accountId, [id], branchId)
-    if (rows.length === 0) return NextResponse.json({ error: 'Lead not found.' }, { status: 404 })
+    // Nothing came back: the lead was already in that branch (not a change, so no audit line).
+    if (rows.length === 0) return NextResponse.json({ ok: true, changed: false })
     await audit(auditCtx(req, ctx), { action: 'record.updated', target: { type: 'lead', id }, meta: { fields: ['branch_id'], previous: rows[0].previous } })
-    return NextResponse.json({ ok: true })
+    return NextResponse.json({ ok: true, changed: true })
   } catch (err) {
     const res = toErrorResponse(err)
     if (res.status === 500) {

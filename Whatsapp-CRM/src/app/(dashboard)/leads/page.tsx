@@ -1632,7 +1632,7 @@ function LeadsV2() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ids: [...selectedIds], branch_id: branchId }),
       })
-      const data = (await res.json().catch(() => ({}))) as { updated?: number; skipped?: number }
+      const data = (await res.json().catch(() => ({}))) as { updated?: number; skipped?: number; unassigned?: number }
       const message = bulkBranchMessage(data, branchId === null ? null : name)
       if ((data.updated ?? 0) === 0) toast.info(message)
       else toast.success(message)

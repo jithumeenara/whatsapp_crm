@@ -10,11 +10,13 @@ import { useCallback, useEffect, useRef, useState } from "react"
 import { apiFetch } from "@/lib/api-fetch"
 
 /** The toast after a bulk branch change: plain about what changed. */
-export function bulkBranchMessage(data: { updated?: number; skipped?: number }, name: string | null): string {
+export function bulkBranchMessage(data: { updated?: number; skipped?: number; unassigned?: number }, name: string | null): string {
   const n = data.updated ?? 0
   if (n === 0) return "No leads changed"
   const what = name === null ? `${n} ${n === 1 ? "lead now uses" : "leads now use"} ${n === 1 ? "its" : "their"} number's branch` : `${n} ${n === 1 ? "lead" : "leads"} set to ${name}`
-  return data.skipped ? `${what} — ${data.skipped} skipped` : what
+  const none = data.unassigned ?? 0
+  const tail = name === null && none > 0 ? (none === n ? `; ${none === 1 ? "it has" : "they have"} no number, so ${none === 1 ? "it is" : "they are"} Unassigned` : `; ${none} ${none === 1 ? "has" : "have"} no number, so ${none === 1 ? "it is" : "they are"} Unassigned`) : ""
+  return data.skipped ? `${what}${tail} — ${data.skipped} skipped` : `${what}${tail}`
 }
 
 interface Branch { id: string; name: string; is_active: boolean }

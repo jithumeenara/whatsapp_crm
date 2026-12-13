@@ -39,4 +39,10 @@ describe('lead branch picker', () => {
     await flush()
     expect(el.querySelector('option[value=""]')?.textContent).toMatch(/Use the number's branch/)
   })
+  it('a lead with no WhatsApp number: the empty option says Unassigned', async () => {
+    h.lead = { branch_id: null, number_branch_id: null, counted_branch_id: null, has_number: false } as never
+    act(() => root.render(createElement(LeadBranch, { leadId: 'l' })))
+    await flush()
+    expect(el.querySelector('option[value=""]')?.textContent).toBe('Unassigned')
+  })
 })

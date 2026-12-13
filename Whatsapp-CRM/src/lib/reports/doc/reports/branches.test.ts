@@ -68,7 +68,7 @@ describe('Branch report totals', () => {
     const text = [...(doc.notes ?? []), table.note ?? ''].join(' ')
     expect(text).toMatch(/Instagram, Messenger, website|Instagram, Messenger, your website/i)
     expect(text).toMatch(/choose a branch on the lead|chosen on the lead/i)
-    expect(text).toContain('Each lead stays in the branch of the WhatsApp number it came in on (or the branch a supervisor chose).')
+    expect(text).toContain('Each lead stays in the branch it was given when it arrived, or the branch a supervisor chose. If that branch is switched off, the lead counts under its number\'s current branch, or Unassigned.')
     expect(text).toContain('Leads from Instagram, Messenger, website and forms need a branch chosen on the lead.')
     expect(text).not.toMatch(/Leads before|follow today/)
   })

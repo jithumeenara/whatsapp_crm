@@ -18,6 +18,8 @@ import { Plus, Star, Smartphone, RefreshCw, Loader2, Pencil, Check, X, Cloud, Al
 import { WhatsAppConfig } from './whatsapp-config';
 import { EmbeddedSignupButton } from './embedded-signup-button';
 import { WhatsAppNumberSettingsDialog } from './whatsapp-number-settings-dialog';
+import { earlierLeadsMessage } from '@/lib/branches/text';
+import { useConfirm } from '@/hooks/use-confirm';
 import { BranchesCard, BranchPicker, type BranchItem } from './branches-card';
 import { Button } from '@/components/ui/button';
 import { apiFetch, errorText } from '@/lib/api-fetch';
@@ -97,6 +99,7 @@ export function WhatsAppNumbersManager(props: { defaultConnectMethod?: 'quick' |
   const [branchBusy, setBranchBusy] = useState<string | null>(null);
   const [branchesFailed, setBranchesFailed] = useState(false);
   const branchSeq = useRef(0);
+  const confirm = useConfirm();
 
   const loadBranches = useCallback(async () => {
     const seq = ++branchSeq.current;
@@ -117,6 +120,13 @@ export function WhatsAppNumbersManager(props: { defaultConnectMethod?: 'quick' |
     if (branchBusy) return;
     setBranchBusy(numberId);
     try {
+      // The first branch a number ever gets places its earlier leads in it: say how many, ask first.
+      if (branchId && !numberBranch[numberId]) {
+        const res = await apiFetch(`/api/whatsapp/numbers/${numberId}/branch`, { cache: 'no-store' });
+        const { earlier_leads } = (await res.json()) as { earlier_leads?: number };
+        const line = earlierLeadsMessage(earlier_leads ?? 0, branches.find((b) => b.id === branchId)?.name ?? 'this branch');
+        if (line && !(await confirm({ title: 'Give this number a branch?', description: `${line} Moving the number later will not move them again.`, confirmLabel: 'Place them', variant: 'default' }))) return;
+      }
       await apiFetch(`/api/whatsapp/numbers/${numberId}/branch`, {
         method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ branch_id: branchId }),
       });

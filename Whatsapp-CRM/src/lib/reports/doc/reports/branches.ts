@@ -69,7 +69,7 @@ export async function branchReport(c: ReportContext, canSeeMoney: boolean): Prom
       cell('Total'), cell(num(sum(lines, (l) => l.leads))), cell(num(sum(lines, (l) => l.won))), cell(num(sum(lines, (l) => l.lost))), cell(num(totalCalls), totalCalls),
       ...(canSeeMoney ? [cell(moneyText(totalMoney), moneyIn(totalMoney, cur))] : []),
     ],
-    note: 'Each lead stays in the branch of the WhatsApp number it came in on (or the branch a supervisor chose). Leads from Instagram, Messenger, website and forms need a branch chosen on the lead. Anything without a branch is Unassigned, so the lines add up to your total. Leads and calls are counted when they came in; won and lost when they were closed.',
+    note: 'Each lead stays in the branch it was given when it arrived, or the branch a supervisor chose. If that branch is switched off, the lead counts under its number\'s current branch, or Unassigned. Leads from Instagram, Messenger, website and forms need a branch chosen on the lead. Anything without a branch is Unassigned, so the lines add up to your total. Leads and calls are counted when they came in; won and lost when they were closed.',
   })
   if (shown.some((l) => l.leads > 0)) {
     blocks.push({

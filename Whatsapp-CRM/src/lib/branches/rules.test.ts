@@ -42,3 +42,19 @@ describe('cleanBranchName, more invisible characters', () => {
     expect(cleanBranchName('Café')).toBe('Café')
   })
 })
+
+describe('cleanBranchName, blank-looking characters', () => {
+  it('strips Hangul fillers, combining grapheme joiner, variation selectors and tag characters', () => {
+    expect(cleanBranchName('Ko\u3164chi')).toBe('Kochi')
+    expect(cleanBranchName('Ko\u115f\u1160chi')).toBe('Kochi')
+    expect(cleanBranchName('Ko\uffa0chi')).toBe('Kochi')
+    expect(cleanBranchName('Ko\u034fchi')).toBe('Kochi')
+    expect(cleanBranchName('Ko\ufe0fchi')).toBe('Kochi')
+    expect(cleanBranchName('Ko\u{e0041}\u{e007f}chi')).toBe('Kochi')
+  })
+  it('a name that is only such characters is refused', () => {
+    expect(cleanBranchName('\u3164\u3164')).toBeNull()
+    expect(cleanBranchName('\ufe0f\u034f')).toBeNull()
+    expect(cleanBranchName('\u{e0041}\u{e0042}')).toBeNull()
+  })
+})

@@ -178,9 +178,9 @@ describe.skipIf(!url)('Branch report adds up to the totals', () => {
       }
       const branchOf = async (lid: string) => (await sql.$queryRaw<Array<{ b: string | null }>>`SELECT branch_id::text AS b FROM leads WHERE id = ${lid}::uuid`)[0].b
       const beforeFirst = [await branchOf(L11), await branchOf(L12)]
-      expect(await setNumberBranch(A, W5, B1)).toBe(1) // the number's first branch
+      expect((await setNumberBranch(A, W5, B1)).numbers).toBe(1) // the number's first branch
       const stamped = [await branchOf(L11), await branchOf(L12)]
-      expect(await setNumberBranch(A, 'ffffffff-ffff-4fff-8fff-ffffffffffff', B1)).toBe(0) // not this business's number
+      expect((await setNumberBranch(A, 'ffffffff-ffff-4fff-8fff-ffffffffffff', B1)).numbers).toBe(0) // not this business's number
       await setNumberBranch(A, W5, B2) // the number moves
       const afterMove = [await branchOf(L11), await branchOf(L12)]
       const changed = await setLeadsBranch(A, [L11, L4, L13], null) // "use the number's branch"
@@ -198,6 +198,36 @@ describe.skipIf(!url)('Branch report adds up to the totals', () => {
       expect(rule.nowL13).toBe(B2)
       expect(rule.nowL4).toBeNull() // number without a branch: none
       expect(changed.find((c) => c.id === L11)?.previous).toBe(B1)
+
+      // A number that moves from A to B: its unstamped leads were counted under A, so they stay in A.
+      const [W6, W7, W8] = [id(), id(), id()]
+      const [M1a, M1b, M2a, M3a, M3b] = [id(), id(), id(), id(), id()]
+      for (const [wid, br] of [[W6, null], [W7, null], [W8, null]] as const) {
+        await sql.$executeRaw`INSERT INTO whatsapp_config (id, account_id, user_id, phone_number_id, access_token, branch_id, updated_at) VALUES (${wid}::uuid, ${A}::uuid, ${U}::uuid, ${'zz_' + wid}, 'x', ${br}::uuid, now())`
+      }
+      for (const [lid, wid] of [[M1a, W6], [M1b, W6], [M2a, W7], [M3a, W8], [M3b, W8]] as const) {
+        await sql.$executeRaw`INSERT INTO leads (id, account_id, user_id, title, status, whatsapp_config_id, updated_at) VALUES (${lid}::uuid, ${A}::uuid, ${U}::uuid, 'zz_test', 'new', ${wid}::uuid, now())`
+      }
+      // The old state: the number already had its branch, the leads have no stamp. W7's branch is switched off.
+      await sql.$executeRaw`UPDATE whatsapp_config SET branch_id = ${B1}::uuid WHERE id = ${W6}::uuid`
+      await sql.$executeRaw`UPDATE whatsapp_config SET branch_id = ${B3}::uuid WHERE id = ${W7}::uuid`
+      await setNumberBranch(A, W6, B2)
+      await setNumberBranch(A, W7, B2)
+      expect([await branchOf(M1a), await branchOf(M1b)]).toEqual([B1, B1]) // counted under A before the move: stay in A
+      expect(await branchOf(M2a)).toBeNull() // were Unassigned (A switched off): stay Unassigned
+      // First branch ever: the earlier leads are placed in it, and the answer says how many and which.
+      const first = await setNumberBranch(A, W8, B1)
+      expect(first.numbers).toBe(1)
+      expect(first.previous).toBeNull()
+      expect(first.stamped).toBe(2)
+      expect([...first.ids].sort()).toEqual([M3a, M3b].sort())
+      // A branch that is switched off cannot be given, whatever the caller checked before.
+      expect((await setNumberBranch(A, W8, B3)).numbers).toBe(0)
+      expect(await setLeadsBranch(A, [M3a], B3)).toEqual([])
+      // A lead already in that branch is not counted as changed.
+      expect(await setLeadsBranch(A, [M3a, M3b], B1)).toEqual([])
+      const some = await setLeadsBranch(A, [M3a, M3b], B2)
+      expect(some.map((r) => r.previous)).toEqual([B1, B1])
       throw new Error('ROLLBACK') // nothing is kept
     }, { timeout: 240_000, maxWait: 30_000 }).catch((e: Error) => { if (e.message !== 'ROLLBACK') throw e })
 

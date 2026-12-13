@@ -22,6 +22,7 @@ vi.mock('@/lib/auth/account', () => {
       if (order.indexOf(h.role) < order.indexOf(min)) throw new ForbiddenError('No access')
       return Promise.resolve({ userId: 'u1', accountId: 'acc-1', role: h.role })
     },
+    assertPageAccess: () => {},
     toErrorResponse: (e: { message?: string; status?: number }) => NextResponse.json({ error: String(e?.message) }, { status: e?.status ?? 500 }),
   }
 })
