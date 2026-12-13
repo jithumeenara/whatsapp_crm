@@ -14,8 +14,7 @@ describe('faithfulness is about unsupported claims only', () => {
     expect(supportedReply({ ok: false, issues: [{ kind: 'money', value: '9,999', reason: '' }] }, true)).toBe(false)
   })
 
-  it('a clean reply with the check on is supported (no validation object needed)', () => {
-    expect(supportedReply(null, true)).toBe(true)
+  it('a clean reply with the check on is supported', () => {
     expect(supportedReply({ ok: true, issues: [] }, true)).toBe(true)
   })
 
@@ -68,10 +67,10 @@ describe('rank follows retrieval order within each kind', () => {
       ],
       confidence: 1,
     })
-    expect(items.filter((i) => i.kind === 'doc').map((i) => [i.title, i.rank])).toEqual([['Hours', 1], ['Location', 2]])
+    expect(items.filter((i) => i.kind === 'doc').map((i) => [i.title, i.rank])).toEqual([['Hours', 3], ['Location', 4]])
     expect(rankOf('Where are you', items)).toBe(2)
-    expect(rankOf('Location', items)).toBe(2)
-    expect(rankOf('Hours', items)).toBe(1)
+    expect(rankOf('Location', items)).toBe(4)
+    expect(rankOf('Hours', items)).toBe(3)
   })
 })
 

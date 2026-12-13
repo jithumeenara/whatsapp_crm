@@ -33,7 +33,7 @@ import { normalizeMalayalam } from '../term-bridge'
 import { cleanPhrases, ensureEvalColumns } from './schema'
 import { retrievalSettingsFor } from '../retrieval-settings'
 import { tokensFromGemini } from '../pricing'
-import { buildRunMetrics, caseMetricFor, rankOf, supportedReply, type CaseMetric } from './retrieval-metrics'
+import { buildRunMetrics, caseMetricFor, rankOf, faithfulForTurn, type CaseMetric } from './retrieval-metrics'
 import { retrievedItems, type RetrievedItem } from '../retrieved-items'
 
 /**
@@ -264,7 +264,7 @@ async function runOneCase(args: {
     sourcesUsed,
     retrievalHit: retrievalHit(args.testCase.expected_source, sourcesUsed),
     retrieved,
-    faithful: supportedReply(turn.validation, Boolean(args.aiConfig.response_validation_enabled)),
+    faithful: faithfulForTurn({ reply: turn.reply, validation: turn.validation }, Boolean(args.aiConfig.response_validation_enabled)),
   }
   const latencyMs = Date.now() - startedAt
 

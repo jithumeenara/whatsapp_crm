@@ -3,9 +3,9 @@ import type { SelectedContext } from './knowledge'
 /**
  * What a search brought back, in the order it brought it, for the accuracy
  * tests. A Q&A is named by its question and a document by its title.
- * `rank` is the position within its own kind (the search keeps Q&As and
- * documents in two lists and gives no single score across both), and a
- * document passage counts once however many of its passages came back.
+ * `rank` is the position in the order the model is given them: Q&As first,
+ * then documents (the search keeps two lists and no shared score), and a
+ * document counts once however many of its passages came back.
  */
 export type RetrievedItem = { kind: 'qa' | 'doc'; title: string; rank: number; id?: string }
 
@@ -16,7 +16,7 @@ export function retrievedItems(selected: Pick<SelectedContext, 'qaPairs' | 'docu
     const key = d.sourceId ?? d.title
     if (seen.has(key)) continue
     seen.add(key)
-    out.push({ kind: 'doc', title: d.title, rank: seen.size, ...(d.sourceId ? { id: d.sourceId } : {}) })
+    out.push({ kind: 'doc', title: d.title, rank: selected.qaPairs.length + seen.size, ...(d.sourceId ? { id: d.sourceId } : {}) })
   }
   return out
 }

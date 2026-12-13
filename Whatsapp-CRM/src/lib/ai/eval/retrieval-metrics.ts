@@ -19,17 +19,41 @@
  */
 
 import type { RetrievedItem } from '../retrieved-items'
+import { normalizeMalayalam } from '../term-bridge'
 
 export const RECALL_KS = [1, 3, 5] as const
 
-/** Case, spacing and punctuation ignored; letters of any script kept. */
-function norm(text: string): string {
-  return text.toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim()
+/**
+ * Words of a title: NFC, the app's Malayalam normal form (old and new
+ * chillu spellings, joiners removed -- never turned into spaces), lower
+ * case; anything that is not a letter, mark or digit separates words.
+ */
+function words(text: string): string[] {
+  return normalizeMalayalam(text)
+    .toLowerCase()
+    .split(/[^\p{L}\p{M}\p{N}]+/u)
+    .filter(Boolean)
 }
 
-/** Whole words only: "price" is in "Price list 2026" and not in "Surprise". */
-function sameSource(want: string, title: string): boolean {
-  return ` ${norm(title)} `.includes(` ${want} `)
+/** Same word, or the same word with a plain ending: "fee" / "fees", "address" / "addresses",
+ *  and in other scripts a stem of at least 3 letters ("ഫീസ്" in "ഫീസിൽ"). Not a stemmer: "price" is not "surprise". */
+function sameWord(a: string, b: string): boolean {
+  if (a === b) return true
+  const [short, long] = a.length <= b.length ? [a, b] : [b, a]
+  if (/^[a-z0-9]+$/.test(short)) return long === short + 's' || long === short + 'es'
+  // The word's last sign (anusvara, virama, final chillu) gives way to an
+  // ending, so the stem is compared without it: "സമയം" in "സമയത്തിൽ".
+  const stem = short.replace(/[\u0D02\u0D4D\u0D7A-\u0D7F]$/u, '')
+  return Array.from(stem).length >= 3 && long.startsWith(stem)
+}
+
+/** Whole words, in order: "price" is in "Price list 2026" and not in "Surprise". */
+function sameSource(want: string[], title: string): boolean {
+  const have = words(title)
+  for (let i = 0; i + want.length <= have.length; i++) {
+    if (want.every((w, j) => sameWord(w, have[i + j]))) return true
+  }
+  return false
 }
 
 /**
@@ -39,13 +63,13 @@ function sameSource(want: string, title: string): boolean {
  * best rank wins.
  */
 export function rankOf(expectedSource: string | null | undefined, sources: ReadonlyArray<string | RetrievedItem>): number | null {
-  const want = norm(expectedSource ?? '')
-  if (!want) return null
+  const want = words(expectedSource ?? '')
+  if (want.length === 0) return null
   let best: number | null = null
   sources.forEach((s, i) => {
     const title = typeof s === 'string' ? s : s.title
     const rank = typeof s === 'string' ? i + 1 : s.rank
-    const byId = typeof s !== 'string' && s.id ? norm(s.id) === want : false
+    const byId = typeof s !== 'string' && s.id ? words(s.id).join(' ') === want.join(' ') : false
     if ((byId || sameSource(want, title)) && (best === null || rank < best)) best = rank
   })
   return best
@@ -59,7 +83,7 @@ export type RetrievalCase = {
 }
 
 export function retrievalCase(expectedSource: string | null | undefined, sourcesUsed: ReadonlyArray<string | RetrievedItem>): RetrievalCase {
-  return { scored: norm(expectedSource ?? '') !== '', rank: rankOf(expectedSource, sourcesUsed) }
+  return { scored: words(expectedSource ?? '').length > 0, rank: rankOf(expectedSource, sourcesUsed) }
 }
 
 export type RetrievalSummary = {
@@ -100,8 +124,18 @@ export function faithfulOf(validation: { ok: boolean } | null | undefined): bool
  * counted as faithful or unfaithful.
  */
 export function supportedReply(validation: { ok?: boolean; issues: ReadonlyArray<{ kind: string; [k: string]: unknown }> } | null | undefined, checkRan: boolean): boolean | null {
-  if (!checkRan) return null
+  if (!checkRan || !validation) return null
   return !(validation?.issues ?? []).some((i) => i.kind !== 'blocked_phrase' && i.kind !== 'price')
+}
+
+/**
+ * One turn's faithfulness: measured only when the turn produced a reply and
+ * the support check ran on it. A hand-off, safety stop or failed generation
+ * has no reply and no check, so it is not counted as "fully backed".
+ */
+export function faithfulForTurn(turn: { reply: string | null; validation: Parameters<typeof supportedReply>[0] }, checkRan: boolean): boolean | null {
+  if (!turn.reply || !turn.reply.trim()) return null
+  return supportedReply(turn.validation, checkRan)
 }
 
 export function faithfulnessRate(flags: ReadonlyArray<boolean | null>): { measured: number; rate: number | null } {

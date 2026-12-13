@@ -241,7 +241,9 @@ export function EvalTab({ configured }: { configured: boolean }) {
     previous && previous.total > 0 ? Math.round((previous.passed / previous.total) * 100) : null;
   const delta = passRate !== null && previousRate !== null ? passRate - previousRate : null;
 
-  const m = latest?.settings_snapshot?.metrics;
+  // Runs saved before the case count was recorded used older definitions of
+  // rank and of "fully backed", so their figures are not shown.
+  const m = latest?.settings_snapshot?.metrics?.cases != null ? latest.settings_snapshot.metrics : undefined;
   const foundFirst = m?.retrieval?.recall?.at_1;
   const top3 = m?.retrieval?.recall?.at_3;
   const faithRate = m?.faithfulness?.rate;

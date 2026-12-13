@@ -160,6 +160,9 @@ export async function POST(req: Request) {
     }
 
     case 'create_case': {
+      if (body.question !== undefined && typeof body.question !== 'string') {
+        return NextResponse.json({ error: 'The question must be text.' }, { status: 400 })
+      }
       const question = body.question?.trim()
       if (!question) return NextResponse.json({ error: 'A test case needs a question.' }, { status: 400 })
       const created = await prisma.aiEvalCase.create({
@@ -181,6 +184,10 @@ export async function POST(req: Request) {
     }
 
     case 'update_case': {
+      if (!isUuid(body.id)) return NextResponse.json({ error: 'Test case not found.' }, { status: 404 })
+      if (body.question !== undefined && typeof body.question !== 'string') {
+        return NextResponse.json({ error: 'The question must be text.' }, { status: 400 })
+      }
       // Scoped by ai_config_id as well as id, so an id from another
       // account cannot be updated even if one were guessed.
       const updated = await prisma.aiEvalCase.updateMany({
@@ -208,6 +215,7 @@ export async function POST(req: Request) {
     }
 
     case 'delete_case': {
+      if (!isUuid(body.id)) return NextResponse.json({ error: 'Test case not found.' }, { status: 404 })
       const deleted = await prisma.aiEvalCase.deleteMany({
         where: { id: body.id, ai_config_id: aiConfig.id },
       })
