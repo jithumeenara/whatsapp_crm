@@ -15,6 +15,12 @@ Today these behaviours exist only on WhatsApp:
   - Telegram transcribes voice already, but it never answers with a voice note and never reads photos.
 - **Ask before handing over.** "Shall I connect you?" with Yes and No. Today this is WhatsApp only. Use each channel's quick replies; where a channel has none, fall back to typed yes or no.
 - **Registration from a photo.** Today WhatsApp only. Extend it to the other channels.
+- **A photo is understood with the chat before it (owner, 2026-12-13).** Any business. Done after registration from a photo, before the voice reply.
+  - **The chat is part of the reading.** The photo reader is given the last few messages, from both the customer and the assistant, so it knows what the photo is for. For example: "the scar on my face I want removed", then a face photo; "my leg X-ray", then an X-ray; "my keyboard is cracked and I need Windows reinstalled", then the laptop. Today it sees only the caption and a few words used to pick the language.
+  - **No "is this right?" for a photo that is not a document.** A face, an injury or a damaged product gets a direct reply that ties it to the chat and offers the next step, such as an appointment, a visit or a repair. Documents still get the Yes or No check: prescriptions, bills, reports, forms and IDs. A wrong number in a document matters.
+  - **Never a diagnosis.** It never says there is a fracture or that surgery is needed. It points to the right doctor or expert from the business's own knowledge.
+  - **Unclear photo.** It still says the photo cannot be read clearly and asks for a clearer one, or for the details typed out. This exists already and stays.
+  - **Tests first:** the chat reaches the reader; a non-document photo skips the confirm; a document keeps it; no diagnosis words.
 - **Why no reply was sent.** Instagram and Messenger discard the reason today. Log it the way WhatsApp and Telegram do.
 
 The owner confirmed that ACSTI and Hospital have all channels ticked in AI settings. So the gaps above are code gaps.
