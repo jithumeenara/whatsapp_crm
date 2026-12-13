@@ -4,7 +4,8 @@ import { prisma } from '@/lib/db'
 import { requirePageAccess, toErrorResponse } from '@/lib/auth/account'
 import { audit, auditCtx } from '@/lib/audit'
 import { cleanQa, createQaEntry, QaInputError } from '@/lib/ai/knowledge-insights/qa'
-import { looksPersonal } from '@/lib/ai/knowledge-insights/mask'
+import { personalProblem } from '@/lib/ai/knowledge-insights/mask'
+import { loadOwnContacts } from '@/lib/ai/knowledge-insights/own-contacts'
 import { isUuid } from '@/lib/uuid'
 
 /**
@@ -44,9 +45,9 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
     const qa = cleanQa(body.question ?? row.question, body.answer ?? row.answer)
     // The edited text may carry personal details the masking never saw: refuse before the claim,
     // so the suggestion stays pending.
-    if (looksPersonal(qa.question) || looksPersonal(qa.answer)) {
-      return NextResponse.json({ error: 'Remove names, phone numbers and e-mail addresses first.' }, { status: 400 })
-    }
+    // The mask placeholders and the business's own contact details are not personal data.
+    const problem = personalProblem(`${qa.question}\n${qa.answer}`, [], await loadOwnContacts(ctx.accountId))
+    if (problem) return NextResponse.json({ error: problem }, { status: 400 })
     const claimed = await prisma.$executeRaw(Prisma.sql`
       UPDATE knowledge_qa_suggestions SET status = 'approved', decided_by = ${ctx.userId}::uuid, decided_at = now()
       WHERE id = ${id}::uuid AND account_id = ${ctx.accountId}::uuid AND status = 'pending'

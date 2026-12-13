@@ -197,3 +197,58 @@ export function maskForDisplay(text: string, max = 200): string {
   const masked = maskPersonalData(text).replace(/\s+/g, ' ').trim()
   return masked.length > max ? `${masked.slice(0, max - 1)}…` : masked
 }
+
+/** The business's own phone numbers (digits only) and e-mail addresses (lower case): not personal data. */
+export interface OwnContacts { phones: string[]; emails: string[] }
+
+const MASK_TOKENS = /\[(?:name|phone|email|amount|date|code|link)\]/g
+const EMAIL_RE = /[^\s@]+@[^\s@]+\.[^\s@]+/g
+
+const sameNumber = (a: string, b: string) => {
+  const x = a.slice(-10)
+  const y = b.slice(-10)
+  return x.length >= 7 && x === y
+}
+
+function maskedPhone(run: string): string {
+  const d = run.replace(/\D/g, '')
+  return d.length <= 5 ? 'x'.repeat(d.length) : `${d.slice(0, 2)}${'x'.repeat(d.length - 5)}${d.slice(-3)}`
+}
+function maskedEmail(e: string): string {
+  const at = e.lastIndexOf('@')
+  return `${e.slice(0, 1)}***${e.slice(at)}`
+}
+
+/**
+ * What in a text still looks personal, for a person who is about to approve
+ * it. The placeholders the masking writes and the business's own phone
+ * numbers and e-mail addresses are not personal data. Null when clean;
+ * otherwise a plain sentence: it names (masked) the one thing found, or
+ * stays general when there are several.
+ */
+export function personalProblem(text: string, names: string[] = [], own: OwnContacts = { phones: [], emails: [] }): string | null {
+  let plain = asciiDigits(text).replace(MASK_TOKENS, ' ')
+  const ownEmails = new Set(own.emails.map((e) => e.toLowerCase()))
+  const emails: string[] = []
+  plain = plain.replace(EMAIL_RE, (m) => {
+    const clean = m.replace(/[.,;:!?)\]'"]+$/, '') // punctuation after the address is not part of it
+    if (ownEmails.has(clean.toLowerCase())) return ' '
+    emails.push(clean)
+    return m
+  })
+  const phones: string[] = []
+  plain = plain.replace(PHONE_RUN, (run) => {
+    if (maskPhoneRun(run) === run) return run
+    const digits = run.replace(/\D/g, '')
+    if (own.phones.some((p) => sameNumber(digits, p))) return ' '
+    phones.push(run)
+    return run
+  })
+  const other = emails.length === 0 && phones.length === 0 && looksPersonal(plain, names)
+  const general = 'Remove names, phone numbers and e-mail addresses first.'
+  if (other) return general
+  if (emails.length + phones.length === 0) return null
+  if (emails.length === 1 && phones.length === 0) return `Remove the e-mail address ${maskedEmail(emails[0])} first.`
+  if (phones.length === 1 && emails.length === 0) return `Remove the phone number ${maskedPhone(phones[0])} first.`
+  return general
+}

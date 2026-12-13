@@ -20,7 +20,8 @@ import { audit, auditCtx } from '@/lib/audit'
 import { accuracyRulesFor, checkAccuracyRules } from '@/lib/ai/accuracy-rules'
 import { cleanQa, MAX_QUESTION } from '@/lib/ai/knowledge-insights/qa'
 import { queueOwnerAnswerSuggestion } from '@/lib/ai/knowledge-insights/owner-suggestion'
-import { looksPersonal, maskPersonalData, nameWords } from '@/lib/ai/knowledge-insights/mask'
+import { loadOwnContacts } from '@/lib/ai/knowledge-insights/own-contacts'
+import { personalProblem, maskPersonalData, nameWords } from '@/lib/ai/knowledge-insights/mask'
 import type { AnswerResult, DecisionActor, DecisionCore, OptionKey } from './contract'
 import { buildAsk, roleMayAnswer, roleOf, withSnooze } from './ask'
 import { markDecided } from './delivery'
@@ -282,7 +283,7 @@ async function sendReply(row: DecisionRow, q: StoredQuestion, actor: DecisionAct
     // Personal details never go to the review list: the customer's name and numbers are masked in the question, and an answer that carries any is not queued.
     const names = nameWords(q.fields.find((x) => /^(customer|lead)$/i.test(x.label))?.value)
     const asked = maskPersonalData(q.customer_question ?? '', names).slice(0, MAX_QUESTION)
-    if (looksPersonal(text, names)) {
+    if (personalProblem(text, names, await loadOwnContacts(accountId))) {
       saved = 'personal'
     } else if (asked) {
       const qa = cleanQa(asked, text)
