@@ -10,11 +10,13 @@ const TOKEN = 'x'.repeat(40)
 const h = vi.hoisted(() => ({
   created: [] as Array<Record<string, unknown>>,
   confirm: [] as Array<Record<string, unknown>>,
+  pdfClaims: [] as Array<Record<string, unknown>>,
   languages: { main: 'en', extra: ['hi', 'ta'] } as unknown,
 }))
 
 vi.mock('@/lib/data-store/schema', () => ({ ensureDataStoreColumns: () => Promise.resolve() }))
 vi.mock('@/lib/data-store/record-events', () => ({ afterRecordCreated: () => {} }))
+vi.mock('@/lib/data-store/confirmation-link', () => ({ PDF_LINK_TTL_MS: 3600000, signPdfLink: (_t: string, c: Record<string, unknown>) => { h.pdfClaims.push(c); return 'signed' } }))
 vi.mock('@/lib/data-store/form-confirm', () => ({ sendFormConfirmations: (a: Record<string, unknown>) => { h.confirm.push(a); return Promise.resolve() } }))
 vi.mock('@/lib/data-store/public-form-server', () => ({
   FORM_TOKEN: /^[A-Za-z0-9_-]{20,80}$/,
@@ -40,7 +42,7 @@ vi.mock('@/lib/data-store/public-form-server', () => ({
         },
         confirm_submitter: { template: 'reg', phone_key: '', params: ['field:programme'] },
         confirm_person: null,
-        confirm_page: { enabled: true, title: null, summary_keys: [], person_keys: [], show_time: true, allow_print: true, ref_prefix: null },
+        confirm_page: { enabled: true, title: null, summary_keys: [], person_keys: [], show_time: true, allow_print: true, allow_pdf: true, ref_prefix: null },
       },
     }),
 }))
@@ -73,6 +75,7 @@ beforeEach(() => {
   __resetRateLimitForTests()
   h.created = []
   h.confirm = []
+  h.pdfClaims = []
   h.languages = { main: 'en', extra: ['hi', 'ta'] }
 })
 
@@ -105,5 +108,17 @@ describe('the language the submitter used', () => {
   it('not text at all is ignored', async () => {
     await send({ lang: { x: 1 } })
     expect(h.created[0].form_lang).toBe('en')
+  })
+})
+
+describe('one language everywhere, however the browser spells it', () => {
+  it.each(['HI', 'hi-IN', 'hi_IN'])('"%s" gives the same language on the row, the confirmation and the PDF link', async (spelled) => {
+    const res = await send({ lang: spelled })
+    expect(res.status).toBe(200)
+
+    expect(h.created[0].form_lang).toBe('hi')
+    expect(h.confirm[0].lang).toBe('hi')
+    expect(h.confirm[0].copy).toEqual({ 'opt:programme:Leadership': 'नेतृत्व' })
+    expect(h.pdfClaims[0]?.lang).toBe('hi')
   })
 })

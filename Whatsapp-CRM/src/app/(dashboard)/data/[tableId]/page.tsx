@@ -37,6 +37,7 @@ import { RecordDetailModal } from "@/components/data/record-detail-modal"
 import { AiRegistrationToggle } from "@/components/data/ai-registration-toggle"
 import { RecordFilters } from "@/components/data/record-filters"
 import { BatchEditPanel } from "@/components/data/batch-edit-panel"
+import { apiFetch } from "@/lib/api-fetch"
 import { isUuid } from "@/lib/uuid"
 import { applyFilters, activeFilterCount, filterableFields, optionsFor, type FilterMap } from "@/lib/data-store/filters"
 import { ConfirmDialog } from "@/components/ui/confirm-dialog"
@@ -244,6 +245,24 @@ export default function DataTablePage() {
   // "Show this group": the people sent together in one form submission.
   const [batchFilter, setBatchFilter] = useState<string | null>(null)
   const [batchOpen, setBatchOpen] = useState(false)
+  // How many people the server says are in the group (null = not known yet).
+  const [batchCount, setBatchCount] = useState<number | null>(null)
+  useEffect(() => {
+    setBatchCount(null)
+    if (!batchFilter) return
+    let cancelled = false
+    ;(async () => {
+      try {
+        const res = await apiFetch(`/api/data-tables/${tableId}/batches/${batchFilter}`)
+        const body = (await res.json()) as { records?: unknown[] }
+        if (!cancelled) setBatchCount(Array.isArray(body.records) ? body.records.length : null)
+      } catch (err) {
+        console.error("[data] group size failed", err)
+      }
+    })()
+    return () => { cancelled = true }
+  }, [tableId, batchFilter, batchOpen])
+
   const [sort, setSort] = useState<Sort>(null)
   const [prefs, setPrefs] = useState<ViewPrefs>({ hidden: [], density: "comfortable", pageSize: 25, view: "table" })
   const [page, setPage] = useState(1)
@@ -910,7 +929,7 @@ export default function DataTablePage() {
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-t border-slate-100 bg-primary/5 px-4 py-2 sm:px-6">
             <Users className="h-4 w-4 shrink-0 text-primary" aria-hidden />
             <span className="min-w-0 flex-1 text-[12.5px] text-slate-700">
-              Showing one group: <span className="tabular-nums font-medium">{searched.length}</span> {searched.length === 1 ? "person" : "people"} sent together
+              Showing one group: <span className="tabular-nums font-medium">{batchCount ?? searched.length}</span> {(batchCount ?? searched.length) === 1 ? "person" : "people"} sent together{batchCount !== null && searched.length < batchCount ? `. ${searched.length} shown here; the rest are not in the loaded rows or are filtered out.` : ""}
             </span>
             {!!accountRole && hasMinRole(accountRole, "agent") && (
               <button type="button" onClick={() => setBatchOpen(true)}
@@ -963,7 +982,7 @@ export default function DataTablePage() {
             <EmptyState
               icon={<Search className="h-6 w-6" />}
               title="Nothing matches"
-              text="No record fits this search and these filters."
+              text={batchFilter && batchCount ? "This group is not in the loaded rows or is filtered out. Open Edit whole group to see everyone in it." : "No record fits this search and these filters."}
               action={activeFilters > 0 || sourceFilter || batchFilter ? "Clear search and filters" : "Clear search"}
               onAction={() => { setSearch(""); setFilters({}); setSourceFilter(""); setBatchFilter(null) }}
             />

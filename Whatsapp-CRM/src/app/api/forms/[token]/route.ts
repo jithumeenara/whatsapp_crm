@@ -6,7 +6,6 @@ import { clientIpKey } from '@/lib/net/client-ip'
 import { displayRef, formState } from '@/lib/data-store/public-form'
 import { makeRef } from '@/lib/verify/sheet-verify-link'
 import { PDF_LINK_TTL_MS, signPdfLink } from '@/lib/data-store/confirmation-link'
-import { langFor } from '@/lib/data-store/confirmation-server'
 import {
   FORM_TOKEN,
   checkRenderTicket,
@@ -18,7 +17,7 @@ import {
 import { afterRecordCreated } from '@/lib/data-store/record-events'
 import { batchDuplicates, groupActive, isSensitiveQuestion, personNameKey, splitSubmission } from '@/lib/data-store/form-group'
 import { sendFormConfirmations } from '@/lib/data-store/form-confirm'
-import { formLangList, isFormLang, LEGACY_LANGUAGES, liveCopy, type FormLang } from '@/lib/data-store/form-i18n'
+import { LEGACY_LANGUAGES, liveCopy, pickLang, type FormLang } from '@/lib/data-store/form-i18n'
 import { randomUUID } from 'crypto'
 import { ensureDataStoreColumns } from '@/lib/data-store/schema'
 import { publicFormSubmitted } from '@/lib/audit/actors'
@@ -218,8 +217,9 @@ export async function POST(req: Request, { params }: { params: Promise<{ token: 
 
     // The language the form was read in: only one this form offers, else
     // its main one. Saved on each row, and the confirmation follows it.
+    // Older stored forms may have no language settings yet.
     const offered = form.config.languages ?? LEGACY_LANGUAGES
-    const lang: FormLang = isFormLang(body.lang) && formLangList(offered).includes(body.lang) ? body.lang : offered.main
+    const lang: FormLang = pickLang(offered, [typeof body.lang === 'string' ? body.lang : null])
 
     // A group is saved whole or not at all, and once (the unique batch index).
     let created
@@ -274,6 +274,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ token: 
       sender: ip,
       sensitive: new Set(form.fields.filter(isSensitiveQuestion).map((f) => f.key)),
       lang,
+      mainLang: offered.main,
       // The business's own words in that language; stale ones are left out.
       copy: lang === offered.main ? {} : liveCopy(form.config.copy ?? {}, lang, publicFormSources(form), offered.main),
     })
@@ -281,7 +282,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ token: 
     // A signed link, good for an hour, to the PDF of this confirmation: only when the business switched it on.
     const cp = form.config.confirm_page
     const pdf = cp.enabled && cp.allow_pdf
-      ? `/api/forms/${token}/pdf?t=${encodeURIComponent(signPdfLink(token, { rid: created[0].id, ref: publicRef, exp: Date.now() + PDF_LINK_TTL_MS, lang: langFor(form, body.lang), masked: false }))}`
+      ? `/api/forms/${token}/pdf?t=${encodeURIComponent(signPdfLink(token, { rid: created[0].id, ref: publicRef, exp: Date.now() + PDF_LINK_TTL_MS, lang, masked: false }))}`
       : null
     return reply({ ok: true, message: success, reference, submitted_at: created[0].created_at.toISOString(), count: rows.length, pdf })
   } catch (err) {

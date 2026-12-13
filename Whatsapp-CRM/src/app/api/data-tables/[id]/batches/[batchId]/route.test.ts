@@ -10,6 +10,9 @@ const h = vi.hoisted(() => ({
   updated: 0,
   executed: [] as unknown[][],
   findManyWhere: null as unknown,
+  findManyTakes: [] as unknown[],
+  fields: null as null | Array<Record<string, unknown>>,
+  fieldSelect: null as null | Record<string, boolean>,
   tableWhere: null as unknown,
   audits: [] as unknown[],
 }))
@@ -26,15 +29,15 @@ vi.mock('@/lib/db', () => ({
   prisma: {
     dataTable: { findFirst: (a: { where: unknown }) => { h.tableWhere = a.where; return Promise.resolve(h.table) } },
     dataField: {
-      findMany: () => Promise.resolve([
+      findMany: (a: { select?: Record<string, boolean> }) => { h.fieldSelect = a?.select ?? null; return Promise.resolve(h.fields ?? [
         { field_key: 'programme', label: 'Programme', field_type: 'select' },
         { field_key: 'status', label: 'Status', field_type: 'select' },
         { field_key: 'name', label: 'Name', field_type: 'text' },
         { field_key: 'aadhaar_no', label: 'ID number', field_type: 'text' },
-      ]),
+      ]) },
     },
     dataRecord: {
-      findMany: (a: { where: unknown }) => { h.findManyWhere = a.where; return Promise.resolve(h.rows) },
+      findMany: (a: { where: unknown; take?: number }) => { h.findManyWhere = a.where; h.findManyTakes.push(a.take); return Promise.resolve(h.rows) },
     },
     $executeRaw: (...args: unknown[]) => { h.executed.push(args); return Promise.resolve(h.updated) },
   },
@@ -57,6 +60,8 @@ beforeEach(() => {
   h.executed = []
   h.audits = []
   h.findManyWhere = null
+  h.findManyTakes = []
+  h.fields = null
   h.tableWhere = null
 })
 
@@ -115,8 +120,54 @@ describe('one group of a public form, edited together', () => {
     expect(h.executed).toHaveLength(0)
   })
 
+  it('once group sign-up is switched off, nothing (not even a name) can be changed for everyone', async () => {
+    h.table = { id: 't', name: 'Registrations', form_config: { group: { enabled: false, label: 'Participant', person_keys: ['name'], min: 1, max: 10 } } }
+    expect((await patch({ values: { name: 'Same for all' } })).status).toBe(400)
+    expect(h.executed).toHaveLength(0)
+    const body = await (await GET(new Request('http://x'), ctx())).json()
+    expect(body.editable).toEqual([])
+    h.table = { id: 't', name: 'Registrations', form_config: {} }
+    expect((await patch({ values: { name: 'Same for all' } })).status).toBe(400)
+    expect(h.executed).toHaveLength(0)
+  })
+
   it('answers 404 when the group has no rows in this table', async () => {
     h.updated = 0
     expect((await patch({ values: { status: 'x' } })).status).toBe(404)
+  })
+})
+
+describe('the rows read back after a change', () => {
+  it('are not cut short: every updated row gets its webhook', async () => {
+    h.updated = 150
+    await patch({ values: { status: 'confirmed' } })
+    const take = h.findManyTakes[0]
+    expect(take === undefined || (take as number) >= 150).toBe(true)
+  })
+})
+
+describe('values are checked against the field type and options', () => {
+  beforeEach(() => {
+    h.fields = [
+      { field_key: 'mode', label: 'Mode', field_type: 'select', options: { select_items: [{ label: 'Online', value: 'online' }] } },
+      { field_key: 'places', label: 'Places', field_type: 'number', options: null },
+      { field_key: 'name', label: 'Name', field_type: 'text', options: null },
+    ]
+  })
+  it('refuses a choice that is not one of the field’s options', async () => {
+    expect((await patch({ values: { mode: 'hybrid' } })).status).toBe(400)
+    expect(h.executed).toHaveLength(0)
+  })
+  it('refuses a number that is not a number, and saves a real one', async () => {
+    expect((await patch({ values: { places: 'lots' } })).status).toBe(400)
+    const ok = await patch({ values: { places: '12', mode: 'online' } }); expect(await ok.json()).toMatchObject({ updated: 2 })
+    expect(String((h.executed[0][0] as { values: unknown[] }).values[0])).toContain('"places":12')
+  })
+})
+
+describe('the options are loaded so choices can be checked', () => {
+  it('asks the database for each field’s options', async () => {
+    await GET(new Request('http://x'), ctx())
+    expect(h.fieldSelect).toMatchObject({ options: true })
   })
 })

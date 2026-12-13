@@ -5,6 +5,7 @@ import { dataStoreMember, rowRank } from '@/lib/data-store/access'
 import { isUuid } from '@/lib/uuid'
 import { parseFormConfig } from '@/lib/data-store/public-form'
 import { cleanBatchPatch, sharedEditableFields, withoutSensitive } from '@/lib/data-store/batch-edit'
+import { groupActive } from '@/lib/data-store/form-group'
 import { checkRecordData } from '@/lib/data-store/record-data'
 import { scheduleKnowledgeRefresh } from '@/lib/ai/knowledge-refresh'
 import { afterRecordsChanged } from '@/lib/data-store/record-events'
@@ -22,6 +23,9 @@ import { audit, auditCtx } from '@/lib/audit'
  * on the form (not per person, not sensitive) are accepted, copied one by one.
  */
 
+/** A group is at most GROUP_HARD_MAX (50) people; the reads allow far more so the UPDATE and what is read back always cover the same rows. */
+const BATCH_ROWS_MAX = 1000
+
 type Params = { params: Promise<{ id: string; batchId: string }> }
 
 async function load(method: string, tableId: string, batchId: string) {
@@ -36,10 +40,12 @@ async function load(method: string, tableId: string, batchId: string) {
   if (!table) return { ok: false as const, status: 404, body: { error: 'Table not found.' } }
   const fields = await prisma.dataField.findMany({
     where: { table_id: tableId, account_id: ctx.accountId },
-    select: { field_key: true, label: true, field_type: true },
+    select: { field_key: true, label: true, field_type: true, options: true },
   })
   const config = parseFormConfig(table.form_config, fields.map((f) => f.field_key))
-  const editable = sharedEditableFields(fields, config.group?.person_keys ?? [])
+  // Group sign-up switched off: no row is known to be "asked once", so
+  // nothing is changed for everyone (a name would overwrite every person).
+  const editable = groupActive(config.group) ? sharedEditableFields(fields, config.group.person_keys) : []
   return { ok: true as const, ctx, table, fields, editable }
 }
 
@@ -51,7 +57,7 @@ export async function GET(req: Request, { params }: Params) {
     const rows = await prisma.dataRecord.findMany({
       where: { account_id: g.ctx.accountId, table_id: tableId, batch_id: batchId },
       orderBy: { batch_index: 'asc' },
-      take: 100,
+      take: BATCH_ROWS_MAX,
       select: { id: true, batch_index: true, data: true, created_at: true, updated_at: true },
     })
     return NextResponse.json({
@@ -94,7 +100,7 @@ export async function PATCH(req: Request, { params }: Params) {
     const rows = await prisma.dataRecord.findMany({
       where: { account_id: g.ctx.accountId, table_id: tableId, batch_id: batchId },
       orderBy: { batch_index: 'asc' },
-      take: 100,
+      take: BATCH_ROWS_MAX,
       select: { id: true, batch_index: true, data: true, created_at: true, updated_at: true },
     })
     for (const r of rows) {

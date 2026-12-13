@@ -562,7 +562,6 @@ export function PublicFormView(props: Props) {
           ticket: props.ticket,
           lang,
           consent,
-          lang,
           website: honeypot,
           ...(props.personal ? { c: props.personal } : {}),
         }),

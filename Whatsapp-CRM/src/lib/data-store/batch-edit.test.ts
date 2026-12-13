@@ -82,3 +82,59 @@ describe('what a group answer may show', () => {
     expect(out).toEqual({ name: 'Anu', programme: 'A' })
   })
 })
+
+describe('values are checked against the field type', () => {
+  const opt = (value: string) => ({ label: value, value })
+  const typedFields = [
+    { field_key: 'seats', label: 'Seats', field_type: 'number', options: null },
+    { field_key: 'paid', label: 'Paid', field_type: 'boolean', options: null },
+    { field_key: 'mode', label: 'Mode', field_type: 'select', options: { select_items: [opt('online'), opt('offline')] } },
+    { field_key: 'legacy', label: 'Legacy', field_type: 'radio', options: [opt('a'), opt('b')] },
+    { field_key: 'live', label: 'Live', field_type: 'select', options: { source_table_id: 'x', source_field_key: 'y' } },
+    { field_key: 'start', label: 'Start', field_type: 'date', options: null },
+    { field_key: 'contact', label: 'Contact email', field_type: 'email', options: null },
+    { field_key: 'owner', label: 'Owner', field_type: 'relation', options: null },
+    { field_key: 'tags', label: 'Tags', field_type: 'multiselect', options: { select_items: [opt('a')] } },
+  ]
+
+  it('offers only types it can check', () => {
+    const keys = sharedEditableFields(typedFields, []).map((f) => f.field_key)
+    expect(keys).toEqual(['seats', 'paid', 'mode', 'legacy', 'live'])
+  })
+
+  const editable = sharedEditableFields(typedFields, [])
+  const clean = (v: Record<string, unknown>) => cleanBatchPatch(v, editable)
+
+  it('number: text digits become a number, junk is refused, empty clears', () => {
+    expect(clean({ seats: '5' })).toEqual({ ok: true, patch: { seats: 5 } })
+    expect(clean({ seats: 7 })).toEqual({ ok: true, patch: { seats: 7 } })
+    expect(clean({ seats: 'abc' }).ok).toBe(false)
+    expect(clean({ seats: '5 people' }).ok).toBe(false)
+    expect(clean({ seats: '' })).toEqual({ ok: true, patch: { seats: '' } })
+  })
+
+  it('boolean: a real true/false, never a stray string', () => {
+    expect(clean({ paid: true })).toEqual({ ok: true, patch: { paid: true } })
+    expect(clean({ paid: 'false' })).toEqual({ ok: true, patch: { paid: false } })
+    expect(clean({ paid: 'maybe' }).ok).toBe(false)
+    expect(clean({ paid: 1 }).ok).toBe(false)
+  })
+
+  it('select and radio: must be one of the field’s options (either storage format)', () => {
+    expect(clean({ mode: 'online' })).toEqual({ ok: true, patch: { mode: 'online' } })
+    expect(clean({ mode: 'hybrid' }).ok).toBe(false)
+    expect(clean({ legacy: 'b' }).ok).toBe(true)
+    expect(clean({ legacy: 'c' }).ok).toBe(false)
+    expect(clean({ mode: '' })).toEqual({ ok: true, patch: { mode: '' } })
+    expect(clean({ mode: ['online'] }).ok).toBe(false)
+  })
+
+  it('a choice from another table’s live list cannot be checked here, so only clearing it is allowed', () => {
+    expect(clean({ live: 'anything' }).ok).toBe(false)
+    expect(clean({ live: '' }).ok).toBe(true)
+  })
+
+  it('refuses date, email, relation and multiselect fields by name', () => {
+    for (const k of ['start', 'contact', 'owner', 'tags']) expect(cleanBatchPatch({ [k]: 'x' }, editable).ok).toBe(false)
+  })
+})

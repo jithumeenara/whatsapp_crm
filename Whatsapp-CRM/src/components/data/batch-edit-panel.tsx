@@ -97,7 +97,7 @@ export function BatchEditPanel({ tableId, batchId, fields, onClose, onSaved }: {
     }
   }
 
-  const shown = editable.filter((e) => e.field_type !== "multiselect")
+  const shown = [...editable]
   // A status question first: it is what staff change most.
   shown.sort((a, b) => Number(/status/i.test(b.field_key)) - Number(/status/i.test(a.field_key)))
 
@@ -154,15 +154,29 @@ export function BatchEditPanel({ tableId, batchId, fields, onClose, onSaved }: {
               return (
                 <div key={e.field_key} className="space-y-1">
                   <label htmlFor={id} className="text-[12px] font-medium text-slate-600">{e.label}</label>
-                  {(e.field_type === "select" || e.field_type === "radio") && items.length > 0 ? (
+                  {e.field_type === "select" || e.field_type === "radio" ? (
+                    items.length === 0 ? (
+                      <input id={id} value={value} disabled className={INPUT} title="The choices come from another table and cannot be changed for a whole group." />
+                    ) : (
+                      <select id={id} value={value} onChange={(ev) => set(ev.target.value)} className={INPUT}>
+                        {common === null && !(e.field_key in draft) && <option value="">Different for some people</option>}
+                        {value === "" && common !== null && <option value="">Not set</option>}
+                        {value !== "" && !items.some((o) => o.value === value) && <option value={value} disabled>{value} (current)</option>}
+                        {items.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+                      </select>
+                    )
+                  ) : e.field_type === "boolean" ? (
                     <select id={id} value={value} onChange={(ev) => set(ev.target.value)} className={INPUT}>
                       {common === null && !(e.field_key in draft) && <option value="">Different for some people</option>}
-                      {common === "" && <option value="">Not set</option>}
-                      {items.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+                      {value === "" && common !== null && <option value="">Not set</option>}
+                      <option value="true">Yes</option>
+                      <option value="false">No</option>
                     </select>
                   ) : (
                     <input
                       id={id}
+                      type={e.field_type === "number" ? "number" : "text"}
+                      inputMode={e.field_type === "number" ? "decimal" : undefined}
                       value={value}
                       autoComplete="off"
                       onChange={(ev) => set(ev.target.value)}

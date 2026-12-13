@@ -53,6 +53,8 @@ export interface StaffAlertInput {
   kind?: AlertKind
   /** What the business chose for {{1}}, {{2}}… in settings. */
   mapping?: unknown
+  /** The language the template should be in ("hi" finds hi or hi_IN). Templates are unique per name and language; without one, or when none matches, any approved language of the name is used. */
+  language?: string | null
   /** Prefixes the log lines, so two callers are distinguishable. */
   label: string
 }
@@ -149,9 +151,22 @@ export async function sendStaffAlert(input: StaffAlertInput): Promise<StaffAlert
   for (const to of numbers) {
     try {
       if (input.template) {
-        const template = await prisma.messageTemplate.findFirst({
-          where: { account_id: input.accountId, name: input.template, status: 'APPROVED' },
-        })
+        const lang = (input.language ?? '').toLowerCase().split(/[-_]/)[0]
+        const inLanguage = /^[a-z]{2,3}$/.test(lang)
+          ? await prisma.messageTemplate.findFirst({
+              where: {
+                account_id: input.accountId,
+                name: input.template,
+                status: 'APPROVED',
+                OR: [{ language: { equals: lang, mode: 'insensitive' } }, { language: { startsWith: `${lang}_`, mode: 'insensitive' } }],
+              },
+            })
+          : null
+        const template =
+          inLanguage ??
+          (await prisma.messageTemplate.findFirst({
+            where: { account_id: input.accountId, name: input.template, status: 'APPROVED' },
+          }))
         if (!template) {
           throw new Error(
             `Template "${input.template}" is not approved on this account. Sync templates from Meta, or clear the template to fall back to plain text.`,

@@ -89,6 +89,8 @@ export async function sendFormConfirmations(args: {
   sensitive: ReadonlySet<string>
   /** The form language the submitter used (a form-i18n code), null = the form's main one. */
   lang?: string | null
+  /** The form's main language code, for the usual template when the reader's own one cannot be sent. */
+  mainLang?: string | null
   /** The business's translations in that language (live copy, never stale ones). */
   copy?: Readonly<Record<string, string>>
 }): Promise<void> {
@@ -124,15 +126,25 @@ export async function sendFormConfirmations(args: {
     const ok = allowed(args.tableId, args.sender, sends.map((s) => s.to))
     if (ok.size < sends.length) console.warn(`[form-confirm] ${args.tableId}: ${sends.length - ok.size} confirmation(s) held back by the limits — rows saved`)
     for (const s of sends.filter((x) => ok.has(x.to))) {
-      const r = await sendStaffAlert({
-        accountId: args.accountId,
-        numbers: [s.to],
-        template: confirmTemplate(s.spec, args.lang),
-        templateParams: s.params,
-        text: '',
-        label: 'form-confirm',
-      })
-      if (r.failed.length) console.warn('[form-confirm] not delivered:', r.failed.map((f) => f.error).join('; '))
+      const wanted = confirmTemplate(s.spec, args.lang)
+      const attempt = (template: string, language: string | null | undefined) =>
+        sendStaffAlert({ accountId: args.accountId, numbers: [s.to], template, templateParams: s.params, text: '', label: 'form-confirm', language })
+      let failed: Array<{ to: string; error: string }>
+      try {
+        failed = (await attempt(wanted, args.lang)).failed
+      } catch (err) {
+        failed = [{ to: s.to, error: err instanceof Error ? err.message : String(err) }]
+      }
+      // The reader's own template is not approved or not complete: send the usual one once.
+      if (failed.length && wanted !== s.spec.template) {
+        console.warn('[form-confirm] language template not delivered, using the usual one:', failed.map((f) => f.error).join('; '))
+        try {
+          failed = (await attempt(s.spec.template, args.mainLang)).failed
+        } catch (err) {
+          failed = [{ to: s.to, error: err instanceof Error ? err.message : String(err) }]
+        }
+      }
+      if (failed.length) console.warn('[form-confirm] not delivered:', failed.map((f) => f.error).join('; '))
     }
   } catch (err) {
     console.error('[form-confirm] failed:', err instanceof Error ? err.message : err)

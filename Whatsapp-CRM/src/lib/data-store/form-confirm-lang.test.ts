@@ -47,3 +47,10 @@ describe('the words filled into a confirmation in the reader’s language', () =
     expect(confirmParams(spec, { ...ctx, sensitive: new Set(['aadhaar_no']), copy: { 'opt:aadhaar_no:1234': 'x' } })).toEqual(['-'])
   })
 })
+
+describe('a value with stray spaces still finds its translation', () => {
+  it('looks the option up trimmed', () => {
+    const ctx = { data: { programme: ' Leadership ' }, names: [], count: 1, reference: 'R', business: 'B' }
+    expect(confirmParams(base, { ...ctx, copy: { 'opt:programme:Leadership': 'नेतृत्व' } })).toEqual(['नेतृत्व'])
+  })
+})

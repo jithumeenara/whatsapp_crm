@@ -214,7 +214,7 @@ export function confirmParams(
     copy?: Readonly<Record<string, string>>
   },
 ): string[] {
-  const words = (key: string, v: string) => ctx.copy?.[`opt:${key}:${v}`] ?? v
+  const words = (key: string, v: string) => ctx.copy?.[`opt:${key}:${v.trim()}`] ?? v
   return spec.params.map((p) => {
     if (p === 'names') {
       const list = ctx.names.map((n) => cleanParam(n, 40)).filter(Boolean)
