@@ -348,6 +348,17 @@ app.prepare().then(() => {
   every(purgeMemberAlerts, 24 * 60 * 60_000);
   if (runJobs) setTimeout(purgeMemberAlerts, 10 * 60_000).unref();
 
+  // Wrong-guess counters of the form confirmation lookup are kept 7 days (the lock itself lasts 24 hours): same rhythm.
+  const purgeLookupFailures = () => {
+    import("./src/lib/data-store/confirmation-lockout")
+      .then((m) => m.purgeOldLookupFailures())
+      .catch((err) => {
+        console.error("[form-lookup] clean-up failed:", err);
+      });
+  };
+  every(purgeLookupFailures, 24 * 60 * 60_000);
+  if (runJobs) setTimeout(purgeLookupFailures, 11 * 60_000).unref();
+
   const conversionsOnce = singleFlight(() => sendDueConversions());
   every(() => {
     conversionsOnce().catch((err) => {

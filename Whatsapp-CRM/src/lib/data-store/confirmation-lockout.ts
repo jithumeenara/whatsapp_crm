@@ -49,3 +49,13 @@ export async function recordFailure(tableId: string, publicRef: string): Promise
     return null
   }
 }
+
+/** Remove rows untouched for 7 days (the lock window is 24 hours, so nothing that still counts is removed). Returns how many went. */
+export async function purgeOldLookupFailures(): Promise<number> {
+  try {
+    return await prisma.$executeRaw(Prisma.sql`DELETE FROM form_lookup_failures WHERE updated_at < now() - interval '7 days'`)
+  } catch (err) {
+    if (!missing(err)) console.error('[form-lookup] clean-up failed:', err instanceof Error ? err.message : err)
+    return 0
+  }
+}
