@@ -25,6 +25,7 @@ import { guideReport } from './reports/guide'
 import { campaignReport } from './reports/campaigns'
 import { conversationReport } from './reports/conversations'
 import { automationReport } from './reports/automation'
+import { branchReport } from './reports/branches'
 
 export type ReportGroup = 'overview' | 'topic' | 'analysis'
 export type ExportFormat = 'pdf' | 'xlsx' | 'pptx'
@@ -47,6 +48,8 @@ export interface ReportDef {
   /** Opens as one person's report card: their own below supervisor, or
    *  ?member=<id> (a member of the same business) for supervisors. */
   memberCard?: boolean
+  /** Listed in the menu only for a business that has a branch (see menuFor). */
+  needsBranches?: boolean
   build: (c: ReportContext, o: { canSeeMoney: boolean }) => Promise<ReportDoc>
 }
 
@@ -60,6 +63,7 @@ export const REPORTS: ReportDef[] = [
   { key: 'campaigns', title: 'Campaign report', group: 'topic', path: '/reports/campaigns', minRole: 'supervisor', selfAllowed: false, money: false, tabs: ['report'], build: (c) => campaignReport(c) },
   { key: 'conversations', title: 'Conversation report', group: 'topic', path: '/reports/conversations', minRole: 'viewer', selfAllowed: true, money: false, tabs: ['report'], build: (c) => conversationReport(c) },
   { key: 'automation', title: 'AI & Automation', group: 'topic', path: '/reports/automation', minRole: 'supervisor', selfAllowed: false, money: false, tabs: ['report'], build: (c) => automationReport(c) },
+  { key: 'branches', title: 'Branch report', group: 'topic', path: '/reports/branches', minRole: 'supervisor', selfAllowed: false, money: false, tabs: ['report'], needsBranches: true, build: (c, o) => branchReport(c, o.canSeeMoney) },
   { key: 'guide', title: 'Performance guide', group: 'analysis', path: '/reports/guide', minRole: 'viewer', selfAllowed: true, money: false, tabs: ['report'], build: (c, o) => guideReport(c, o.canSeeMoney) },
 ]
 
@@ -98,10 +102,11 @@ export function mayDownload(def: ReportDef, access: Access, format: ExportFormat
 }
 
 /** The menu: reports this person may open, in order, with what they may export. */
-export function menuFor(who: { userId: string; role: AccountRole }) {
+export function menuFor(who: { userId: string; role: AccountRole }, opts: { branches?: boolean } = {}) {
   return REPORTS.flatMap((def) => {
     const a = accessFor(def, who)
     if (!a.allowed) return []
+    if (def.needsBranches && !opts.branches) return []
     return [{ key: def.key, title: a.userId && def.key === 'all' ? 'My report' : def.title, group: def.group, path: def.path, exports: a.canExport ? EXPORT_FORMATS : [], tabs: def.tabs }]
   })
 }

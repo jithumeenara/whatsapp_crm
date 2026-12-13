@@ -1,0 +1,67 @@
+"use client"
+
+/**
+ * A supervisor's own choice of branch for one lead. Hidden for anyone
+ * below supervisor and for a business with no branch. "Follow the number"
+ * puts it back to the branch of the WhatsApp number it came in on.
+ */
+
+import { useCallback, useEffect, useRef, useState } from "react"
+import { toast } from "sonner"
+import { apiFetch, errorText } from "@/lib/api-fetch"
+import { hasMinRole } from "@/lib/auth/roles"
+import { useAuth } from "@/hooks/use-auth"
+import { BranchPicker, type BranchItem } from "@/components/settings/branches-card"
+
+export function LeadBranch({ leadId }: { leadId: string }) {
+  const { accountRole } = useAuth()
+  const allowed = hasMinRole(accountRole ?? "viewer", "supervisor")
+  const [branches, setBranches] = useState<BranchItem[] | null>(null)
+  const [own, setOwn] = useState<string | null>(null)
+  const [fromNumber, setFromNumber] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const seq = useRef(0)
+
+  const load = useCallback(async () => {
+    const n = ++seq.current
+    try {
+      const [b, l] = await Promise.all([
+        apiFetch("/api/branches", { cache: "no-store" }).then((r) => r.json() as Promise<{ branches?: BranchItem[] }>),
+        apiFetch(`/api/leads/${encodeURIComponent(leadId)}/branch`, { cache: "no-store" }).then((r) => r.json() as Promise<{ branch_id: string | null; number_branch_id: string | null }>),
+      ])
+      if (n !== seq.current) return
+      setBranches(b.branches ?? [])
+      setOwn(l.branch_id ?? null)
+      setFromNumber(l.number_branch_id ?? null)
+    } catch (err) {
+      // Optional card: a server without branches shows nothing.
+      console.error("[lead-branch] load failed", err)
+    }
+  }, [leadId])
+
+  useEffect(() => { if (allowed) void load() }, [allowed, load])
+
+  async function pick(id: string | null) {
+    if (busy) return
+    setBusy(true)
+    try {
+      await apiFetch(`/api/leads/${encodeURIComponent(leadId)}/branch`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ branch_id: id }) })
+      setOwn(id)
+      toast.success("Branch saved.")
+    } catch (err) {
+      console.error("[lead-branch] save failed", err)
+      toast.error(errorText(err, "Could not save the branch."))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  if (!allowed || !branches || branches.length === 0) return null
+  const numberBranch = branches.find((b) => b.id === fromNumber && b.is_active)
+  return (
+    <div className="rounded-2xl border border-slate-200 bg-white p-3">
+      <BranchPicker label="Branch" value={own} branches={branches} disabled={busy} onPick={(id) => void pick(id)}
+        emptyLabel={numberBranch ? `Follow the number (${numberBranch.name})` : "Unassigned"} />
+    </div>
+  )
+}

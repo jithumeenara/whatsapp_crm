@@ -19,6 +19,7 @@ import { outcomeOf, OUTCOME_COLOR, OUTCOME_LABEL } from "@/lib/leads/outcome"
 import { CloseLeadDialog, type CloseLeadResult } from "@/components/leads/close-lead-dialog"
 import { LeadStageCard } from "@/components/leads/lead-stage-card"
 import { LeadAdCard } from "@/components/leads/lead-ad-card"
+import { LeadBranch } from "@/components/leads/lead-branch"
 import { ScheduleFollowupDialog } from "@/components/leads/schedule-followup-dialog"
 import { LeadActivityTimeline } from "@/components/leads/lead-activity-timeline"
 import { LeadAgentCard } from "@/components/leads/lead-agent-card"
@@ -1220,6 +1221,9 @@ export default function LeadDetailPage() {
 
             {/* Which ad brought this lead in; hidden when none did. */}
             <LeadAdCard leadId={id} />
+
+            {/* A supervisor's own branch for this lead; hidden without branches. */}
+            <LeadBranch leadId={id} />
 
           </div>
 

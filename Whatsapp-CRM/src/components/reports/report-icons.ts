@@ -5,7 +5,7 @@
 
 import { createElement } from "react"
 import {
-  BarChart3, Bot, CalendarClock, HandCoins, Headset, LayoutDashboard, Lightbulb, Megaphone, MessagesSquare, Send, Target, UserPlus, Wallet,
+  BarChart3, Bot, Building2, CalendarClock, HandCoins, Headset, LayoutDashboard, Lightbulb, Megaphone, MessagesSquare, Send, Target, UserPlus, Wallet,
   type LucideIcon,
 } from "lucide-react"
 
@@ -20,6 +20,7 @@ const ICONS: Record<string, LucideIcon> = {
   automation: Bot,
   spending: Wallet,
   guide: Lightbulb,
+  branches: Building2,
   scheduled: CalendarClock,
   goals: Target,
 }

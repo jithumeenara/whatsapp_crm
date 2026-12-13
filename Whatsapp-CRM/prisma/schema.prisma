@@ -203,6 +203,24 @@ enum AccountRole {
   @@map("account_role")
 }
 
+/// A branch of the business (migration 225). The branch_id columns on leads (226)
+/// and whatsapp_config (225) are read and written with raw SQL on purpose: a server
+/// that has not run the migrations yet must not break every lead or number query. A lead's branch comes from the
+/// WhatsApp number it came in on unless a supervisor chose one; leads with
+/// neither are "Unassigned" in the Branch report.
+model Branch {
+  id         String   @id @default(uuid()) @db.Uuid
+  account_id String   @db.Uuid
+  name       String
+  is_active  Boolean  @default(true)
+  created_at DateTime @default(now()) @db.Timestamptz(6)
+
+  account Account @relation(fields: [account_id], references: [id], onDelete: Cascade)
+
+  @@index([account_id])
+  @@map("branches")
+}
+
 model Account {
   id               String   @id @default(uuid()) @db.Uuid
   name             String
@@ -212,6 +230,7 @@ model Account {
   updated_at       DateTime @updatedAt @db.Timestamptz(6)
 
   owner       User                @relation("AccountOwner", fields: [owner_user_id], references: [id], onDelete: Restrict)
+  branches    Branch[]
   profiles    Profile[]
   invitations AccountInvitation[]
 

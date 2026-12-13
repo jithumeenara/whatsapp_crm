@@ -70,8 +70,8 @@ export interface ReportSummary {
 const NO_OUTCOME: Count = { total: 0, won: 0, lost: 0, closedNoOutcome: 0, open: 0 }
 const LEAK_ROWS = 8
 
-type Db = Pick<typeof prisma, 'lead' | 'deal' | 'leadActivity' | 'followUp' | 'conversation' | 'profile' | 'leadSettings' | 'pipelineStage' | 'serviceCategory' | '$queryRaw'>
-interface Scope { accountId: string; userId: string | null; db: Db }
+export type Db = Pick<typeof prisma, 'lead' | 'deal' | 'leadActivity' | 'followUp' | 'conversation' | 'profile' | 'leadSettings' | 'pipelineStage' | 'serviceCategory' | '$queryRaw'>
+export interface Scope { accountId: string; userId: string | null; db: Db }
 
 export function tally(rows:Array<{ status: string; converted_at: Date | null; lost_reason: string | null }>): Count {
   const c = { ...NO_OUTCOME }
@@ -94,7 +94,7 @@ const leadBase = (s: Scope): Prisma.LeadWhereInput => ({
 })
 
 /** The leads a cohort covers, as SQL: same rule as leadBase. */
-const cohortSql = (s: Scope, from: Date, to: Date) => Prisma.sql`
+export const cohortSql = (s: Scope, from: Date, to: Date) => Prisma.sql`
   l.account_id = ${s.accountId}::uuid AND l.is_hidden = false AND l.ai_suggested = false
   AND l.created_at >= ${from} AND l.created_at < ${to}
   ${s.userId ? Prisma.sql`AND l.assigned_to = ${s.userId}::uuid` : Prisma.empty}`

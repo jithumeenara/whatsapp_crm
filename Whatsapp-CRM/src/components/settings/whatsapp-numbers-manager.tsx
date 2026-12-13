@@ -18,6 +18,7 @@ import { Plus, Star, Smartphone, RefreshCw, Loader2, Pencil, Check, X, Cloud, Al
 import { WhatsAppConfig } from './whatsapp-config';
 import { EmbeddedSignupButton } from './embedded-signup-button';
 import { WhatsAppNumberSettingsDialog } from './whatsapp-number-settings-dialog';
+import { BranchesCard, BranchPicker, type BranchItem } from './branches-card';
 import { Button } from '@/components/ui/button';
 import { apiFetch, errorText } from '@/lib/api-fetch';
 import { everyWhileVisible } from '@/lib/visible-interval';
@@ -91,6 +92,41 @@ export function WhatsAppNumbersManager(props: { defaultConnectMethod?: 'quick' |
   const [draft, setDraft] = useState('');
   const [settingsFor, setSettingsFor] = useState<{ id: string; title: string } | null>(null);
   const loadSeq = useRef(0);
+  const [branches, setBranches] = useState<BranchItem[]>([]);
+  const [numberBranch, setNumberBranch] = useState<Record<string, string | null>>({});
+  const [branchBusy, setBranchBusy] = useState<string | null>(null);
+  const branchSeq = useRef(0);
+
+  const loadBranches = useCallback(async () => {
+    const seq = ++branchSeq.current;
+    try {
+      const res = await apiFetch('/api/branches', { cache: 'no-store' });
+      const data = (await res.json()) as { branches?: BranchItem[]; numbers?: Array<{ id: string; branch_id: string | null }> };
+      if (seq !== branchSeq.current) return;
+      setBranches(Array.isArray(data.branches) ? data.branches : []);
+      setNumberBranch(Object.fromEntries((data.numbers ?? []).map((n) => [n.id, n.branch_id])));
+    } catch (err) {
+      // Branches are optional: a server without them just shows none.
+      console.error('[whatsapp-numbers] branches load failed:', err);
+    }
+  }, []);
+
+  async function pickBranch(numberId: string, branchId: string | null) {
+    if (branchBusy) return;
+    setBranchBusy(numberId);
+    try {
+      await apiFetch(`/api/whatsapp/numbers/${numberId}/branch`, {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ branch_id: branchId }),
+      });
+      setNumberBranch((m) => ({ ...m, [numberId]: branchId }));
+      toast.success('Branch saved.');
+    } catch (err) {
+      console.error('[whatsapp-numbers] branch save failed:', err);
+      toast.error(errorText(err, 'Could not save the branch.'));
+    } finally {
+      setBranchBusy(null);
+    }
+  }
 
   const load = useCallback(async (fresh = false) => {
     const seq = ++loadSeq.current;
@@ -113,7 +149,7 @@ export function WhatsAppNumbersManager(props: { defaultConnectMethod?: 'quick' |
     }
   }, []);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => { void load(); void loadBranches(); }, [load, loadBranches]);
 
   // While a Business app number is importing, check its progress now and then.
   const importing = (numbers ?? []).some((n) => n.coexistence && ['pending', 'importing'].includes(n.coexistence.history_status));
@@ -172,6 +208,7 @@ export function WhatsAppNumbersManager(props: { defaultConnectMethod?: 'quick' |
 
   return (
     <div className="space-y-4">
+      <BranchesCard branches={branches} onChanged={loadBranches} />
       {loadError && numbers.length === 0 && (
         <p className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-[12.5px] text-rose-700" role="alert">
           Could not load your WhatsApp numbers. <button type="button" className="font-semibold underline" onClick={() => void load(true)}>Try again</button>
@@ -281,6 +318,9 @@ export function WhatsAppNumbersManager(props: { defaultConnectMethod?: 'quick' |
                       <p className="text-[11px] leading-relaxed text-slate-400">Open WhatsApp Business on the phone at least once every 2 weeks, or Meta disconnects it.</p>
                     </div>
                   )}
+
+                  <BranchPicker label="Branch" value={numberBranch[n.id] ?? null} branches={branches} disabled={branchBusy === n.id}
+                    onPick={(id) => void pickBranch(n.id, id)} />
 
                   <div className="mt-auto flex flex-wrap gap-1.5 pt-1">
                     <Button size="sm" variant={selected ? 'secondary' : 'outline'} onClick={() => setSelectedId(n.id)} aria-pressed={selected}>
