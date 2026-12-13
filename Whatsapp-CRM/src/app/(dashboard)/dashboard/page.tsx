@@ -207,7 +207,7 @@ function TeamTable({ days, isManager }: { days: number; isManager: boolean }) {
       .then((r) => (r.ok ? r.json() : null))
       .then((body) => {
         if (cancelled || !body) return
-        setNote(callsNote(body.callsCountedSince ?? null, body.timeZone || 'UTC'))
+        setNote(callsNote(body.callsCountedSince ?? null, body.timeZone || 'UTC', body.noCallsYet === true))
         if (isManager && Array.isArray(body.team)) setRows(body.team)
         else if (body.me) setRows([{ ...body.me, user_id: "me", full_name: "You" }])
         else setRows([])

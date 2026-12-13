@@ -202,7 +202,55 @@ export function maskForDisplay(text: string, max = 200): string {
 export interface OwnContacts { phones: string[]; emails: string[] }
 
 const MASK_TOKENS = /\[(?:name|phone|email|amount|date|code|link)\]/g
-const EMAIL_RE = /[^\s@]+@[^\s@]+\.[^\s@]+/g
+/** An address as written in text: no leading punctuation ("us:info@x.com", "<info@x.com>"), no trailing dot. */
+const EMAIL_STRICT = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/g
+/** Words that may sit right against a number ("call9876543210", "Ph.9876543210"). */
+const PHONE_WORD = /\b(call|ph|phn|phone|tel|mob|mobile|whatsapp|wa)(?:\.|:)?(?=\+?\d)/gi
+
+/** Every e-mail address in a text, lower case, without the punctuation around it. */
+export function extractEmails(text: string): string[] {
+  return (text.match(EMAIL_STRICT) ?? []).map((e) => e.toLowerCase())
+}
+
+/** The phone numbers inside one run of digits and separators: a run holding two numbers is cut into two. */
+function runPieces(run: string): string[] {
+  const digits = run.replace(/\D/g, '').length
+  if (digits >= 8 && digits <= 15) return [run]
+  if (digits < 8) return []
+  const out: string[] = []
+  const pieces = run.split(/(\s+)/)
+  let words: string[] = []
+  let seps: string[] = []
+  let count = 0
+  const close = () => {
+    if (words.length === 0) return
+    let text = words[0]
+    for (let i = 1; i < words.length; i++) text += seps[i - 1] + words[i]
+    if (count >= 8) out.push(text)
+    words = []
+    seps = []
+    count = 0
+  }
+  for (let i = 0; i < pieces.length; i += 2) {
+    const word = pieces[i]
+    const sep = pieces[i + 1] ?? ''
+    if (word.startsWith('+') && words.length > 0) close()
+    words.push(word)
+    count += word.replace(/\D/g, '').length
+    if (count >= 10) close()
+    else seps.push(sep)
+  }
+  close()
+  return out
+}
+
+/** Phone numbers found in a text (one entry per number, as written). */
+export function phoneNumbersIn(text: string): string[] {
+  const plain = asciiDigits(text).replace(PHONE_WORD, '$& ')
+  const out: string[] = []
+  for (const run of plain.match(PHONE_RUN) ?? []) out.push(...runPieces(run))
+  return out
+}
 
 const sameNumber = (a: string, b: string) => {
   const x = a.slice(-10)
@@ -227,22 +275,25 @@ function maskedEmail(e: string): string {
  * stays general when there are several.
  */
 export function personalProblem(text: string, names: string[] = [], own: OwnContacts = { phones: [], emails: [] }): string | null {
-  let plain = asciiDigits(text).replace(MASK_TOKENS, ' ')
+  let plain = asciiDigits(text).replace(MASK_TOKENS, ' ').replace(PHONE_WORD, '$& ')
   const ownEmails = new Set(own.emails.map((e) => e.toLowerCase()))
   const emails: string[] = []
-  plain = plain.replace(EMAIL_RE, (m) => {
-    const clean = m.replace(/[.,;:!?)\]'"]+$/, '') // punctuation after the address is not part of it
-    if (ownEmails.has(clean.toLowerCase())) return ' '
-    emails.push(clean)
+  plain = plain.replace(EMAIL_STRICT, (m) => {
+    if (ownEmails.has(m.toLowerCase())) return ' '
+    emails.push(m)
     return m
   })
   const phones: string[] = []
+  // Each number is judged on its own: a customer number next to the business number is still reported.
   plain = plain.replace(PHONE_RUN, (run) => {
-    if (maskPhoneRun(run) === run) return run
-    const digits = run.replace(/\D/g, '')
-    if (own.phones.some((p) => sameNumber(digits, p))) return ' '
-    phones.push(run)
-    return run
+    const pieces = runPieces(run)
+    if (pieces.length === 0) return run
+    let kept = run
+    for (const piece of pieces) {
+      if (own.phones.some((p) => sameNumber(piece.replace(/\D/g, ''), p))) kept = kept.replace(piece, ' ')
+      else phones.push(piece)
+    }
+    return kept
   })
   const other = emails.length === 0 && phones.length === 0 && looksPersonal(plain, names)
   const general = 'Remove names, phone numbers and e-mail addresses first.'

@@ -198,7 +198,10 @@ async function answerInner({ accountId, decisionId, option, actor, pendingVersio
       // Back to the questions it had before the typed answer; the draft is dropped.
       const back: StoredQuestion = { ...q, options: q.base_options ?? q.options }
       delete back.base_options
-      if (!(await updateQuestion(accountId, row.id, back, null))) return lostResult(accountId, row.id)
+      // The draft goes, the version counter stays: the next reply must not reuse a number an old button carries.
+      // Only while the draft is still the one this button was made for.
+      const kept = answerOf(row).pending_v
+      if (!(await updateQuestion(accountId, row.id, back, typeof kept === 'number' ? { pending_v: kept } : null, { ifVersion: typeof kept === 'number' ? kept : null }))) return lostResult(accountId, row.id)
       await auditAnswer(row, actor, 'edit_reply')
       return ok('Okay. Reply to the question message with the corrected answer.')
     }

@@ -15,3 +15,9 @@ describe('callsNote', () => {
     expect((perf as any).callsNote(null, 'Asia/Kolkata')).toBeNull()
   })
 })
+
+describe('callsNote, more', () => {
+  it('says when no call has been recorded yet, like Reports', () => {
+    expect((perf as any).callsNote(null, 'Asia/Kolkata', true)).toBe('No calls recorded yet. Calls logged on a lead page are counted from now on.')
+  })
+})

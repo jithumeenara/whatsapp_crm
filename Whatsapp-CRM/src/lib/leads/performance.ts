@@ -118,8 +118,8 @@ export function windowLabel(days: number): string {
 }
 
 /** The same note Reports shows when the window starts before the first logged call. */
-export function callsNote(countedSince: string | null, timeZone: string): string | null {
-  if (!countedSince) return null
+export function callsNote(countedSince: string | null, timeZone: string, noCallsYet = false): string | null {
+  if (!countedSince) return noCallsYet ? 'No calls recorded yet. Calls logged on a lead page are counted from now on.' : null
   const d = new Date(countedSince)
   if (Number.isNaN(d.getTime())) return null
   return `Calls are counted from ${d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone })}, when call recording started.`

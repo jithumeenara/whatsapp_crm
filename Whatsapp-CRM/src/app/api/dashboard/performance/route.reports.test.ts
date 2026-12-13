@@ -122,3 +122,18 @@ describe('dashboard performance uses the Reports definitions', () => {
     expect((await get()).callsCountedSince).toBeNull()
   })
 })
+
+describe('calls note compares calendar days in the business zone', () => {
+  it('no note when the first call is on the first day of the window, only later in that day', async () => {
+    const first = await get() // learn since
+    const since = new Date(first.since)
+    h.firstCall = new Date(since.getTime() + 3 * 3_600_000)
+    expect((await get()).callsCountedSince).toBeNull()
+    h.firstCall = new Date(since.getTime() + 25 * 3_600_000)
+    expect((await get()).callsCountedSince).toBe(h.firstCall.toISOString())
+  })
+  it('says no calls are recorded yet', async () => {
+    h.firstCall = null
+    expect((await get()).noCallsYet).toBe(true)
+  })
+})

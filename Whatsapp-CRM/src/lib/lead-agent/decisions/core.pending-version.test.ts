@@ -84,6 +84,7 @@ beforeEach(() => {
 })
 
 // Owner approved test change 2026-12-13: Send / Send + save / Edit refuse a missing or old reply version.
+const ver = (id: unknown) => ({ pendingVersion: (rowOf(id).answer as { pending_v?: number }).pending_v })
 const msg = (r: unknown) => (r as { message: string }).message
 describe('pending reply version is required when a reply is waiting', () => {
   it('a Send with no version is refused when the stored reply has one', async () => {
@@ -115,5 +116,36 @@ describe('pending reply version is required when a reply is waiting', () => {
     delete (rowOf(row.id).answer as Record<string, unknown>).pending_v
     expect(await press(row.id as string, 'send_reply')).toMatchObject({ ok: true })
     expect(sends()).toEqual(['send:text:The fee is on our website.'])
+  })
+})
+
+describe('the reply counter never starts over', () => {
+  it('after Edit the next reply gets a new version, so the old Send button is refused', async () => {
+    const row = unknownQuestion(); db.leadAgentDecision.reset([row])
+    const first = await typed(row.id as string, 'Reply A.')
+    const v1 = (first as { next?: { pendingVersion?: number } }).next?.pendingVersion
+    expect(await press(row.id as string, 'edit_reply', owner, { pendingVersion: v1 })).toMatchObject({ ok: true })
+    const second = await typed(row.id as string, 'Reply B.')
+    const v2 = (second as { next?: { pendingVersion?: number } }).next?.pendingVersion
+    expect(v2).not.toBe(v1)
+    expect(await press(row.id as string, 'send_reply', owner, { pendingVersion: v1 })).toMatchObject({ ok: false })
+    expect(sends()).toEqual([])
+    expect(await press(row.id as string, 'send_reply', owner, { pendingVersion: v2 })).toMatchObject({ ok: true })
+  })
+  it('Edit does not drop a newer draft that arrived after its button was made', async () => {
+    const row = unknownQuestion(); db.leadAgentDecision.reset([row])
+    await typed(row.id as string, 'Reply A.')
+    // Between reading the question and writing it back, a newer reply is stored.
+    h.duringChecks = null
+    const stale = rowOf(row.id)
+    const realUpdate = db.leadAgentDecision.updateMany
+    db.leadAgentDecision.updateMany = async (a: never) => {
+      stale.answer = { pending_reply: 'Reply C.', pending_by: 'owner1', pending_v: 9 }
+      db.leadAgentDecision.updateMany = realUpdate
+      return realUpdate(a)
+    }
+    const r = await press(row.id as string, 'edit_reply', owner, ver(row.id))
+    expect(r).toMatchObject({ ok: false })
+    expect((rowOf(row.id).answer as { pending_reply?: string }).pending_reply).toBe('Reply C.')
   })
 })

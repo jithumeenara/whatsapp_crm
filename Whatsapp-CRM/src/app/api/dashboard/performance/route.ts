@@ -56,6 +56,8 @@ async function firstLoggedCall(accountId: string): Promise<Date | null> {
   }
 }
 
+const day = (d: Date, tz: string) => d.toLocaleDateString('en-CA', { timeZone: tz })
+
 type Counts = Array<{ assigned_to?: string | null; closed_by?: string | null; _count: { _all: number } }>
 
 export async function GET(req: NextRequest) {
@@ -170,7 +172,9 @@ export async function GET(req: NextRequest) {
       timeZone: tz,
       // Calls are only counted from the first logged call; say so when the
       // window starts earlier (the same note Reports shows).
-      callsCountedSince: firstCall && firstCall > since ? firstCall.toISOString() : null,
+      // Compared by calendar day in the business zone, like Reports.
+      callsCountedSince: firstCall && day(firstCall, tz) > day(since, tz) ? firstCall.toISOString() : null,
+      noCallsYet: firstCall === null,
       // Always present: an agent's own row, and a supervisor's own row
       // among the team's. Whoever is looking, this is them.
       me: all.find((r) => r.user_id === ctx.userId) ?? null,
