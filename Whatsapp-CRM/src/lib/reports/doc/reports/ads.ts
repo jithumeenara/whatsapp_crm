@@ -14,13 +14,7 @@ import { loadAdExtras } from '../ad-extras'
 import type { Block, Finding, ReportDoc } from '../types'
 import { cell, changeCell, COUNT, dayLabel, kpi, money, moneyFmt, num, pct, PERCENT, periodInfo, pctText, type ReportContext } from './common'
 
-const CH: Record<string, string> = { whatsapp: 'WhatsApp', messenger: 'Messenger', instagram: 'Instagram Direct', lead_form: 'Lead form' }
-/** Where a person came in, in plain words (the lead's own source when no ad click was recorded). */
-const CHANNEL: Record<string, string> = {
-  whatsapp: 'WhatsApp', messenger: 'Messenger', instagram: 'Instagram', lead_form: 'Lead Ads form', website: 'Website',
-  manual: 'Added by hand', inbox: 'Inbox chat', ai: 'AI assistant', google_sheet: 'Google Sheet', referral: 'Referral', campaign: 'Campaign', phone_app: 'Phone app', chatbot: 'Chatbot', other: 'Other',
-}
-const channelLabel = (c: string) => CHANNEL[c] ?? 'Other'
+import { channelLabel } from '@/lib/ads/channel-labels'
 
 export async function adReport(c: ReportContext): Promise<ReportDoc> {
   const p = c.q.period
@@ -111,7 +105,7 @@ export async function adReport(c: ReportContext): Promise<ReportDoc> {
         const b = prevAd.get(x.adId)
         return [
           cell(`${adLabel(x)}${x.campaignName ? ` · ${x.campaignName}` : ''}`, null, x.spend && x.leads === 0 ? 'bad' : undefined),
-          cell(x.channels.map((ch) => CH[ch] ?? ch).join(', ') || '—'),
+          cell(x.channels.map(channelLabel).join(', ') || '—'),
           cell(money(x.spend, cur), x.spend), cell(num(x.leads), x.leads), cell(comparing ? num(b?.leads ?? 0) : '—', b?.leads ?? 0),
           changeCell(x.leads, comparing ? b?.leads ?? 0 : null), cell(num(x.won), x.won), cell(money(x.costPerLead, cur), x.costPerLead),
           cell(money(x.costPerQualified, cur), x.costPerQualified), cell(money(x.costPerSale, cur), x.costPerSale),

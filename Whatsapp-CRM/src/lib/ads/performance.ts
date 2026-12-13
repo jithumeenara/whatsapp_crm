@@ -275,7 +275,12 @@ export function assemble(input: {
       campaignName: s?.campaignName ?? c?.campaign_name ?? null,
       thumbnailUrl: c?.thumbnail_url ?? null,
       headline: t?.headline ?? null,
-      channels: t?.channels ?? [],
+      // The same channel names as the By channel table: recorded ad clicks plus
+      // where this ad's leads came in (a lead may have no recorded click).
+      channels: [...new Set([
+        ...(t?.channels ?? []).map(channelKey),
+        ...(input.channels ?? []).filter((r) => r.ad_id === adId && r.leads > 0).map((r) => channelKey(r.channel)),
+      ])],
       arrivals: t?.arrivals ?? 0,
       leads,
       qualified,

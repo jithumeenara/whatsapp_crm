@@ -16,6 +16,7 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation"
 import { AlertTriangle, ChevronRight, Lightbulb, Loader2, RefreshCw, Search } from "lucide-react"
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import type { AdPerformance, AdRow, CampaignRow, MoneyAmount } from "@/lib/ads/performance"
+import { channelLabel } from "@/lib/ads/channel-labels"
 
 type Kind = "today" | "week" | "month"
 type View = "campaigns" | "ads"
@@ -36,7 +37,6 @@ const SORTS: Array<{ key: Sort; label: string }> = [
   { key: "cpl", label: "Cheapest lead" },
   { key: "won", label: "Most won" },
 ]
-const CHANNEL: Record<string, string> = { whatsapp: "WhatsApp", messenger: "Messenger", instagram: "Instagram", lead_form: "Form" }
 const STATUS: Record<string, { text: string; dot: string }> = {
   ACTIVE: { text: "Running", dot: "bg-emerald-500" },
   PAUSED: { text: "Paused", dot: "bg-slate-400" },
@@ -241,7 +241,7 @@ export function AdsOverview() {
                   : ads.map((a) => (
                     <li key={a.adId}>
                       <Row title={adTitle(a)} thumb={a.thumbnailUrl} status={a.status}
-                        meta={[a.campaignName, a.channels.map((ch) => CHANNEL[ch] ?? ch).join(", ")].filter(Boolean).join(" · ")}
+                        meta={[a.campaignName, a.channels.map(channelLabel).join(", ")].filter(Boolean).join(" · ")}
                         spend={money(a.spend, a.currency ?? cur)} leads={a.leads} cpl={money(a.costPerLead, a.currency ?? cur)}
                         warn={Boolean(a.spend && a.leads === 0)}
                         onOpen={() => setParam({ open: `ad:${a.adId}` })} />
@@ -452,7 +452,7 @@ function AdProfile({ a, currency, onOpenCampaign }: { a: AdRow; currency: string
           <div className="min-w-0">
             <SheetTitle className="text-[17px] font-semibold text-slate-900 [overflow-wrap:anywhere]">{adTitle(a)}</SheetTitle>
             <SheetDescription className="mt-0.5 text-[12px] text-slate-500 [overflow-wrap:anywhere]">
-              {[a.adsetName, a.channels.map((ch) => CHANNEL[ch] ?? ch).join(", ")].filter(Boolean).join(" · ") || "—"}
+              {[a.adsetName, a.channels.map(channelLabel).join(", ")].filter(Boolean).join(" · ") || "—"}
             </SheetDescription>
             <div className="mt-1"><StatusDot status={a.status} /></div>
           </div>
