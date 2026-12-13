@@ -21,6 +21,7 @@
 import { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/db'
 import { cohortSql, type Money } from './summary'
+import { effectiveBranchJoin } from '@/lib/branches/effective'
 
 export interface BranchLine {
   /** null = Unassigned. */
@@ -40,20 +41,9 @@ export interface BranchBreakdown {
   unassigned: BranchLine
   /** Calls with no lead: in no line above, in the business's call total. */
   unlinkedCalls: number
-  /** When the first branch was made: leads from before follow today's number setup. */
-  setupAt?: Date | null
 }
 
-/**
- * A lead's effective branch: its own branch if that is switched on, else its
- * number's branch if that is switched on, else none (Unassigned).
- */
-export const effectiveBranchJoin = Prisma.sql`
-  LEFT JOIN whatsapp_config wc ON wc.id = l.whatsapp_config_id AND wc.account_id = l.account_id
-  LEFT JOIN branches eb ON eb.id = (
-    SELECT x.id FROM branches x
-    WHERE x.account_id = l.account_id AND x.is_active = true AND x.id IN (l.branch_id, wc.branch_id)
-    ORDER BY (x.id = l.branch_id) DESC LIMIT 1)`
+export { effectiveBranchJoin }
 
 const blank = (id: string | null, name: string): BranchLine => ({ id, name, leads: 0, won: 0, lost: 0, calls: 0, connected: 0, revenue: [] })
 
@@ -93,7 +83,7 @@ export async function branchBreakdown(a: { accountId: string; from: Date; to: Da
   const db = a.db ?? prisma
   const acc = a.accountId
   const cohort = cohortSql({ accountId: acc, userId: null, db }, a.from, a.to)
-  const [branches, leads, closed, revenue, calls, setup] = await Promise.all([
+  const [branches, leads, closed, revenue, calls] = await Promise.all([
     db.$queryRaw<Array<{ id: string; name: string }>>`
       SELECT id::text AS id, name FROM branches WHERE account_id = ${acc}::uuid AND is_active = true ORDER BY created_at ASC, id ASC`,
     db.$queryRaw<Rows['leads']>`
@@ -124,9 +114,8 @@ export async function branchBreakdown(a: { accountId: string; from: Date; to: Da
       ${effectiveBranchJoin}
       WHERE a.account_id = ${acc}::uuid AND a.type = 'call' AND a.created_at >= ${a.from} AND a.created_at < ${a.to}
       GROUP BY eb.id, (l.id IS NOT NULL)`,
-    db.$queryRaw<Array<{ at: Date | null }>>`SELECT min(created_at) AS at FROM branches WHERE account_id = ${acc}::uuid`,
   ])
-  return { ...assembleBranches({ branches, leads, closed, revenue, calls }), setupAt: setup[0]?.at ?? null }
+  return assembleBranches({ branches, leads, closed, revenue, calls })
 }
 
 /**

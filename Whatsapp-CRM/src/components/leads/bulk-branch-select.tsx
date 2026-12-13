@@ -9,6 +9,14 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import { apiFetch } from "@/lib/api-fetch"
 
+/** The toast after a bulk branch change: plain about what changed. */
+export function bulkBranchMessage(data: { updated?: number; skipped?: number }, name: string | null): string {
+  const n = data.updated ?? 0
+  if (n === 0) return "No leads changed"
+  const what = name === null ? `${n} ${n === 1 ? "lead now uses" : "leads now use"} ${n === 1 ? "its" : "their"} number's branch` : `${n} ${n === 1 ? "lead" : "leads"} set to ${name}`
+  return data.skipped ? `${what} — ${data.skipped} skipped` : what
+}
+
 interface Branch { id: string; name: string; is_active: boolean }
 
 export function BulkBranchSelect({ disabled, onPick }: { disabled?: boolean; onPick: (branchId: string | null, name: string) => void }) {
@@ -47,14 +55,14 @@ export function BulkBranchSelect({ disabled, onPick }: { disabled?: boolean; onP
       onChange={(e) => {
         const v = e.target.value
         if (!v) return
-        if (v === "__none") onPick(null, "the number's branch")
+        if (v === "__none") onPick(null, "")
         else onPick(v, branches.find((b) => b.id === v)?.name ?? "the branch")
       }}
       className="h-7 max-w-[11rem] rounded-md border border-indigo-200 bg-white px-1.5 text-[11.5px] text-slate-700"
     >
       <option value="">Set branch…</option>
       {branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
-      <option value="__none">Follow the number</option>
+      <option value="__none">Use the number's branch</option>
     </select>
   )
 }

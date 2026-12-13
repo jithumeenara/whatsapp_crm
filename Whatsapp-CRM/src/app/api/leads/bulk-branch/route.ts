@@ -1,16 +1,15 @@
 import { NextResponse, type NextRequest } from 'next/server'
 import { assertPageAccess, requireRole, toErrorResponse } from '@/lib/auth/account'
-import { prisma } from '@/lib/db'
 import { audit, auditCtx } from '@/lib/audit'
 import { checkRateLimit, rateLimitResponse } from '@/lib/rate-limit'
 import { isUuid } from '@/lib/uuid'
-import { activeBranch } from '@/lib/branches/store'
+import { activeBranch, setLeadsBranch } from '@/lib/branches/store'
 
 /**
  * POST /api/leads/bulk-branch  { ids, branch_id: uuid | null }
  *
- * A supervisor's own branch for the selected leads (null = follow the
- * number again). Supervisors and above only; the branch must be an active
+ * A supervisor's own branch for the selected leads (null = use the number's
+ * branch: its current active one, or none). Supervisors and above only; the branch must be an active
  * branch of this business and every lead is looked up with this
  * business's account id, so another business's lead is never touched.
  */
@@ -37,14 +36,14 @@ export async function POST(req: NextRequest): Promise<Response> {
       branchId = b.id
     }
 
-    const updated = await prisma.$executeRaw`
-      UPDATE leads SET branch_id = ${branchId}::uuid
-      WHERE account_id = ${ctx.accountId}::uuid AND id = ANY(${ids}::uuid[])`
+    const rows = await setLeadsBranch(ctx.accountId, ids, branchId)
     await audit(auditCtx(req, ctx), {
       action: 'record.bulk_updated',
       target: { type: 'branch', id: branchId },
-      meta: { op: branchId ? 'branch_set' : 'branch_cleared', leads: ids.length, changed: updated },
+      // Which leads, and the branch each had before (the first 200), so a change can be undone by hand.
+      meta: { op: branchId ? 'branch_set' : 'branch_cleared', count: rows.length, selected: ids.length, changed: rows.slice(0, 200).map((r) => ({ id: r.id, previous: r.previous })) },
     })
+    const updated = rows.length
     return NextResponse.json({ updated, skipped: ids.length - updated })
   } catch (err) {
     const res = toErrorResponse(err)

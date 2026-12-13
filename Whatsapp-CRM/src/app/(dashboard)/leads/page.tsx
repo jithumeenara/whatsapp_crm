@@ -34,7 +34,7 @@ import { PersonChooser, personPayload, type PersonChoice } from "@/components/le
 import { apiFetch, errorText } from "@/lib/api-fetch"
 import { readableTextColor } from "@/lib/readable-color"
 import { TelegramIcon } from "@/components/icons/brand-icons"
-import { BulkBranchSelect } from "@/components/leads/bulk-branch-select"
+import { BulkBranchSelect, bulkBranchMessage } from "@/components/leads/bulk-branch-select"
 
 // ---- types ----
 
@@ -1633,7 +1633,9 @@ function LeadsV2() {
         body: JSON.stringify({ ids: [...selectedIds], branch_id: branchId }),
       })
       const data = (await res.json().catch(() => ({}))) as { updated?: number; skipped?: number }
-      toast.success(`${data.updated ?? 0} ${data.updated === 1 ? "lead" : "leads"} set to ${name}${data.skipped ? ` — ${data.skipped} skipped` : ""}`)
+      const message = bulkBranchMessage(data, branchId === null ? null : name)
+      if ((data.updated ?? 0) === 0) toast.info(message)
+      else toast.success(message)
       setSelectedIds(new Set())
       await loadData()
     } catch (err) {

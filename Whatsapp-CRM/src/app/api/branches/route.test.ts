@@ -45,8 +45,7 @@ vi.mock('@/lib/db', () => ({
         return { count: b ? 1 : 0 }
       },
     },
-    $queryRaw: async () => [{ own: null, from_number: null }],
-    $executeRaw: async (...a: unknown[]) => { h.numberWrites.push(a); h.leadWrites.push(a); return 1 },
+    $queryRaw: async (...a: unknown[]) => { h.numberWrites.push(a); h.leadWrites.push(a); return [{ own: null, from_number: null, counted: null, numbers: 1, id: 'x', previous: null }] },
   },
 }))
 

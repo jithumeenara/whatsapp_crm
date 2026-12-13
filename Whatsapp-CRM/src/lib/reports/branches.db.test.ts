@@ -45,6 +45,7 @@ vi.mock('@/lib/db', () => ({
 }))
 
 import { branchBreakdown } from './branches'
+import { setLeadsBranch, setNumberBranch } from '@/lib/branches/store'
 import { buildSummary } from './summary'
 import { resolvePeriod } from './period'
 
@@ -169,6 +170,34 @@ describe.skipIf(!url)('Branch report adds up to the totals', () => {
       for (const l of [...b2.branches, b2.unassigned]) after[l.name] = { leads: l.leads }
       const afterSum = [...b2.branches, b2.unassigned].reduce((s, l) => s + l.leads, 0)
       result = { ...result!, stored, after, afterSum }
+      // One rule: a lead keeps the branch it was stamped with.
+      const [W5, L11, L12, L13] = [id(), id(), id(), id()]
+      await sql.$executeRaw`INSERT INTO whatsapp_config (id, account_id, user_id, phone_number_id, access_token, updated_at) VALUES (${W5}::uuid, ${A}::uuid, ${U}::uuid, ${'zz_' + W5}, 'x', now())`
+      for (const [lid, own] of [[L11, null], [L12, B2], [L13, null]] as const) {
+        await sql.$executeRaw`INSERT INTO leads (id, account_id, user_id, title, status, whatsapp_config_id, branch_id, updated_at) VALUES (${lid}::uuid, ${A}::uuid, ${U}::uuid, 'zz_test', 'new', ${W5}::uuid, ${own}::uuid, now())`
+      }
+      const branchOf = async (lid: string) => (await sql.$queryRaw<Array<{ b: string | null }>>`SELECT branch_id::text AS b FROM leads WHERE id = ${lid}::uuid`)[0].b
+      const beforeFirst = [await branchOf(L11), await branchOf(L12)]
+      expect(await setNumberBranch(A, W5, B1)).toBe(1) // the number's first branch
+      const stamped = [await branchOf(L11), await branchOf(L12)]
+      expect(await setNumberBranch(A, 'ffffffff-ffff-4fff-8fff-ffffffffffff', B1)).toBe(0) // not this business's number
+      await setNumberBranch(A, W5, B2) // the number moves
+      const afterMove = [await branchOf(L11), await branchOf(L12)]
+      const changed = await setLeadsBranch(A, [L11, L4, L13], null) // "use the number's branch"
+      const rule = {
+        beforeFirst, stamped, afterMove,
+        changed: Object.fromEntries(changed.map((c) => [c.id === L11 ? 'L11' : c.id === L4 ? 'L4' : 'L13', [c.previous, null]])),
+        nowL11: await branchOf(L11), nowL4: await branchOf(L4), nowL13: await branchOf(L13),
+      }
+      await setNumberBranch(A, W5, null) // taking the branch off a number moves nobody
+      expect(await branchOf(L13)).toBe(B2)
+      expect(rule.beforeFirst).toEqual([null, B2])
+      expect(rule.stamped).toEqual([B1, B2]) // stamped; an own choice is left alone
+      expect(rule.afterMove).toEqual([B1, B2]) // the number moved, the leads stayed
+      expect(rule.nowL11).toBe(B2) // now follows the number's current branch
+      expect(rule.nowL13).toBe(B2)
+      expect(rule.nowL4).toBeNull() // number without a branch: none
+      expect(changed.find((c) => c.id === L11)?.previous).toBe(B1)
       throw new Error('ROLLBACK') // nothing is kept
     }, { timeout: 240_000, maxWait: 30_000 }).catch((e: Error) => { if (e.message !== 'ROLLBACK') throw e })
 

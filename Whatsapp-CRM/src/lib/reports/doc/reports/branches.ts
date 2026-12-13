@@ -37,9 +37,6 @@ export async function branchReport(c: ReportContext, canSeeMoney: boolean): Prom
   const totalCalls = sum(lines, (l) => l.calls) + now.unlinkedCalls
   const prevCalls = before ? sum(prevLines!, (l) => l.calls) + before.unlinkedCalls : null
 
-  const since = now.setupAt
-    ? `Leads before ${new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: c.tz }).format(now.setupAt)} follow today's number setup.`
-    : "Leads from before branches were set up follow today's number setup."
   const blocks: Block[] = [{
     kind: 'kpis', id: 'figures',
     items: [
@@ -72,7 +69,7 @@ export async function branchReport(c: ReportContext, canSeeMoney: boolean): Prom
       cell('Total'), cell(num(sum(lines, (l) => l.leads))), cell(num(sum(lines, (l) => l.won))), cell(num(sum(lines, (l) => l.lost))), cell(num(totalCalls), totalCalls),
       ...(canSeeMoney ? [cell(moneyText(totalMoney), moneyIn(totalMoney, cur))] : []),
     ],
-    note: `A lead belongs to the branch of the WhatsApp number it came in on, unless a supervisor chose another one on the lead. Leads from Instagram, Messenger, your website or forms have no WhatsApp number, so they need a branch chosen on the lead (or for several at once on the Leads page). Anything without a branch is Unassigned, so the lines add up to your total. Leads and calls are counted when they came in; won and lost when they were closed. ${since}`,
+    note: 'Each lead stays in the branch of the WhatsApp number it came in on (or the branch a supervisor chose). Leads from Instagram, Messenger, website and forms need a branch chosen on the lead. Anything without a branch is Unassigned, so the lines add up to your total. Leads and calls are counted when they came in; won and lost when they were closed.',
   })
   if (shown.some((l) => l.leads > 0)) {
     blocks.push({

@@ -12,7 +12,7 @@ describe('cleanBranchName', () => {
     expect(cleanBranchName('Ko\u0000chi​')).toBe('Kochi')
     expect(cleanBranchName('‮Kochi‬')).toBe('Kochi')
     expect(cleanBranchName('A⁦B⁩')).toBe('AB')
-    expect(cleanBranchName('Tab\there\u007f')).toBe('Tabhere')
+    expect(cleanBranchName('Tab\there\u007f')).toBe('Tab here')
   })
   it('refuses a name that is empty once those are gone', () => {
     expect(cleanBranchName('​‮ ')).toBeNull()

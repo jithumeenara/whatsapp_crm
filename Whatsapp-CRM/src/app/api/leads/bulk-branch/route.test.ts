@@ -23,7 +23,7 @@ vi.mock('@/lib/rate-limit', () => ({ checkRateLimit: () => ({ success: true }), 
 vi.mock('@/lib/db', () => ({
   prisma: {
     branch: { findFirst: async ({ where }: { where: { id: string; account_id: string; is_active: boolean } }) => (where.id === MINE && where.account_id === 'acc-1' && where.is_active ? { id: MINE, name: 'North', is_active: true } : null) },
-    $executeRaw: async (...a: unknown[]) => { h.writes.push(a); return 2 },
+    $queryRaw: async (...a: unknown[]) => { h.writes.push(a); return [{ id: 'x', previous: null }, { id: 'y', previous: null }] },
   },
 }))
 
