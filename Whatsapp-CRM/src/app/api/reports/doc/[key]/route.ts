@@ -5,7 +5,7 @@ import { businessTimezone } from '@/lib/ai/human-date'
 import { audit, auditCtx } from '@/lib/audit'
 import { tryAcquirePdfSlot } from '@/lib/reports/pdf/build-slots'
 import { resolveQuery } from '@/lib/reports/doc/period-query'
-import { accessFor, findReport, MEMBER_ID, type ExportFormat, type ReportDef } from '@/lib/reports/doc/registry'
+import { accessFor, findReport, mayDownload, MEMBER_ID, type ExportFormat, type ReportDef } from '@/lib/reports/doc/registry'
 import { loadDocBusiness } from '@/lib/reports/doc/business'
 import { docToPdf } from '@/lib/reports/doc/pdf'
 import { docToXlsx } from '@/lib/reports/doc/xlsx'
@@ -64,7 +64,9 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ key:
     const formatParam = q.get('format') ?? 'json'
     if (!['json', 'pdf', 'xlsx', 'pptx'].includes(formatParam)) return NextResponse.json({ error: 'Choose PDF, Excel or PowerPoint.' }, { status: 400 })
     const format = formatParam as 'json' | ExportFormat
-    if (format !== 'json' && !access.canExport) return NextResponse.json({ error: 'Only supervisors and above can download reports.' }, { status: 403 })
+    if (format !== 'json' && !mayDownload(def, access, format)) {
+      return NextResponse.json({ error: def.memberCard ? 'You can download your own card as a PDF. Other files are for supervisors and above.' : 'Only supervisors and above can download reports.' }, { status: 403 })
+    }
 
     const limit = checkRateLimit(`report-doc:${format === 'json' ? 'view' : 'export'}:${ctx.userId}`, format === 'json' ? VIEW_LIMIT : EXPORT_LIMIT)
     if (!limit.success) return rateLimitResponse(limit)

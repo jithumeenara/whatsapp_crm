@@ -87,6 +87,16 @@ export function accessFor(def: ReportDef, who: { userId: string; role: AccountRo
   return { allowed: true, userId: team ? null : who.userId, canExport: team, canSeeMoney }
 }
 
+/**
+ * May this person download this report in this format? Supervisors and
+ * above: every format. Anyone below: only their own Agent report card, as
+ * a PDF (access.userId is then themselves, never a request value).
+ */
+export function mayDownload(def: ReportDef, access: Access, format: ExportFormat): boolean {
+  if (access.canExport) return true
+  return !!def.memberCard && access.userId !== null && format === 'pdf'
+}
+
 /** The menu: reports this person may open, in order, with what they may export. */
 export function menuFor(who: { userId: string; role: AccountRole }) {
   return REPORTS.flatMap((def) => {

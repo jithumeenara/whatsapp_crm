@@ -12,7 +12,7 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import { usePathname, useRouter, useSearchParams } from "next/navigation"
 import Link from "next/link"
-import { ChevronLeft, Lock, RefreshCw } from "lucide-react"
+import { ChevronLeft, Download, Loader2, Lock, RefreshCw } from "lucide-react"
 import type { ReportDoc } from "@/lib/reports/doc/types"
 import { ApiError, apiFetch, errorText } from "@/lib/api-fetch"
 import { Button } from "@/components/ui/button"
@@ -22,6 +22,7 @@ import { PeriodBar } from "./period-bar"
 import { CompareControls } from "./compare-controls"
 import { ReportView } from "./report-view"
 import { useReportsMenu } from "./reports-nav"
+import { useReportExport } from "./report-export"
 import { apiQuery, readQuery, withQuery, type TabKey } from "./report-query"
 
 type State =
@@ -43,6 +44,8 @@ export function ReportPage({ reportKey }: { reportKey: string }) {
   const [state, setState] = useState<State>({ status: "loading" })
   const loadSeq = useRef(0)
   const requestQs = apiQuery({ ...q, tab }, "json")
+  // Below supervisor the only file is your own Agent card as a PDF.
+  const cardExport = useReportExport(reportKey === "agents" ? reportKey : null, { ...q, tab: "report" })
 
   const load = useCallback(async () => {
     const seq = ++loadSeq.current
@@ -132,6 +135,14 @@ export function ReportPage({ reportKey }: { reportKey: string }) {
         </Link>
       )}
       <PeriodBar />
+      {reportKey === "agents" && state.status === "ready" && state.doc.scope === "self" && (item?.exports?.length ?? 0) === 0 && (
+        <div className="flex justify-end">
+          <Button variant="outline" size="sm" onClick={() => void cardExport.run("pdf")} disabled={cardExport.busy !== null} aria-busy={cardExport.busy !== null}>
+            {cardExport.busy ? <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden /> : <Download aria-hidden />}
+            {cardExport.busy ? "Preparing…" : "Download my card (PDF)"}
+          </Button>
+        </div>
+      )}
 
       {hasCompare ? (
         <Tabs value={tab} onValueChange={(v) => setTab(v === "compare" ? "compare" : "report")}>
