@@ -86,6 +86,11 @@ const unknownQuestion = (over: Record<string, unknown> = {}) => decisionRow({
   ...over,
 })
 
+// Owner approved test change 2026-12-13: a Send / Edit button carries the reply version it was made for.
+const currentVersion = (id: string) => {
+  const v = (db.leadAgentDecision.rows.find((r) => r.id === id)?.answer as { pending_v?: number } | null | undefined)?.pending_v
+  return typeof v === 'number' ? { pendingVersion: v } : {}
+}
 const status = (id: unknown) => db.leadAgentDecision.rows.find((r) => r.id === id)!.status
 
 beforeEach(() => {
@@ -217,7 +222,7 @@ describe('assign answers', () => {
 
 describe('unknown_answer: the customer is messaged only after Send', () => {
   const typed = (decisionId: string, text: string, actor: DecisionActor = owner) => core.answerWithText({ accountId: 'acc', decisionId, text, actor })
-  const press = (decisionId: string, option: 'send_reply' | 'send_reply_save' | 'edit_reply' | 'not_now' | 'reply_now', actor: DecisionActor = owner) => core.answer({ accountId: 'acc', decisionId, option, actor })
+  const press = (decisionId: string, option: 'send_reply' | 'send_reply_save' | 'edit_reply' | 'not_now' | 'reply_now', actor: DecisionActor = owner) => core.answer({ accountId: 'acc', decisionId, option, actor, ...currentVersion(decisionId) })
 
   it('typing an answer sends nothing: it is shown back with Send, Send + save and Edit, and nothing is claimed', async () => {
     const row = unknownQuestion(); db.leadAgentDecision.reset([row])

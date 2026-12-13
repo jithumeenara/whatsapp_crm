@@ -118,8 +118,13 @@ async function answerInner({ accountId, decisionId, option, actor, pendingVersio
     return finish(row, actor, 'Test — nothing changed', 'answered', 'Test — nothing changed', { option, sample: true })
   }
   // A Send / Edit button made for an older typed reply must not act on the newer one.
-  if ((option === 'send_reply' || option === 'send_reply_save' || option === 'edit_reply') && typeof pendingVersion === 'number' && pendingVersion !== (answerOf(row).pending_v ?? 0)) {
-    return fail('bad_option', "There's a newer reply — use that one.")
+  // When a typed reply is waiting (it has a version), the button must name that version: a missing or old one is refused.
+  if (option === 'send_reply' || option === 'send_reply_save' || option === 'edit_reply') {
+    const stored = answerOf(row).pending_v
+    const waiting = typeof stored === 'number' && stored > 0
+    if (typeof pendingVersion === 'number' ? pendingVersion !== (stored ?? 0) : waiting) {
+      return fail('bad_option', "There's a newer reply — use that one.")
+    }
   }
 
   switch (option) {

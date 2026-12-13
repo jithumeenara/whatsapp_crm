@@ -69,6 +69,8 @@ const unknownQuestion = (over: Record<string, unknown> = {}) => decisionRow({
 const typed = (id: string, text: string, actor: DecisionActor = owner) => core.answerWithText({ accountId: 'acc', decisionId: id, text, actor })
 const press = (id: string, option: never | string, actor: DecisionActor = owner, extra: Record<string, unknown> = {}) => core.answer({ accountId: 'acc', decisionId: id, option: option as never, actor, ...extra } as never)
 const rowOf = (id: unknown) => db.leadAgentDecision.rows.find((r) => r.id === id)!
+// Owner approved test change 2026-12-13: a Send / Edit button carries the reply version it was made for.
+const ver = (id: unknown) => ({ pendingVersion: (rowOf(id).answer as { pending_v?: number }).pending_v })
 const sends = () => h.calls.filter((c) => c.startsWith('send:'))
 
 beforeEach(() => {
@@ -87,7 +89,7 @@ describe('M1: Send sends only a reply the person pressing it wrote', () => {
   it('another admin cannot send the owner\'s typed reply, and is told who must', async () => {
     const row = unknownQuestion(); db.leadAgentDecision.reset([row])
     await typed(row.id as string, 'The fee is on our website.', owner)
-    const r = await press(row.id as string, 'send_reply', admin)
+    const r = await press(row.id as string, 'send_reply', admin, ver(row.id))
     expect(r).toMatchObject({ ok: false })
     expect((r as { message: string }).message).toContain('Jithul')
     expect(sends()).toEqual([])
@@ -97,7 +99,7 @@ describe('M1: Send sends only a reply the person pressing it wrote', () => {
   it('the person who wrote it can still send it', async () => {
     const row = unknownQuestion(); db.leadAgentDecision.reset([row])
     await typed(row.id as string, 'The fee is on our website.', owner)
-    expect(await press(row.id as string, 'send_reply', owner)).toMatchObject({ ok: true })
+    expect(await press(row.id as string, 'send_reply', owner, ver(row.id))).toMatchObject({ ok: true })
     expect(sends()).toEqual(['send:text:The fee is on our website.'])
   })
 
@@ -140,7 +142,7 @@ describe('L6: Telegram and WhatsApp answers are audit-logged', () => {
     const row = unknownQuestion(); db.leadAgentDecision.reset([row])
     await press(row.id as string, 'assign_someone')
     await typed(row.id as string, 'The fee is on our website.')
-    await press(row.id as string, 'edit_reply')
+    await press(row.id as string, 'edit_reply', owner, ver(row.id))
     expect(ops()).toEqual(expect.arrayContaining(['lead_agent_decision_assign_list', 'lead_agent_decision_typed_answer', 'lead_agent_decision_edit_reply']))
   })
   it('the in-app route audits for itself, so the core adds nothing for the app', async () => {

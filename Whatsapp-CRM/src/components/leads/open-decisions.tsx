@@ -152,7 +152,7 @@ function DecisionRow({ item, onChanged }: { item: DecisionItem; onChanged: () =>
                 <button
                   key={o.key} type="button" disabled={!!busy}
                   title={o.why}
-                  onClick={() => (o.key === 'reply_now' ? setReplying(true) : void post({ option: o.key, ...(confirming && item.pending_v ? { pending_v: item.pending_v } : {}) }, o.key))}
+                  onClick={() => (o.key === 'reply_now' ? setReplying(true) : void post({ option: o.key, ...(item.pending_v ? { pending_v: item.pending_v } : {}) }, o.key))}
                   className={`inline-flex min-h-9 items-center gap-1.5 rounded-lg px-3 text-[12px] font-semibold disabled:opacity-60 ${loud ? 'bg-primary text-white hover:bg-primary/90' : 'border border-slate-200 text-slate-700 hover:bg-slate-50'}`}
                 >
                   {busy === o.key ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : o.recommended || o.key === 'send_reply' ? <Check className="h-3.5 w-3.5" aria-hidden="true" /> : null}
