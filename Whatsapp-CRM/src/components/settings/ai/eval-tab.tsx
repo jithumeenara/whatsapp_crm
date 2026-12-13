@@ -61,6 +61,13 @@ type EvalRun = {
   error: string | null;
   started_at: string;
   finished_at: string | null;
+  settings_snapshot?: { metrics?: RunMetrics } | null;
+};
+
+/** Search and faithfulness totals a finished run records (retrieval-metrics.ts). */
+type RunMetrics = {
+  retrieval: { scored: number; recall: Record<string, number | null>; mrr: number | null };
+  faithfulness: { measured: number; rate: number | null };
 };
 
 type EvalResult = {
@@ -76,6 +83,10 @@ type EvalResult = {
   /** null when the case names no expected source. */
   retrieval_hit?: boolean | null;
 };
+
+function pct(v: number | null | undefined): string {
+  return typeof v === 'number' ? `${Math.round(v * 100)}%` : 'n/a';
+}
 
 export function EvalTab({ configured }: { configured: boolean }) {
   const [cases, setCases] = useState<EvalCase[]>([]);
@@ -400,6 +411,16 @@ export function EvalTab({ configured }: { configured: boolean }) {
                     <p className="mt-1 text-[12px] text-slate-600">
                       Right knowledge found in {sourceFound} of {sourceChecked.length} tests that name a source
                       {sourceFound < sourceChecked.length ? ': the misses are a search problem, not a wording one.' : '.'}
+                    </p>
+                  )}
+                  {latest.settings_snapshot?.metrics && (
+                    <p className="mt-1 text-[12px] text-slate-600">
+                      {latest.settings_snapshot.metrics.retrieval.scored > 0 && latest.settings_snapshot.metrics.retrieval.mrr !== null
+                        ? `Search: right knowledge in the top 3 for ${pct(latest.settings_snapshot.metrics.retrieval.recall.at_3)}, first-hit score ${latest.settings_snapshot.metrics.retrieval.mrr.toFixed(2)}. `
+                        : ''}
+                      {latest.settings_snapshot.metrics.faithfulness.rate !== null
+                        ? `Replies fully backed by your knowledge: ${pct(latest.settings_snapshot.metrics.faithfulness.rate)}.`
+                        : ''}
                     </p>
                   )}
                   <p className="mt-1 text-[12px] text-slate-500">

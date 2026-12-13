@@ -22,6 +22,7 @@
  * trust.
  */
 
+import { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/db'
 import { GoogleGenerativeAI } from '@/lib/ai/genai'
 import { runCustomerTurn, type CustomerAiConfig } from '../customer-pipeline'
@@ -32,6 +33,7 @@ import { normalizeMalayalam } from '../term-bridge'
 import { cleanPhrases, ensureEvalColumns } from './schema'
 import { retrievalSettingsFor } from '../retrieval-settings'
 import { tokensFromGemini } from '../pricing'
+import { buildRunMetrics, faithfulOf, retrievalCase, type CaseMetric } from './retrieval-metrics'
 
 /**
  * The model that grades answers, resolved rather than hardcoded.
@@ -114,6 +116,7 @@ export async function runEvalSuite(args: {
 
   let passed = 0
   let failed = 0
+  const perCase: CaseMetric[] = []
 
   try {
     for (const [index, testCase] of cases.entries()) {
@@ -127,6 +130,7 @@ export async function runEvalSuite(args: {
 
       if (outcome.passed) passed++
       else failed++
+      perCase.push({ case_id: testCase.id, scored: outcome.scored ?? false, rank: outcome.rank ?? null, faithful: outcome.faithful ?? null })
 
       await prisma.aiEvalResult.create({
         data: {
@@ -148,7 +152,16 @@ export async function runEvalSuite(args: {
 
     await prisma.aiEvalRun.update({
       where: { id: run.id },
-      data: { status: 'completed', passed, failed, finished_at: new Date() },
+      data: {
+        status: 'completed',
+        passed,
+        failed,
+        finished_at: new Date(),
+        // Search and faithfulness totals sit beside the settings the run was
+        // measured under (no new column): recall@k, MRR, share of replies
+        // fully supported by the material given.
+        settings_snapshot: { ...(run.settings_snapshot as Record<string, unknown>), metrics: buildRunMetrics(perCase) } as Prisma.InputJsonValue,
+      },
     })
   } catch (err) {
     await prisma.aiEvalRun.update({
@@ -180,6 +193,11 @@ type CaseOutcome = {
    *  case names none. Scored apart from `passed`, so a run tells "never
    *  found it" (retrieval) from "found it, answered wrong" (the reply). */
   retrievalHit?: boolean | null
+  /** Whether the case names an expected source, and where it came back (1 = first). */
+  scored?: boolean
+  rank?: number | null
+  /** Every claim supported by the material given; null when the reply check did not run. */
+  faithful?: boolean | null
 }
 
 /**
@@ -242,7 +260,14 @@ async function runOneCase(args: {
   // Which knowledge the reply drew on, and whether it was the one the
   // case expects (migration 196). Recorded on every outcome below.
   const sourcesUsed = Array.isArray(turn.knowledgeUsed) ? turn.knowledgeUsed.slice(0, 20) : []
-  const extra = { sourcesUsed, retrievalHit: retrievalHit(args.testCase.expected_source, sourcesUsed) }
+  const found = retrievalCase(args.testCase.expected_source, sourcesUsed)
+  const extra = {
+    sourcesUsed,
+    retrievalHit: retrievalHit(args.testCase.expected_source, sourcesUsed),
+    scored: found.scored,
+    rank: found.rank,
+    faithful: faithfulOf(turn.validation),
+  }
   const latencyMs = Date.now() - startedAt
 
   // ── Cases that should hand off ───────────────────────────────
