@@ -33,7 +33,7 @@ import {
 } from '@/lib/whatsapp/phone-utils'
 import { prisma } from '@/lib/db'
 import { sendToWebsiteVisitor } from '@/lib/webchat/outbound'
-import { loadSocialTarget, socialPost, socialSendAttachment, socialSenderAction, type SocialChannel, type SocialTarget } from '@/lib/meta/social-messaging'
+import { loadSocialTarget, socialPost, socialSendAttachment, socialSenderAction, socialSendVoice, type SocialChannel, type SocialTarget } from '@/lib/meta/social-messaging'
 
 interface SendTextEngineArgs {
   accountId: string
@@ -1155,6 +1155,32 @@ export async function engineSendVoiceNote(args: {
     const { sendVoiceToTelegram } = await import('@/lib/telegram/outbound')
     const row = await sendVoiceToTelegram({ accountId: args.accountId, conversationId: args.conversationId, audio: args.audio, mimeType: args.mimeType, transcript: args.transcript })
     return { whatsapp_message_id: row.message_id ?? row.id }
+  }
+  // Instagram / Messenger: an audio attachment (WAV from speak()); a
+  // format Meta refuses there throws, and the caller sends the words.
+  if (isSocial(voiceChannel)) {
+    const target = await loadSocialTarget(args.accountId, args.contactId, voiceChannel)
+    await socialSenderAction(target, 'typing_on')
+    const { messageId } = await socialSendVoice(target, args.audio, args.mimeType)
+    const mid = messageId ?? `${voiceChannel === 'instagram' ? 'ig' : 'fb'}_voice_${Date.now()}`
+    const savedMsg = await prisma.message.create({
+      data: {
+        conversation_id: args.conversationId,
+        sender_type: 'bot',
+        content_type: 'audio',
+        content_text: args.transcript,
+        transcript: args.transcript,
+        message_id: mid,
+        status: 'sent',
+      },
+    })
+    const lastMessageAt = new Date()
+    await prisma.conversation.update({
+      where: { id: args.conversationId },
+      data: { last_message_text: args.transcript.slice(0, 120), last_message_at: lastMessageAt },
+    })
+    await notifyBotMessage(args.accountId, savedMsg, args.conversationId, { last_message_text: args.transcript.slice(0, 120), last_message_at: lastMessageAt.toISOString() })
+    return { whatsapp_message_id: mid }
   }
   const { contact, sanitized, config } = await resolveContactAndConfig(
     args.accountId,

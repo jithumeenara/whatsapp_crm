@@ -22,6 +22,46 @@ export function decodeTtsAudio(bytes: Buffer, mimeType: string | undefined): Dec
   return { pcm: toInt16(bytes), sampleRate: rateFromMime(mimeType) }
 }
 
+/** 16-bit mono PCM as a WAV file — the voice format Instagram and
+ *  Messenger accept that both speech engines can give (Meta takes aac,
+ *  m4a, wav or mp4 there, not OGG/Opus or MP3). */
+export function encodeWav(pcm: Int16Array, sampleRate: number): Buffer {
+  const dataBytes = pcm.length * 2
+  const out = Buffer.alloc(44 + dataBytes)
+  out.write('RIFF', 0, 'ascii')
+  out.writeUInt32LE(36 + dataBytes, 4)
+  out.write('WAVE', 8, 'ascii')
+  out.write('fmt ', 12, 'ascii')
+  out.writeUInt32LE(16, 16) // fmt chunk size
+  out.writeUInt16LE(1, 20) // PCM
+  out.writeUInt16LE(1, 22) // mono
+  out.writeUInt32LE(sampleRate, 24)
+  out.writeUInt32LE(sampleRate * 2, 28) // byte rate
+  out.writeUInt16LE(2, 32) // block align
+  out.writeUInt16LE(16, 34) // bits per sample
+  out.write('data', 36, 'ascii')
+  out.writeUInt32LE(dataBytes, 40)
+  for (let i = 0; i < pcm.length; i++) out.writeInt16LE(pcm[i], 44 + i * 2)
+  return out
+}
+
+/** Several WAV pieces (one per sentence from Cloud TTS) as ONE file.
+ *  Gluing the files end to end would leave a second header inside the
+ *  sound; players either click on it or stop at the first piece. */
+export function joinWavFiles(files: Buffer[]): Buffer {
+  if (files.length === 1) return files[0]
+  const decoded = files.map((f) => decodeTtsAudio(f, 'audio/wav'))
+  const rate = decoded[0]?.sampleRate ?? DEFAULT_RATE
+  const total = decoded.reduce((n, d) => n + d.pcm.length, 0)
+  const pcm = new Int16Array(total)
+  let at = 0
+  for (const d of decoded) {
+    pcm.set(d.pcm, at)
+    at += d.pcm.length
+  }
+  return encodeWav(pcm, rate)
+}
+
 function isWav(b: Buffer): boolean {
   return b.length >= 12 && b.toString('ascii', 0, 4) === 'RIFF' && b.toString('ascii', 8, 12) === 'WAVE'
 }

@@ -21,7 +21,7 @@
  * which is what the customer actually needs.
  */
 import { TTS_VOICES } from './tts-voices'
-import { decodeTtsAudio } from './tts-audio'
+import { decodeTtsAudio, encodeWav } from './tts-audio'
 
 /**
  * The MP3 encoder, loaded on demand.
@@ -102,7 +102,7 @@ const SAMPLES_PER_FRAME = 1152
 
 export type SpeechResult = {
   buffer: Buffer
-  mimeType: 'audio/mpeg'
+  mimeType: 'audio/mpeg' | 'audio/wav'
   durationSec: number
   /** Present when the provider reported it, so the caller can
    *  record what the synthesis cost. */
@@ -120,6 +120,8 @@ export async function synthesizeSpeech(args: {
   apiKey: string
   text: string
   voiceName?: string
+  /** 'wav' for Instagram / Messenger, which do not take MP3. */
+  format?: 'mp3' | 'wav'
 }): Promise<SpeechResult> {
   const voiceName = resolveVoice(args.voiceName)
   const spoken = stripForSpeech(args.text)
@@ -129,8 +131,10 @@ export async function synthesizeSpeech(args: {
   for (const model of TTS_MODELS) {
     try {
       const { pcm, sampleRate, usage } = await requestPcm({ apiKey: args.apiKey, model, text: spoken, voiceName })
+      const durationSec = pcm.length / sampleRate
+      if (args.format === 'wav') return { buffer: encodeWav(pcm, sampleRate), mimeType: 'audio/wav', durationSec, usage }
       const buffer = await pcmToMp3(pcm, sampleRate)
-      return { buffer, mimeType: 'audio/mpeg', durationSec: pcm.length / sampleRate, usage }
+      return { buffer, mimeType: 'audio/mpeg', durationSec, usage }
     } catch (err) {
       lastError = err instanceof Error ? err : new Error(String(err))
       // Try the next model only for "this model is gone" style failures.

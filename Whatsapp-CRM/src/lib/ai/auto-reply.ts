@@ -899,6 +899,8 @@ async function runAutoReply(args: AutoReplyArgs): Promise<AutoReplyOutcome> {
         geminiApiKey: geminiEntry?.api_key ? decrypt(geminiEntry.api_key) : null,
         cloudVoice: aiConfig.cloud_voice,
         geminiVoice: aiConfig.voice_name,
+        // Instagram / Messenger take wav, not WhatsApp's OGG or MP3.
+        ...(args.channel === 'instagram' || args.channel === 'facebook' ? { format: 'wav' as const } : {}),
       })
       const sent = await engineSendVoiceNote({
         accountId: args.accountId,

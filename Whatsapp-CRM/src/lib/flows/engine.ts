@@ -2397,6 +2397,8 @@ async function advanceFromNodeKey(
               geminiApiKey,
               cloudVoice: aiConfig.cloud_voice,
               geminiVoice: aiConfig.voice_name,
+              // Instagram / Messenger take wav, not WhatsApp's OGG or MP3.
+              ...(replyChannel === "instagram" || replyChannel === "facebook" ? { format: "wav" as const } : {}),
             });
             const sent = await engineSendVoiceNote({
               accountId: run.account_id,

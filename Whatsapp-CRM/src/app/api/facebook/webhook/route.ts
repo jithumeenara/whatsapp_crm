@@ -749,12 +749,15 @@ async function processFbMessage({
 
   // A voice note becomes its words (inbound-voice.ts), answered like typed
   // text — before this, a voice note on Messenger got no answer.
+  // Set once the voice note is turned into words: the reply then speaks back.
+  let wasVoice = false
   if (contentType === "audio" && mediaUrl && savedRowId && !text) {
     const audioUrl = mediaUrl
     const words = await transcribeStoredAudio({ accountId, messageId: savedRowId, getAudio: () => fetchMetaCdnAudio(audioUrl) })
     if (words) {
       text = words
       contentText = words
+      wasVoice = true
     }
   }
 
@@ -800,7 +803,7 @@ async function processFbMessage({
 
   const engineMessage = replyId
     ? { kind: "interactive_reply" as const, reply_id: replyId, reply_title: postbackTitle ?? contentText ?? "", meta_message_id: messageId }
-    : { kind: "text" as const, text: contentText ?? "", meta_message_id: messageId }
+    : { kind: "text" as const, text: contentText ?? "", meta_message_id: messageId, ...(wasVoice ? { was_voice: true } : {}) }
 
   const msgCount = await prisma.message.count({
     where: { conversation_id: conversation.id, sender_type: "customer" },
@@ -858,6 +861,7 @@ async function processFbMessage({
       message: imageTurn?.message ?? replyText,
       ...(imageTurn ? { image: imageTurn.image } : {}),
       channel: "facebook",
+      wasVoice,
     })
       .then((outcome) => logAutoReplyOutcome("facebook", conversation.id, outcome))
       .catch((err) => console.error("[Facebook] AI auto-reply failed:", err instanceof Error ? err.message : err))

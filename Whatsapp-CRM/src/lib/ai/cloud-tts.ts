@@ -21,6 +21,7 @@
 
 import { getAccessToken, hasCloudCredentials, clearTokenCache, type ServiceAccount } from './google-auth'
 import { CLOUD_VOICE_CHARACTERS } from './cloud-voices'
+import { joinWavFiles } from './tts-audio'
 
 const TTS_ENDPOINT = 'https://texttospeech.googleapis.com/v1/text:synthesize'
 
@@ -105,11 +106,13 @@ const TTS_TIMEOUT_MS = 15_000
 /** WhatsApp renders OGG/Opus as a voice note with a waveform and plays
  *  MP3 as an attached file. Both are accepted; only one looks like a
  *  person replying. */
-export type CloudAudioEncoding = 'OGG_OPUS' | 'MP3'
+export type CloudAudioEncoding = 'OGG_OPUS' | 'MP3' | 'LINEAR16'
 
 export interface CloudSpeechResult {
   buffer: Buffer
-  mimeType: 'audio/ogg' | 'audio/mpeg'
+  /** audio/wav (LINEAR16) is for Instagram / Messenger, which take
+   *  neither OGG/Opus nor MP3. */
+  mimeType: 'audio/ogg' | 'audio/mpeg' | 'audio/wav'
   voiceUsed: string
   languageCode: string
 }
@@ -254,9 +257,14 @@ export async function synthesizeWithCloudTts(args: {
   const buffers: Buffer[] = []
   for (const piece of pieces) buffers.push(await speakPiece(piece))
 
+  // LINEAR16 arrives as a WAV file per piece; the pieces are joined into
+  // one file rather than glued, which would leave headers in the sound.
+  const buffer = encoding === 'LINEAR16'
+    ? joinWavFiles(buffers)
+    : buffers.length === 1 ? buffers[0] : Buffer.concat(buffers)
   return {
-    buffer: buffers.length === 1 ? buffers[0] : Buffer.concat(buffers),
-    mimeType: encoding === 'OGG_OPUS' ? 'audio/ogg' : 'audio/mpeg',
+    buffer,
+    mimeType: encoding === 'OGG_OPUS' ? 'audio/ogg' : encoding === 'LINEAR16' ? 'audio/wav' : 'audio/mpeg',
     voiceUsed: voiceName,
     languageCode,
   }

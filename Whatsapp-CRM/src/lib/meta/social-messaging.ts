@@ -227,6 +227,42 @@ export async function humanAgentEnabled(accountId: string, channel: SocialChanne
   }
 }
 
+/** Audio Meta takes on Instagram and Messenger (Meta messaging docs:
+ *  aac, m4a, wav, mp4; 25 MB). OGG/Opus and MP3 are not on the list. */
+const SOCIAL_VOICE_TYPES: Record<string, string> = {
+  'audio/wav': 'wav', 'audio/x-wav': 'wav', 'audio/aac': 'aac', 'audio/mp4': 'm4a', 'audio/x-m4a': 'm4a',
+}
+const SOCIAL_VOICE_MAX_BYTES = 25 * 1024 * 1024
+
+/**
+ * A spoken AI reply, uploaded with the message as an audio attachment —
+ * the bytes go straight to Meta, so no public link to our server is made.
+ * Anything Meta would refuse is refused here first, so the caller sends
+ * the words instead.
+ */
+export async function socialSendVoice(
+  target: SocialTarget,
+  audio: Buffer,
+  mimeType: string,
+): Promise<{ messageId: string | null }> {
+  const mime = mimeType.split(';')[0].trim().toLowerCase()
+  const ext = SOCIAL_VOICE_TYPES[mime]
+  if (!ext) throw new Error(`Instagram and Messenger take voice as wav, m4a or aac, not ${mime}.`)
+  if (audio.length === 0 || audio.length > SOCIAL_VOICE_MAX_BYTES) throw new Error('The voice reply is empty or over 25 MB.')
+  const form = new FormData()
+  form.append('recipient', JSON.stringify({ id: target.recipientId }))
+  form.append('message', JSON.stringify({ attachment: { type: 'audio', payload: { is_reusable: false } } }))
+  form.append('filedata', new Blob([new Uint8Array(audio)], { type: mime }), `reply.${ext}`)
+  form.append('messaging_type', 'RESPONSE')
+  const res = await fetch(`${target.url}?access_token=${encodeURIComponent(target.token)}`, { method: 'POST', body: form })
+  const data = (await res.json().catch(() => ({}))) as { message_id?: string; error?: { message?: string; code?: number; error_subcode?: number } }
+  if (!res.ok || data.error) {
+    console.error(`[${target.channel} voice] Meta error:`, res.status, data.error?.code, data.error?.message)
+    throw new Error(explainMetaError(data.error, res.status))
+  }
+  return { messageId: data.message_id ?? null }
+}
+
 /**
  * An image, video, audio file or document. A public https link is passed to
  * Meta; this account's own upload (/api/files/…, behind sign-in, so Meta

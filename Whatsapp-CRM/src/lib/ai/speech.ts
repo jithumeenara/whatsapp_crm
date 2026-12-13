@@ -43,6 +43,10 @@ export async function speak(args: {
   cloudVoice?: string
   /** Gemini prebuilt voice name, used only by the fallback. */
   geminiVoice?: string
+  /** 'wav' for Instagram / Messenger: Meta takes aac, m4a, wav or mp4
+   *  there, never OGG/Opus or MP3. Unset keeps each engine's WhatsApp
+   *  default. */
+  format?: 'wav'
 }): Promise<SpeechOutput> {
   // Stripped here, once, rather than inside one engine.
   //
@@ -69,6 +73,7 @@ export async function speak(args: {
         text: spoken,
         character: args.cloudVoice,
         account: credentials.account,
+        ...(args.format === 'wav' ? { encoding: 'LINEAR16' as const } : {}),
       })
       console.log(
         `[speech] cloud · ${result.languageCode ?? '?'} · ${result.voiceUsed ?? 'default voice'} · ${Date.now() - startedAt}ms`,
@@ -123,6 +128,7 @@ export async function speak(args: {
     apiKey: args.geminiApiKey,
     text: spoken,
     voiceName: args.geminiVoice,
+    ...(args.format === 'wav' ? { format: 'wav' as const } : {}),
   })
 
   // Voice replies are billed in audio output tokens, which are far from
