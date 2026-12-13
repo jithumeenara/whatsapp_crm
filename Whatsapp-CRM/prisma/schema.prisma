@@ -3150,6 +3150,9 @@ model DataRecord {
   /// The reference a person quotes for a web-form submission (every row
   /// of a group shares it). Random, 12 characters. Migration 151.
   public_ref  String?
+  /// The form language the person used (a code such as "hi"), for rows
+  /// from a public form. Null for every other row. Migration 223.
+  form_lang   String?  @db.VarChar(8)
   created_at DateTime @default(now()) @db.Timestamptz(6)
   updated_at DateTime @updatedAt @db.Timestamptz(6)
 

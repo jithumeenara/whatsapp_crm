@@ -123,6 +123,9 @@ export interface DataRecord {
   /** Where the row came from — see lib/data-store/sources.ts. Null for
    *  rows written before this was recorded. */
   source?: string | null
+  /** People sent together in one public-form submission share this id. */
+  batch_id?: string | null
+  batch_index?: number | null
   created_at: string
   updated_at: string
 }

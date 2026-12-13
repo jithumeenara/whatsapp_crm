@@ -39,5 +39,7 @@ export function ensureDataStoreColumns(): Promise<void> {
     await prisma.$executeRawUnsafe(
       'CREATE INDEX IF NOT EXISTS data_records_public_ref_idx ON data_records (table_id, public_ref) WHERE public_ref IS NOT NULL',
     )
+    // Migration 223: the form language the person used.
+    await prisma.$executeRawUnsafe('ALTER TABLE data_records ADD COLUMN IF NOT EXISTS form_lang varchar(8)')
   })
 }

@@ -16,7 +16,7 @@
 import { prisma } from '@/lib/db'
 import { sendStaffAlert } from '@/lib/whatsapp/staff-alert'
 import { COUNTRY_CODES, DEFAULT_COUNTRY_ISO, splitE164 } from '@/lib/country-codes'
-import { confirmParams, whatsappNumber, type FormConfirm } from './form-group'
+import { confirmParams, confirmTemplate, whatsappNumber, type FormConfirm } from './form-group'
 
 /** Past these the rows are still saved; only the messages stop.
  *  Per form: 20 in 10 minutes. Per address that sent the form: 5 an hour.
@@ -87,6 +87,10 @@ export async function sendFormConfirmations(args: {
   sender: string
   /** Questions never sent in a message (ID numbers, bank details). */
   sensitive: ReadonlySet<string>
+  /** The form language the submitter used (a form-i18n code), null = the form's main one. */
+  lang?: string | null
+  /** The business's translations in that language (live copy, never stale ones). */
+  copy?: Readonly<Record<string, string>>
 }): Promise<void> {
   try {
     if (args.rows.length === 0 || (!args.submitter && !args.person)) return
@@ -102,7 +106,7 @@ export async function sendFormConfirmations(args: {
         : s.phone_key ? whatsappNumber(args.rows[0].data[s.phone_key], dial) : null
       if (to) {
         used.add(to)
-        sends.push({ to, spec: s, params: confirmParams(s, { data: args.rows[0].data, names, count: args.rows.length, reference: args.reference, business: args.business, sensitive: args.sensitive }) })
+        sends.push({ to, spec: s, params: confirmParams(s, { data: args.rows[0].data, names, count: args.rows.length, reference: args.reference, business: args.business, sensitive: args.sensitive, copy: args.copy }) })
       }
     }
     if (args.person && args.person.phone_key) {
@@ -113,7 +117,7 @@ export async function sendFormConfirmations(args: {
         if (!to || used.has(to)) continue
         used.add(to)
         const personName = String(row.data[args.nameKey ?? ''] ?? '').trim()
-        sends.push({ to, spec: p, params: confirmParams(p, { data: row.data, names, count: args.rows.length, reference: args.reference, business: args.business, personName, sensitive: args.sensitive }) })
+        sends.push({ to, spec: p, params: confirmParams(p, { data: row.data, names, count: args.rows.length, reference: args.reference, business: args.business, personName, sensitive: args.sensitive, copy: args.copy }) })
       }
     }
 
@@ -123,7 +127,7 @@ export async function sendFormConfirmations(args: {
       const r = await sendStaffAlert({
         accountId: args.accountId,
         numbers: [s.to],
-        template: s.spec.template,
+        template: confirmTemplate(s.spec, args.lang),
         templateParams: s.params,
         text: '',
         label: 'form-confirm',

@@ -11,12 +11,14 @@ import {
   FORM_TOKEN,
   checkRenderTicket,
   loadPublicForm,
+  publicFormSources,
   validateFormValues,
   verifyPersonalLink,
 } from '@/lib/data-store/public-form-server'
 import { afterRecordCreated } from '@/lib/data-store/record-events'
 import { batchDuplicates, groupActive, isSensitiveQuestion, personNameKey, splitSubmission } from '@/lib/data-store/form-group'
 import { sendFormConfirmations } from '@/lib/data-store/form-confirm'
+import { formLangList, isFormLang, LEGACY_LANGUAGES, liveCopy, type FormLang } from '@/lib/data-store/form-i18n'
 import { randomUUID } from 'crypto'
 import { ensureDataStoreColumns } from '@/lib/data-store/schema'
 import { publicFormSubmitted } from '@/lib/audit/actors'
@@ -214,6 +216,11 @@ export async function POST(req: Request, { params }: { params: Promise<{ token: 
     // be guessed, and the same on every row of a group (migration 151).
     const publicRef = makeRef()
 
+    // The language the form was read in: only one this form offers, else
+    // its main one. Saved on each row, and the confirmation follows it.
+    const offered = form.config.languages ?? LEGACY_LANGUAGES
+    const lang: FormLang = isFormLang(body.lang) && formLangList(offered).includes(body.lang) ? body.lang : offered.main
+
     // A group is saved whole or not at all, and once (the unique batch index).
     let created
     try {
@@ -227,6 +234,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ token: 
               data: data as Prisma.InputJsonValue,
               source: 'web_form',
               public_ref: publicRef,
+              form_lang: lang,
               ...(batchId ? { batch_id: batchId, batch_index: i + 1 } : {}),
             },
           }),
@@ -265,6 +273,9 @@ export async function POST(req: Request, { params }: { params: Promise<{ token: 
       person: group ? form.config.confirm_person : null,
       sender: ip,
       sensitive: new Set(form.fields.filter(isSensitiveQuestion).map((f) => f.key)),
+      lang,
+      // The business's own words in that language; stale ones are left out.
+      copy: lang === offered.main ? {} : liveCopy(form.config.copy ?? {}, lang, publicFormSources(form), offered.main),
     })
 
     // A signed link, good for an hour, to the PDF of this confirmation: only when the business switched it on.

@@ -228,8 +228,10 @@ const VALUE_LABELS: Record<string, string> = {
 
 /** One confirmation: template, the number it goes to, what fills each variable. */
 export function ConfirmSettings({
-  title, hint, value, templates, phoneQuestions, valueQuestions, perPerson, groupOn, onChange,
+  title, hint, value, templates, phoneQuestions, valueQuestions, perPerson, groupOn, onChange, extraLanguages,
 }: {
+  /** The form's other languages: each may have its own approved template. */
+  extraLanguages?: ReadonlyArray<{ code: string; native: string }>
   title: string
   hint: string
   value: FormConfirm | null
@@ -270,6 +272,30 @@ export function ConfirmSettings({
               ))}
             </select>
           </label>
+          {(extraLanguages ?? []).map((l) => {
+            const mine = (templates ?? []).filter((t) => (t.language ?? "").toLowerCase().split(/[-_]/)[0] === l.code)
+            const chosen = value.templates?.[l.code] ?? ""
+            return (
+              <label key={l.code} className="flex flex-col gap-1 text-[12px] text-slate-600" htmlFor={`${id}-template-${l.code}`}>
+                Template for people who use the form in {l.native}
+                <select
+                  id={`${id}-template-${l.code}`}
+                  value={chosen}
+                  onChange={(e) => {
+                    const next = { ...(value.templates ?? {}) }
+                    if (e.target.value) next[l.code] = e.target.value
+                    else delete next[l.code]
+                    set({ templates: Object.keys(next).length ? next : undefined })
+                  }}
+                  className={FIELD}
+                >
+                  <option value="">Same as above</option>
+                  {mine.map((t) => <option key={t.name} value={t.name}>{t.name}</option>)}
+                </select>
+                {mine.length === 0 && <span className="text-[11px] text-slate-400">No approved template in this language yet.</span>}
+              </label>
+            )
+          })}
           {!value.template && templates !== null && (
             <p className="rounded-lg bg-amber-50 px-2.5 py-2 text-[11.5px] text-amber-900">Choose a template — until then no message is sent, and this switch turns itself off when you save.</p>
           )}

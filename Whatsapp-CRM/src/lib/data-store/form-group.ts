@@ -15,6 +15,8 @@
  * submit route read the same rules.
  */
 
+import { isFormLang } from './form-i18n'
+
 /** No submission carries more people than this, whatever is configured. */
 export const GROUP_HARD_MAX = 50
 
@@ -38,6 +40,14 @@ export interface FormConfirm {
   phone_key: string
   /** What goes in {{1}}, {{2}}… in order (CONFIRM_VALUES, or field:<key>). */
   params: string[]
+  /** Optional: an approved template per form language (code → template
+   *  name). A reader in a language not listed gets `template`. */
+  templates?: Record<string, string>
+}
+
+/** The template for a reader's form language, else the form's usual one. */
+export function confirmTemplate(spec: FormConfirm, lang: string | null | undefined): string {
+  return (lang && spec.templates?.[lang]) || spec.template
 }
 
 export const CONFIRM_VALUES = ['names', 'count', 'reference', 'business', 'person_name'] as const
@@ -83,7 +93,13 @@ export function parseConfirm(raw: unknown, fieldKeys?: readonly string[]): FormC
     .slice(0, 20)
     .map((p) => (typeof p === 'string' ? p : ''))
     .map((p) => ((CONFIRM_VALUES as readonly string[]).includes(p) || (p.startsWith('field:') && known(p.slice(6))) ? p : ''))
-  return { template, phone_key: phone, params }
+  const templates: Record<string, string> = {}
+  if (r.templates && typeof r.templates === 'object' && !Array.isArray(r.templates)) {
+    for (const [code, name] of Object.entries(r.templates as Record<string, unknown>)) {
+      if (isFormLang(code) && typeof name === 'string' && /^[a-z0-9_]+$/.test(name.trim()) && name.trim().length <= 512) templates[code] = name.trim()
+    }
+  }
+  return { template, phone_key: phone, params, ...(Object.keys(templates).length ? { templates } : {}) }
 }
 
 /** The per-person question a person is shown by on their card: a name if there is one. */
@@ -192,8 +208,13 @@ export function cleanParam(text: string, max = 60): string {
  *  on the form lose links and are kept short; a sensitive question is never sent. */
 export function confirmParams(
   spec: FormConfirm,
-  ctx: { data: Answers; names: string[]; count: number; reference: string; business: string; personName?: string; sensitive?: ReadonlySet<string> },
+  ctx: {
+    data: Answers; names: string[]; count: number; reference: string; business: string; personName?: string; sensitive?: ReadonlySet<string>
+    /** The business's translations in the reader's language (live copy: opt:<key>:<value> → words). */
+    copy?: Readonly<Record<string, string>>
+  },
 ): string[] {
+  const words = (key: string, v: string) => ctx.copy?.[`opt:${key}:${v}`] ?? v
   return spec.params.map((p) => {
     if (p === 'names') {
       const list = ctx.names.map((n) => cleanParam(n, 40)).filter(Boolean)
@@ -207,7 +228,7 @@ export function confirmParams(
       const key = p.slice(6)
       if (ctx.sensitive?.has(key)) return ''
       const v = ctx.data[key]
-      return cleanParam(Array.isArray(v) ? v.join(', ') : typeof v === 'boolean' ? (v ? 'Yes' : 'No') : String(v ?? ''))
+      return cleanParam(Array.isArray(v) ? v.map((x) => words(key, String(x))).join(', ') : typeof v === 'boolean' ? (v ? 'Yes' : 'No') : words(key, String(v ?? '')))
     }
     return ''
   }).map((v) => v.trim() || '-')

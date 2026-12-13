@@ -36,6 +36,8 @@ import { FieldEditor } from "@/components/data/field-editor"
 import { RecordDetailModal } from "@/components/data/record-detail-modal"
 import { AiRegistrationToggle } from "@/components/data/ai-registration-toggle"
 import { RecordFilters } from "@/components/data/record-filters"
+import { BatchEditPanel } from "@/components/data/batch-edit-panel"
+import { isUuid } from "@/lib/uuid"
 import { applyFilters, activeFilterCount, filterableFields, optionsFor, type FilterMap } from "@/lib/data-store/filters"
 import { ConfirmDialog } from "@/components/ui/confirm-dialog"
 import { TableAiChip } from "@/components/data/table-ai-chip"
@@ -239,6 +241,9 @@ export default function DataTablePage() {
   const [filters, setFilters] = useState<FilterMap>({})
   const [filtersOpen, setFiltersOpen] = useState(false)
   const [sourceFilter, setSourceFilter] = useState("")
+  // "Show this group": the people sent together in one form submission.
+  const [batchFilter, setBatchFilter] = useState<string | null>(null)
+  const [batchOpen, setBatchOpen] = useState(false)
   const [sort, setSort] = useState<Sort>(null)
   const [prefs, setPrefs] = useState<ViewPrefs>({ hidden: [], density: "comfortable", pageSize: 25, view: "table" })
   const [page, setPage] = useState(1)
@@ -326,6 +331,8 @@ export default function DataTablePage() {
     const q = new URLSearchParams(window.location.search)
     const t = setTimeout(() => {
       if (q.get("q")) setSearch(q.get("q") ?? "")
+      const bid = q.get("batch")
+      if (isUuid(bid)) setBatchFilter(bid.toLowerCase())
       const rid = q.get("r")
       if (rid) {
         const rec = records.find((x) => x.id === rid)
@@ -341,9 +348,11 @@ export default function DataTablePage() {
     else q.delete("q")
     if (viewingRecord) q.set("r", viewingRecord.id)
     else q.delete("r")
+    if (batchFilter) q.set("batch", batchFilter)
+    else q.delete("batch")
     const next = `${window.location.pathname}${q.toString() ? `?${q}` : ""}`
     if (next !== `${window.location.pathname}${window.location.search}`) window.history.replaceState(null, "", next)
-  }, [search, viewingRecord])
+  }, [search, viewingRecord, batchFilter])
 
   function updatePrefs(patch: Partial<ViewPrefs>) {
     setPrefs((p) => {
@@ -433,6 +442,7 @@ export default function DataTablePage() {
     const needle = deferredSearch.trim().toLowerCase()
     const searched = records.filter((r) => {
       if (sourceFilter && (r.source ?? "") !== sourceFilter) return false
+      if (batchFilter && (r.batch_id ?? "") !== batchFilter) return false
       if (!needle) return true
       return (
         Object.values(r.data as Record<string, unknown>).some((v) => String(v ?? "").toLowerCase().includes(needle)) ||
@@ -444,7 +454,7 @@ export default function DataTablePage() {
       )
     })
     return { searched, filtered: applyFilters(searched, fields, filters) }
-  }, [records, deferredSearch, sourceFilter, fields, filters])
+  }, [records, deferredSearch, sourceFilter, batchFilter, fields, filters])
   const activeFilters = activeFilterCount(filters)
   const canFilter = filterableFields(fields, records).length > 0
   const presentSources = Array.from(new Set(records.map((r) => r.source).filter(isRecordSource)))
@@ -490,7 +500,7 @@ export default function DataTablePage() {
   const lastShown = Math.min(sorted.length, currentPage * pageSize)
 
   // A narrower result starts again at page 1.
-  useEffect(() => { setPage(1) }, [search, filters, sourceFilter, sort, prefs.pageSize])
+  useEffect(() => { setPage(1) }, [search, filters, sourceFilter, batchFilter, sort, prefs.pageSize])
 
   const allPageSelected = pageRecords.length > 0 && pageRecords.every((r) => selectedIds.has(r.id))
 
@@ -896,6 +906,25 @@ export default function DataTablePage() {
           </div>
         )}
 
+        {batchFilter && (
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-t border-slate-100 bg-primary/5 px-4 py-2 sm:px-6">
+            <Users className="h-4 w-4 shrink-0 text-primary" aria-hidden />
+            <span className="min-w-0 flex-1 text-[12.5px] text-slate-700">
+              Showing one group: <span className="tabular-nums font-medium">{searched.length}</span> {searched.length === 1 ? "person" : "people"} sent together
+            </span>
+            {!!accountRole && hasMinRole(accountRole, "agent") && (
+              <button type="button" onClick={() => setBatchOpen(true)}
+                className="h-8 rounded-lg bg-primary px-3 text-[12.5px] font-semibold text-primary-foreground transition hover:bg-primary/90">
+                Edit whole group
+              </button>
+            )}
+            <button type="button" onClick={() => { setBatchFilter(null); setBatchOpen(false) }}
+              className="h-8 rounded-lg border border-slate-200 bg-white px-3 text-[12.5px] font-medium text-slate-700 hover:bg-slate-50">
+              Show all
+            </button>
+          </div>
+        )}
+
         {filtersOpen && canFilter && selectedIds.size === 0 && (
           <RecordFilters
             fields={fields}
@@ -935,8 +964,8 @@ export default function DataTablePage() {
               icon={<Search className="h-6 w-6" />}
               title="Nothing matches"
               text="No record fits this search and these filters."
-              action={activeFilters > 0 || sourceFilter ? "Clear search and filters" : "Clear search"}
-              onAction={() => { setSearch(""); setFilters({}); setSourceFilter("") }}
+              action={activeFilters > 0 || sourceFilter || batchFilter ? "Clear search and filters" : "Clear search"}
+              onAction={() => { setSearch(""); setFilters({}); setSourceFilter(""); setBatchFilter(null) }}
             />
           ) : (
             <>
@@ -977,6 +1006,12 @@ export default function DataTablePage() {
                               </span>
                             )}
                           </button>
+                          {rec.batch_id && (
+                            <button type="button" onClick={() => setBatchFilter(rec.batch_id ?? null)}
+                              className="mt-2 flex h-8 items-center gap-1.5 rounded-lg px-2 text-[12px] font-medium text-primary hover:bg-primary/5">
+                              <Users className="h-3.5 w-3.5" aria-hidden /> Show this group
+                            </button>
+                          )}
                         </li>
                       )
                     })}
@@ -1001,7 +1036,7 @@ export default function DataTablePage() {
                       {showCustomer && headerCell(SYS.customer, "Customer")}
                       {showSource && headerCell(SYS.source, "Source")}
                       {showAdded && headerCell(SYS.added, "Added")}
-                      <th scope="col" className="sticky right-0 top-0 z-20 w-20 border-b border-slate-200 bg-slate-50 px-3">
+                      <th scope="col" className="sticky right-0 top-0 z-20 w-28 border-b border-slate-200 bg-slate-50 px-3">
                         <span className="sr-only">Actions</span>
                       </th>
                     </tr>
@@ -1080,8 +1115,18 @@ export default function DataTablePage() {
                               {stamp(rec.created_at)}
                             </td>
                           )}
-                          <td className={cn("sticky right-0 z-10 w-20 border-b border-slate-100 px-2 shadow-[-12px_0_12px_-12px_rgba(15,23,42,0.18)]", cellY, solid)}>
+                          <td className={cn("sticky right-0 z-10 w-28 border-b border-slate-100 px-2 shadow-[-12px_0_12px_-12px_rgba(15,23,42,0.18)]", cellY, solid)}>
                             <div className="flex items-center justify-end gap-0.5 opacity-100 transition-opacity sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100">
+                              {rec.batch_id && (
+                                <button
+                                  onClick={() => setBatchFilter(rec.batch_id ?? null)}
+                                  aria-label="Show this group"
+                                  title="Show this group"
+                                  className="grid h-7 w-7 place-items-center rounded-md text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-800"
+                                >
+                                  <Users className="h-3.5 w-3.5" />
+                                </button>
+                              )}
                               <button
                                 onClick={() => { setEditingRecord(rec); setFormOpen(true) }}
                                 aria-label="Edit record"
@@ -1182,6 +1227,16 @@ export default function DataTablePage() {
             setConfirmRecordId(viewingRecord.id)
             setViewingRecord(null)
           }}
+        />
+      )}
+
+      {batchOpen && batchFilter && (
+        <BatchEditPanel
+          tableId={tableId}
+          batchId={batchFilter}
+          fields={fields}
+          onClose={() => setBatchOpen(false)}
+          onSaved={() => void load()}
         />
       )}
 

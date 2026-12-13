@@ -6,6 +6,7 @@
  * an answer under a named customer.
  */
 
+import { langInfo } from "@/lib/data-store/form-i18n"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { toast } from "sonner"
 import {
@@ -655,6 +656,7 @@ export function PublicFormPanel({
               hint={groupOn ? "One message listing everyone they added." : "A message to the number they gave."}
               value={config.confirm_submitter}
               templates={templates}
+              extraLanguages={config.languages.extra.map((c) => ({ code: c, native: langInfo(c).native }))}
               phoneQuestions={onceQuestions.filter((q) => q.type === "phone")}
               valueQuestions={onceQuestions}
               perPerson={false}
@@ -667,6 +669,7 @@ export function PublicFormPanel({
                 hint="Every person on their own number. Someone whose number is the same as the form filler's gets one message, not two."
                 value={config.confirm_person}
                 templates={templates}
+                extraLanguages={config.languages.extra.map((c) => ({ code: c, native: langInfo(c).native }))}
                 phoneQuestions={perPersonQuestions.filter((q) => q.type === "phone")}
                 valueQuestions={askedQuestions}
                 perPerson
