@@ -53,6 +53,17 @@ Only these gaps are built:
      - No template outside 24 hours means no send.
      - A contact already tied elsewhere is never asked.
 
+5. **Trust first, then the number.** Owner, 2026-12-13.
+   - **Not on the first reply.** The AI never asks for the number in its first reply in a conversation. It asks only after it has given good answers to at least two of the customer's questions, and only when the customer shows real interest.
+   - **The exception.** When the customer asks to be called, to book, or for something to be done for them, the number is needed for that. The AI may ask at once, saying why.
+   - **The wording gives a reason.** For example: "I can send you the details on WhatsApp. Could you share your WhatsApp number?" It is said in the customer's language.
+   - **Enforced in code, not only by the prompt.** The "ask for the number" note (`reach-instruction.ts`) is added to the prompt only once the conversation already has two or more assistant answers, or the current message asks for a call, booking or action.
+   - **Tests first.**
+     - The first reply never carries the ask, even to "what are the fees?".
+     - The third turn with interest does carry it.
+     - "Please call me" on turn one carries it.
+     - After a no, it is never asked again.
+
 Tests first for each: the DM link holds a code and the code merges; an unknown, used or expired code does nothing; the hint appears only on a real match and merges only on a staff click; Telegram asks once and never again after a no.
 
 Also: check live that the current ask works. If an Instagram chat with real interest shows no ask, or a number the customer gave is not saved, find the cause from that conversation and fix it first.
