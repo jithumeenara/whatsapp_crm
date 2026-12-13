@@ -249,7 +249,7 @@ async function earlierChat(conversationId: string, imageMessageId: string): Prom
     .catch(() => [] as { sender_type: string; content_text: string | null }[])
   return rows
     .reverse()
-    .map((m) => `${m.sender_type === 'customer' ? 'Customer' : 'Business'}: ${maskSensitiveNumbers((m.content_text ?? '').replace(/\s+/g, ' ').slice(0, 300))}`)
+    .map((m) => `${m.sender_type === 'customer' ? 'Customer' : 'Business'}: ${maskSensitiveNumbers((m.content_text ?? '').replace(/\s+/g, ' ')).slice(0, 300)}`)
     .join('\n')
     .slice(-1500)
 }

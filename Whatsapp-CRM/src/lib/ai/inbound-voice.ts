@@ -13,16 +13,31 @@ import { pickTranscriptionProvider, transcribeAudio } from '@/lib/ai/transcripti
 import { recordAiUsage } from '@/lib/ai/usage'
 import { emitToAccount } from '@/lib/socket'
 
-/** Voice notes are small; anything bigger is not one. */
-export const MAX_VOICE_BYTES = 25 * 1024 * 1024
+/** Voice notes are small; WhatsApp's own audio limit is 16 MB. */
+export const MAX_VOICE_BYTES = 16 * 1024 * 1024
+
+/** Transcriptions one chat may use per window — each one is paid. */
+export const VOICE_PER_CHAT = { limit: 10, windowMs: 10 * 60_000 }
 
 export async function transcribeStoredAudio(args: {
   accountId: string
   /** Our messages.id row the transcript is written to. */
   messageId: string
+  /** Who sent it: a blocked contact's audio is never fetched or paid for. */
+  contactId?: string
+  /** The chat: each gets VOICE_PER_CHAT transcriptions per window. */
+  conversationId?: string
   getAudio: () => Promise<{ buffer: Buffer; mimeType: string }>
 }): Promise<string | null> {
   try {
+    if (args.contactId) {
+      const { isContactBlocked } = await import('@/lib/whatsapp/spam-guard')
+      if ((await isContactBlocked(args.contactId)).blocked) return null
+    }
+    if (args.conversationId) {
+      const { checkRateLimit } = await import('@/lib/rate-limit')
+      if (!checkRateLimit(`voice-transcribe:${args.conversationId}`, VOICE_PER_CHAT).success) return null
+    }
     const aiConfig = await prisma.aiConfig.findUnique({ where: { account_id: args.accountId } })
     if (!aiConfig) return null
     const picked = pickTranscriptionProvider(getProviderKeys(aiConfig))

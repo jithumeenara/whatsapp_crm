@@ -13,6 +13,7 @@ import { runAutomationsForTrigger } from "@/lib/automations/engine"
 import { autoReplyToMessage } from "@/lib/ai/auto-reply"
 import { logAutoReplyOutcome } from "@/lib/ai/auto-reply-log"
 import { fetchMetaCdnAudio, fetchMetaCdnMedia, transcribeStoredAudio } from "@/lib/ai/inbound-voice"
+import { isContactBlocked } from "@/lib/whatsapp/spam-guard"
 import { imageAutoReply, readImageOnChannel, type ChannelImageReading } from "@/lib/ai/channel-image"
 import { answerOnChannel } from "@/lib/ai/channel-answers"
 import { MAX_FILE_BYTES } from "@/lib/ai/image-reading"
@@ -753,7 +754,7 @@ async function processFbMessage({
   let wasVoice = false
   if (contentType === "audio" && mediaUrl && savedRowId && !text) {
     const audioUrl = mediaUrl
-    const words = await transcribeStoredAudio({ accountId, messageId: savedRowId, getAudio: () => fetchMetaCdnAudio(audioUrl) })
+    const words = await transcribeStoredAudio({ accountId, messageId: savedRowId, contactId: contact.id, conversationId: conversation.id, getAudio: () => fetchMetaCdnAudio(audioUrl) })
     if (words) {
       text = words
       contentText = words
@@ -766,7 +767,9 @@ async function processFbMessage({
   // answer what it shows. A story mention is someone's story, not a document.
   let image: ChannelImageReading | null = null
   const firstType = attachments[0]?.type
-  if ((firstType === "image" || firstType === "file") && mediaUrl && savedRowId) {
+  // A blocked sender's photo is never fetched or read (paid AI).
+  const senderBlocked = await isContactBlocked(contact.id).then((b) => b.blocked).catch(() => false)
+  if ((firstType === "image" || firstType === "file") && mediaUrl && savedRowId && !senderBlocked) {
     const photoUrl = mediaUrl
     image = await readImageOnChannel({
       accountId,

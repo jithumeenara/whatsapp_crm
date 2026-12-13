@@ -31,7 +31,7 @@ import { imageAutoReply, readImageOnChannel, type ChannelImageReading } from '@/
 import { answerOnChannel } from '@/lib/ai/channel-answers'
 import { isImageType, MAX_FILE_BYTES } from '@/lib/ai/image-reading'
 import { logAutoReplyOutcome } from '@/lib/ai/auto-reply-log'
-import { transcribeStoredAudio } from '@/lib/ai/inbound-voice'
+import { transcribeStoredAudio, MAX_VOICE_BYTES } from '@/lib/ai/inbound-voice'
 import { autoCreateLead } from '@/lib/leads/auto-create'
 import { normalizePhone } from '@/lib/whatsapp/phone-utils'
 import { findExistingContact } from '@/lib/contacts/dedupe'
@@ -391,18 +391,24 @@ async function handleMessage(bot: LiveBot, event: Extract<TelegramEvent, { kind:
   }
   // A customer's voice note becomes its words (inbound-voice.ts), answered
   // like typed text — before this, it got no answer on Telegram.
+  // A blocked or flooding sender's media is never downloaded or read (paid AI);
+  // react() below stops them the same way.
+  const quiet = (await isContactBlocked(thread.contactId).catch(() => ({ blocked: false }))).blocked
+    || await checkForFlood({ contactId: thread.contactId, conversationId: thread.conversationId }).catch(() => false)
   const customerVoice = event.media && (event.media.kind === 'voice' || event.media.kind === 'audio') && !event.text ? event.media : null
-  const voiceWords = customerVoice && stored.row?.id
+  const voiceWords = customerVoice && stored.row?.id && !quiet
     ? await transcribeStoredAudio({
         accountId: bot.accountId,
         messageId: stored.row.id,
-        getAudio: () => downloadTelegramFile(bot.token, customerVoice.fileId, 25 * 1024 * 1024, customerVoice.mimeType || 'audio/ogg'),
+        contactId: thread.contactId,
+        conversationId: thread.conversationId,
+        getAudio: () => downloadTelegramFile(bot.token, customerVoice.fileId, MAX_VOICE_BYTES, customerVoice.mimeType || 'audio/ogg'),
       })
     : null
   // A photo or file is read (channel-image.ts) under the account's own
   // switches, as on WhatsApp, so the assistant can answer what it shows.
   const photo = event.media && (event.media.kind === 'image' || event.media.kind === 'document') ? event.media : null
-  const image = photo && stored.row?.id
+  const image = photo && stored.row?.id && !quiet
     ? await readImageOnChannel({
         accountId: bot.accountId,
         conversationId: thread.conversationId,

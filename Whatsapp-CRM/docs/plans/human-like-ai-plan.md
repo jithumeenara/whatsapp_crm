@@ -177,3 +177,9 @@ Gaps to fix:
 - Write a test first for each behaviour.
 - Check every channel.
 - Run a live check only from the owner's own test chats.
+
+## Left from the 2026-12-14 security review (later, not blocking)
+
+- **L3:** Instagram/Messenger audio and images are fetched with `redirect: 'error'` (inbound-voice.ts). If Meta's lookaside link answers with a redirect, the voice note gets no transcript. Check one real IG voice note's log; if it fails, follow redirects by hand and allow only Meta CDN hosts on each hop.
+- **L5:** the "may be the same person" lookup (same-person.ts) scans the workspace's contacts with a phone expression. Fine at today's sizes; add an expression index on the last 10 digits of phone / alternate_phone when a workspace passes ~50k contacts.
+- Done in the same review: M1 (voice/photo from a blocked contact never fetched, 10 transcriptions per chat per 10 min, 16 MB cap), M2 (a chat-link code never joins two people — notes + hint only), L1, L2, L4.

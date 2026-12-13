@@ -254,7 +254,7 @@ export async function socialSendVoice(
   form.append('message', JSON.stringify({ attachment: { type: 'audio', payload: { is_reusable: false } } }))
   form.append('filedata', new Blob([new Uint8Array(audio)], { type: mime }), `reply.${ext}`)
   form.append('messaging_type', 'RESPONSE')
-  const res = await fetch(`${target.url}?access_token=${encodeURIComponent(target.token)}`, { method: 'POST', body: form })
+  const res = await fetch(`${target.url}?access_token=${encodeURIComponent(target.token)}`, { method: 'POST', body: form, signal: AbortSignal.timeout(30_000) })
   const data = (await res.json().catch(() => ({}))) as { message_id?: string; error?: { message?: string; code?: number; error_subcode?: number } }
   if (!res.ok || data.error) {
     console.error(`[${target.channel} voice] Meta error:`, res.status, data.error?.code, data.error?.message)
