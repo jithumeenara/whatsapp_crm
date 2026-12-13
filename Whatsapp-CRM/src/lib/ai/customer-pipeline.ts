@@ -48,7 +48,7 @@ import { WHATSAPP_REPLY_STYLE } from '@/lib/whatsapp/markdown-to-whatsapp'
 import { markdownToWhatsApp } from '@/lib/whatsapp/markdown-to-whatsapp'
 import { getProviderKeys } from './providers/registry'
 import { decrypt } from '@/lib/whatsapp/encryption'
-import { GROUNDING_RULES, enforceGroundedList } from './list-grounding'
+import { GROUNDING_RULES, LONG_LIST_RULES, enforceGroundedList } from './list-grounding'
 import { accuracyPromptBlock, accuracyRulesFor, checkAccuracyRules, correctionFor, DEFAULT_ACCURACY_RULES, mergeRuleBreaches, type AccuracyRules } from './accuracy-rules'
 import type { HistoryTurn } from './history'
 import { TEAM_MEMBER_RULE } from './history'
@@ -310,6 +310,8 @@ ${args.numberPersona.trim().slice(0, 1000)}` : ''
   // Its own earlier replies are not a source (see list-grounding.ts,
   // which also checks the reply's list in code).
   stable.push(GROUNDING_RULES)
+  // Names first, details on request (list-grounding.ts).
+  if (knowledgeBlock) stable.push(LONG_LIST_RULES)
 
   // The business's own rules: prices, promises, regulated topics,
   // phrases it never uses. Checked again in code on the reply.

@@ -35,6 +35,20 @@ export const GROUNDING_RULES = [
   '- A source marked "complete" is the full list. Never add items to it from anywhere else, including general knowledge.',
 ].join('\n')
 
+/**
+ * A list of several items that each carry many details (doctors with
+ * qualifications and day-by-day timings, courses with fees and dates)
+ * is a wall of text on a phone. The table look-up enforces this in code
+ * (table-search.ts gives the model only the names); a list in a knowledge
+ * document can only be asked for here. Owner's rule, Hospital 2026-12-13.
+ */
+export const LONG_LIST_RULES = [
+  'LONG LISTS:',
+  '- When the answer is several items (people, courses, products, services) that each have many details in the reference material, give only the names, one per line, with at most one short detail each. Do not copy timings, qualifications, fees or other details for every item.',
+  '- After the list, ask in one short line whether they would like the timings, and whether they want to know more about any one of them. When they pick one, give that one in full.',
+  '- One item, or the customer asked for the timings or details of a specific one: answer in full.',
+].join('\n')
+
 /** "- item", "• item", "* item", "1. item", "2) item". Not "*bold*". */
 const LIST_ITEM = /^\s*(?:[-•–▪◦]|\*(?=\s)|\d{1,2}[.)])\s+\S/
 

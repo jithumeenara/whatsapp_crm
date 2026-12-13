@@ -590,8 +590,8 @@ export function searchTable(
       !short
         ? ''
         : records.length > 1
-          ? ' Only the names and a main detail are shown. Keep the reply short: after the list, ask which one they want, or offer the timings/details — then search again with details: true for that one.'
-          : ' Only the main detail is shown. Keep the reply short and conversational: offer the timings/details, and search again with details: true if they want them.'
+          ? ' Only the names and a main detail are shown. Keep the reply short: after the list, ask in one short line whether they want the timings, and which one they would like to know more about (its other details, such as qualification). Then search again with details: true for that one.'
+          : ' Only the main detail is shown. Keep the reply short and conversational: offer the timings, and to tell them more about it (its other details, such as qualification); search again with details: true if they want either.'
     }`,
   }
 
