@@ -17,6 +17,7 @@ import {
   isReadableFile,
   isReadableImage,
   MAX_FILE_BYTES,
+  maskSensitiveNumbers,
   readImage,
   type FormHint,
   type ImageReading,
@@ -73,6 +74,7 @@ export async function readStoredImage(args: ChannelImageArgs): Promise<InboundIm
     }
 
     const languageSample = await customerWords(args.conversationId, args.caption)
+    const chat = await earlierChat(args.conversationId, args.messageId)
     // The forms the assistant may register people with, so details in the
     // image can be mapped onto one in this same call (registration-draft.ts).
     const forms: FormHint[] = (await listRegistrationForms(args.accountId).catch(() => [])).map((f) => ({
@@ -94,6 +96,7 @@ export async function readStoredImage(args: ChannelImageArgs): Promise<InboundIm
       filename: args.filename,
       caption: args.caption,
       languageSample,
+      chat,
       forms,
     })
     void recordAiUsage({
@@ -161,6 +164,7 @@ export function imageAutoReply(read: ChannelImageReading, caption: string | null
       confirmed: false,
       source: read.source,
       filename: read.filename,
+      document: read.reading.document,
     }),
     image: {
       confirmed: false,
@@ -171,7 +175,9 @@ export function imageAutoReply(read: ChannelImageReading, caption: string | null
         ? { extract: read.reading.registration, sourceMessageId: read.messageId }
         : undefined,
       ask:
-        read.confirm || read.reading.unreadable
+        // Only a document is worth "is this right?"; a photo of a face, an
+        // injury or a broken thing is answered directly, with the chat.
+        (read.confirm && read.reading.document !== false) || read.reading.unreadable
           ? { imageMessageId: read.messageId, question: read.reading.confirmQuestion, unreadable: read.reading.unreadable }
           : undefined,
     },
@@ -222,4 +228,28 @@ async function customerWords(conversationId: string, caption: string | null): Pr
     })
     .catch(() => [] as { content_text: string | null }[])
   return [caption ?? '', ...recent.map((m) => m.content_text ?? '')].filter(Boolean).join(' ').slice(0, 400)
+}
+
+/** The last few messages before the image, oldest first — what it is
+ *  probably about. Customer and business (assistant or staff) only; system
+ *  notes and other media labels are left out. Masked and capped. */
+async function earlierChat(conversationId: string, imageMessageId: string): Promise<string> {
+  const rows = await prisma.message
+    .findMany({
+      where: {
+        conversation_id: conversationId,
+        id: { not: imageMessageId },
+        sender_type: { in: ['customer', 'bot', 'agent'] },
+        content_text: { not: null },
+      },
+      orderBy: { created_at: 'desc' },
+      take: 8,
+      select: { sender_type: true, content_text: true },
+    })
+    .catch(() => [] as { sender_type: string; content_text: string | null }[])
+  return rows
+    .reverse()
+    .map((m) => `${m.sender_type === 'customer' ? 'Customer' : 'Business'}: ${maskSensitiveNumbers((m.content_text ?? '').replace(/\s+/g, ' ').slice(0, 300))}`)
+    .join('\n')
+    .slice(-1500)
 }

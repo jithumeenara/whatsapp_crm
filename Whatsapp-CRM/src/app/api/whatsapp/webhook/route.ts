@@ -1476,6 +1476,7 @@ async function processMessage(
             confirmed: false,
             source: image.source,
             filename: image.filename,
+            document: image.reading.document,
           })
         : (overrideText ?? contentText ?? message.text?.body ?? '')
       if (replyText.trim()) {
@@ -1491,7 +1492,9 @@ async function processMessage(
                     ? { extract: image.reading.registration, sourceMessageId: image.messageId }
                     : undefined,
                   ask:
-                    image.confirm || image.reading.unreadable
+                    // Only a document gets "is this right?"; a photo of a face,
+                    // an injury or a broken thing is answered with the chat.
+                    (image.confirm && image.reading.document !== false) || image.reading.unreadable
                       ? {
                           imageMessageId: image.messageId,
                           question: image.reading.confirmQuestion,
