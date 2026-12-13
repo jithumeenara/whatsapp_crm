@@ -24,7 +24,10 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
     return NextResponse.json({ branch_id: b.own, number_branch_id: b.fromNumber })
   } catch (err) {
     const res = toErrorResponse(err)
-    if (res.status === 500) return NextResponse.json({ error: 'Could not load the branch right now.' }, { status: 500 })
+    if (res.status === 500) {
+      console.error('[branches] lead branch load failed:', err)
+      return NextResponse.json({ error: 'Could not load the branch right now.' }, { status: 500 })
+    }
     return res
   }
 }

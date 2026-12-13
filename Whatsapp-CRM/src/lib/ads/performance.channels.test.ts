@@ -45,3 +45,22 @@ describe('by channel', () => {
     expect(assemble({ ...base, channels: undefined }).byChannel).toEqual([])
   })
 })
+
+describe('channel names', () => {
+  it('web, website and web_form are one Website line; unknown sources are Other; counts are merged', () => {
+    const p = assemble({
+      ...base,
+      channels: [
+        { ad_id: A, channel: 'web', arrivals: 1, leads: 2, qualified: 1, won: 0 },
+        { ad_id: A, channel: 'website', arrivals: 0, leads: 3, qualified: 0, won: 1 },
+        { ad_id: B, channel: 'web_form', arrivals: 0, leads: 1, qualified: 0, won: 0 },
+        { ad_id: B, channel: 'something_new', arrivals: 0, leads: 2, qualified: 0, won: 0 },
+        { ad_id: B, channel: 'other', arrivals: 0, leads: 1, qualified: 0, won: 0 },
+      ],
+    })
+    const by = Object.fromEntries(p.byChannel.map((c) => [c.channel, c]))
+    expect(by.website).toMatchObject({ arrivals: 1, leads: 6, won: 1 })
+    expect(by.other).toMatchObject({ leads: 3 })
+    expect(p.byChannel).toHaveLength(2)
+  })
+})

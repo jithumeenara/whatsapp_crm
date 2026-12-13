@@ -85,3 +85,29 @@ describe('Ad report', () => {
     expect(f.some((x) => x.action?.href === '/ads' && x.action.label === 'Open Ads for the full view')).toBe(true)
   })
 })
+
+describe('Ad report: channels and notes', () => {
+  it('has clear labels, a total row equal to the totals, and says what is counted', async () => {
+    h.perf = perf({ byChannel: [
+      { channel: 'whatsapp', arrivals: 15, leads: 7, qualified: 3, won: 2 },
+      { channel: 'website', arrivals: 0, leads: 2, qualified: 1, won: 0 },
+      { channel: 'manual', arrivals: 0, leads: 1, qualified: 1, won: 0 },
+    ] })
+    const doc = await adReport(ctx())
+    const t = table(doc.blocks, 'channels')!
+    expect(t.rows.map((r) => r[0].text)).toEqual(['WhatsApp', 'Website', 'Added by hand'])
+    const labels = t.columns.map((c) => c.label)
+    expect(t.total![0].text).toBe('Total')
+    expect(t.total![labels.indexOf('Leads')].text).toBe('10')
+    expect(t.total![labels.indexOf('Won')].text).toBe('2')
+    expect(t.note).toMatch(/came from an ad/i)
+    expect(t.note).toMatch(/came in.*only.*this period/i)
+  })
+
+  it('explains qualified and per sale', async () => {
+    const doc = await adReport(ctx())
+    const notes = (doc.notes ?? []).join(' ')
+    expect(notes).toMatch(/Qualified = marked qualified or won/)
+    expect(notes).toMatch(/Per sale = this period's leads that were won/)
+  })
+})

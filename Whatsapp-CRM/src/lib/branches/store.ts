@@ -16,7 +16,8 @@ export interface BranchItem { id: string; name: string; is_active: boolean }
 
 export function cleanBranchName(v: unknown): string | null {
   if (typeof v !== 'string') return null
-  const n = v.replace(/\s+/g, ' ').trim()
+  // Control, zero-width and bidi characters would make two names look alike or hide text.
+  const n = v.replace(/[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, '').replace(/\s+/g, ' ').trim()
   return n.length >= 1 && n.length <= BRANCH_NAME_MAX ? n : null
 }
 

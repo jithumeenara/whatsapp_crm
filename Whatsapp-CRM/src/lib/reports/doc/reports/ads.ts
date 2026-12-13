@@ -16,8 +16,11 @@ import { cell, changeCell, COUNT, dayLabel, kpi, money, moneyFmt, num, pct, PERC
 
 const CH: Record<string, string> = { whatsapp: 'WhatsApp', messenger: 'Messenger', instagram: 'Instagram Direct', lead_form: 'Lead form' }
 /** Where a person came in, in plain words (the lead's own source when no ad click was recorded). */
-const CHANNEL: Record<string, string> = { whatsapp: 'WhatsApp', messenger: 'Messenger', instagram: 'Instagram', lead_form: 'Lead Ads form', website: 'Website', other: 'Not recorded' }
-const channelLabel = (c: string) => CHANNEL[c] ?? (c ? c.charAt(0).toUpperCase() + c.slice(1).replace(/_/g, ' ') : 'Not recorded')
+const CHANNEL: Record<string, string> = {
+  whatsapp: 'WhatsApp', messenger: 'Messenger', instagram: 'Instagram', lead_form: 'Lead Ads form', website: 'Website',
+  manual: 'Added by hand', inbox: 'Inbox chat', ai: 'AI assistant', google_sheet: 'Google Sheet', referral: 'Referral', campaign: 'Campaign', other: 'Other',
+}
+const channelLabel = (c: string) => CHANNEL[c] ?? 'Other'
 
 export async function adReport(c: ReportContext): Promise<ReportDoc> {
   const p = c.q.period
@@ -124,7 +127,11 @@ export async function adReport(c: ReportContext): Promise<ReportDoc> {
           cell(channelLabel(x.channel)), cell(num(x.arrivals), x.arrivals), cell(num(x.leads), x.leads),
           cell(num(x.qualified), x.qualified), cell(num(x.won), x.won), cell('—'),
         ]),
-        note: 'The channel is where the person first messaged or filled the form. Spend is shown per campaign and ad above: Meta does not split it by the app the person then used.',
+        total: [
+          cell('Total'), cell(num(a.byChannel.reduce((s, x) => s + x.arrivals, 0))), cell(num(a.byChannel.reduce((s, x) => s + x.leads, 0))),
+          cell(num(a.byChannel.reduce((s, x) => s + x.qualified, 0))), cell(num(a.byChannel.reduce((s, x) => s + x.won, 0))), cell('—'),
+        ],
+        note: 'Only leads that came from an ad. The channel is where the person first messaged or filled the form; leads added another way show under that name. "Came in" counts only ad clicks and form fills in this period, while leads are this period\'s leads, so the two can differ. Spend is shown per campaign and ad above: Meta does not split it by the app the person then used.',
       })
     }
   } else {
@@ -137,6 +144,7 @@ export async function adReport(c: ReportContext): Promise<ReportDoc> {
   })
 
   const notes: string[] = []
+  notes.push("Qualified = marked qualified or won. Per sale = this period's leads that were won.")
   if (a.spendMessage) notes.push(a.spendMessage)
   notes.push(`Leads from other sources in this period: ${num(a.otherLeads)}.`)
 

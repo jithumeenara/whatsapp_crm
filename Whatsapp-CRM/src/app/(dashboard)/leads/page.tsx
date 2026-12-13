@@ -34,6 +34,7 @@ import { PersonChooser, personPayload, type PersonChoice } from "@/components/le
 import { apiFetch, errorText } from "@/lib/api-fetch"
 import { readableTextColor } from "@/lib/readable-color"
 import { TelegramIcon } from "@/components/icons/brand-icons"
+import { BulkBranchSelect } from "@/components/leads/bulk-branch-select"
 
 // ---- types ----
 
@@ -1621,6 +1622,28 @@ function LeadsV2() {
     }
   }
 
+  /** The selected leads' branch (a supervisor's own choice); null = follow the number again. */
+  async function applyBulkBranch(branchId: string | null, name: string) {
+    if (selectedIds.size === 0 || bulkBusy) return
+    setBulkBusy(true)
+    try {
+      const res = await apiFetch("/api/leads/bulk-branch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ids: [...selectedIds], branch_id: branchId }),
+      })
+      const data = (await res.json().catch(() => ({}))) as { updated?: number; skipped?: number }
+      toast.success(`${data.updated ?? 0} ${data.updated === 1 ? "lead" : "leads"} set to ${name}${data.skipped ? ` — ${data.skipped} skipped` : ""}`)
+      setSelectedIds(new Set())
+      await loadData()
+    } catch (err) {
+      console.error("[leads] bulk branch failed:", err)
+      toast.error(errorText(err, "Could not set the branch."))
+    } finally {
+      setBulkBusy(false)
+    }
+  }
+
   /** One tag added to, or removed from, the people behind the selected leads. */
   async function applyBulkTag(op: "add" | "remove", tagId: string) {
     if (selectedIds.size === 0 || bulkBusy) return
@@ -1982,6 +2005,7 @@ function LeadsV2() {
                 Return to pool
               </BulkButton>
             )}
+            {canViewAllLeads && <BulkBranchSelect disabled={bulkBusy} onPick={(id, name) => void applyBulkBranch(id, name)} />}
             {canViewAllLeads && teamMembers.length > 0 && (
               <>
                 <select

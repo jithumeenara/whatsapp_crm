@@ -10,15 +10,15 @@ const B2 = 'b2'
 describe('assembleBranches', () => {
   const rows = {
     branches: [{ id: B1, name: 'North' }, { id: B2, name: 'South' }],
-    leads: [{ branch_id: B1, leads: 3n }, { branch_id: null, leads: 2 }, { branch_id: 'gone', leads: 1 }],
-    closed: [{ branch_id: B1, won: 2n, lost: 1n }, { branch_id: null, won: 1, lost: 0 }],
+    leads: [{ branch_id: B1, leads: 3 }, { branch_id: null, leads: 2 }, { branch_id: 'gone', leads: 1 }],
+    closed: [{ branch_id: B1, won: 2, lost: 1 }, { branch_id: null, won: 1, lost: 0 }],
     revenue: [
-      { branch_id: B1, currency: 'INR', amount: 1000, deals: 2n, with_amount: 2n },
+      { branch_id: B1, currency: 'INR', amount: 1000, deals: 2, with_amount: 2 },
       { branch_id: null, currency: null, amount: 300, deals: 1, with_amount: 1 },
       { branch_id: null, currency: 'USD', amount: 5, deals: 1, with_amount: 1 },
     ],
     calls: [
-      { branch_id: B1, linked: true, total: 4n, connected: 2n },
+      { branch_id: B1, linked: true, total: 4, connected: 2 },
       { branch_id: null, linked: true, total: 1, connected: 0 },
       { branch_id: null, linked: false, total: 2, connected: 1 },
     ],
@@ -56,8 +56,8 @@ describe('assembleBranches', () => {
 
 describe('hasBranches', () => {
   it('is false with none, true with one, false if the table is missing', async () => {
-    expect(await hasBranches('a', { $queryRaw: async () => [{ n: 0n }] } as never)).toBe(false)
-    expect(await hasBranches('a', { $queryRaw: async () => [{ n: 2n }] } as never)).toBe(true)
+    expect(await hasBranches('a', { $queryRaw: async () => [{ n: 0 }] } as never)).toBe(false)
+    expect(await hasBranches('a', { $queryRaw: async () => [{ n: 2 }] } as never)).toBe(true)
     expect(await hasBranches('a', { $queryRaw: async () => { throw new Error('relation "branches" does not exist') } } as never)).toBe(false)
   })
 })

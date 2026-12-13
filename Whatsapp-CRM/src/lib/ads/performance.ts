@@ -142,6 +142,15 @@ export interface ChannelAgg { ad_id: string; channel: string; arrivals: number; 
 export interface TouchAgg { ad_id: string; arrivals: number; channels: string[]; headline: string | null }
 export interface CatalogRow { ad_id: string; ad_name: string | null; adset_name: string | null; campaign_id: string | null; campaign_name: string | null; thumbnail_url: string | null }
 
+/** Channel names the report knows; the website's several spellings are one. Anything else is "other". */
+const CHANNEL_KEYS = new Set(['whatsapp', 'messenger', 'instagram', 'lead_form', 'website', 'manual', 'inbox', 'ai', 'google_sheet', 'referral', 'campaign', 'other'])
+const WEBSITE_NAMES = new Set(['web', 'website', 'web_form', 'webform', 'webchat', 'web_chat'])
+export function channelKey(raw: string | null | undefined): string {
+  const k = (raw ?? '').trim().toLowerCase()
+  if (WEBSITE_NAMES.has(k)) return 'website'
+  return CHANNEL_KEYS.has(k) ? k : 'other'
+}
+
 const round2 = (n: number) => Math.round(n * 100) / 100
 
 /** Meta action types in plain words; others keep a readable form of their own name. */
@@ -326,9 +335,10 @@ export function assemble(input: {
   const byChannelMap = new Map<string, ChannelRow>()
   for (const r of input.channels ?? []) {
     if (!ids.has(r.ad_id)) continue
-    const row = byChannelMap.get(r.channel) ?? { channel: r.channel, arrivals: 0, leads: 0, qualified: 0, won: 0 }
+    const key = channelKey(r.channel)
+    const row = byChannelMap.get(key) ?? { channel: key, arrivals: 0, leads: 0, qualified: 0, won: 0 }
     row.arrivals += r.arrivals; row.leads += r.leads; row.qualified += r.qualified; row.won += r.won
-    byChannelMap.set(r.channel, row)
+    byChannelMap.set(key, row)
   }
   const byChannel = [...byChannelMap.values()].sort((a, b) => b.leads - a.leads || b.arrivals - a.arrivals || a.channel.localeCompare(b.channel))
 

@@ -59,7 +59,7 @@ function statements(sql: string): string[] {
   for (const line of sql.split('\n')) {
     if (line.trim().startsWith('--')) continue
     cur += line + '\n'
-    if ((line.match(/\$\$/g) ?? []).length % 2 === 1) inDollar = !inDollar
+    if ((line.match(/\$[A-Za-z_]*\$/g) ?? []).length % 2 === 1) inDollar = !inDollar
     if (!inDollar && line.trim().endsWith(';')) { out.push(cur.trim()); cur = '' }
   }
   if (cur.trim()) out.push(cur.trim())
@@ -84,7 +84,7 @@ describe.skipIf(!url)('Branch report adds up to the totals', () => {
     const justBefore = '2026-11-09T18:29:00Z' // 9 Nov 23:59 IST: yesterday for this business
     const justAfter = '2026-11-09T18:31:00Z' // 10 Nov 00:01 IST: the first minute
 
-    let result: { sum: Record<string, number>; lines: Record<string, Record<string, number>>; total: Record<string, number> } | null = null
+    let result: { sum: Record<string, number>; lines: Record<string, Record<string, number>>; total: Record<string, number>; stored: Record<string, string | null>; after: Record<string, Record<string, number>>; afterSum: number } | null = null
     await db.$transaction(async (tx) => {
       h.client = tx
       const sql = tx as unknown as PrismaClient
@@ -154,7 +154,21 @@ describe.skipIf(!url)('Branch report adds up to the totals', () => {
           leads: sum.cohort.total, won: sum.wonInPeriod, lost: sum.lostInPeriod, calls: sum.calls.total,
           revenue: sum.revenue.reduce((s, m) => s + m.amount, 0), unlinked: 1,
         },
+        stored: {}, after: {}, afterSum: 0,
       }
+      // What the trigger wrote at insert time.
+      const stored: Record<string, string | null> = {}
+      for (const [name, lid] of [['L1', L1], ['L3', L3], ['L4', L4], ['L5', L5]] as const) {
+        const rows = await sql.$queryRaw<Array<{ b: string | null }>>`SELECT branch_id::text AS b FROM leads WHERE id = ${lid}::uuid`
+        stored[name] = rows[0].b
+      }
+      // Moving the number to another branch later must not move leads that already arrived.
+      await sql.$executeRaw`UPDATE whatsapp_config SET branch_id = ${B2}::uuid WHERE id = ${W1}::uuid`
+      const b2 = await branchBreakdown({ accountId: A, from: period.from, to: period.to })
+      const after: Record<string, Record<string, number>> = {}
+      for (const l of [...b2.branches, b2.unassigned]) after[l.name] = { leads: l.leads }
+      const afterSum = [...b2.branches, b2.unassigned].reduce((s, l) => s + l.leads, 0)
+      result = { ...result!, stored, after, afterSum }
       throw new Error('ROLLBACK') // nothing is kept
     }, { timeout: 240_000, maxWait: 30_000 }).catch((e: Error) => { if (e.message !== 'ROLLBACK') throw e })
 
@@ -163,10 +177,16 @@ describe.skipIf(!url)('Branch report adds up to the totals', () => {
     expect(r.sum).toEqual(r.total)
     // The period edge follows the business's zone: L9 out, L10 in (+ L1..L7 = 8 leads; L8 hidden).
     expect(r.total.leads).toBe(8)
-    expect(r.lines.North).toMatchObject({ leads: 2, won: 1, lost: 0, calls: 2, revenue: 1100 }) // L1, L10; the hidden L8's deal follows its lead
+    // L1, L10 and L7 (its own branch is off, so its number's North applies); the hidden L8's deal follows its lead.
+    expect(r.lines.North).toMatchObject({ leads: 3, won: 1, lost: 0, calls: 2, revenue: 1100 })
     expect(r.lines.South).toMatchObject({ leads: 2, won: 1, lost: 1, calls: 1, revenue: 500 }) // L2, L3 (own choice)
-    // L4 (number without branch), L5, L6 (branch off), L7 (own branch off); the deals of L4 and of no lead.
-    expect(r.lines.Unassigned).toMatchObject({ leads: 4, won: 1, lost: 0, calls: 1, revenue: 500 })
+    // L4 (number without branch), L5 (no number), L6 (number's branch off); the deals of L4 and of no lead.
+    expect(r.lines.Unassigned).toMatchObject({ leads: 3, won: 1, lost: 0, calls: 1, revenue: 500 })
     expect(r.sum.unlinked).toBe(1)
+    // The trigger wrote the arrival branch; an explicit one and 'no branch' are left alone.
+    expect(r.stored).toEqual({ L1: B1, L3: B2, L4: null, L5: null })
+    // The number moved to South afterwards: leads that arrived on it stay in North (L1, L10), the rest still add up.
+    expect(r.after.North.leads).toBe(2)
+    expect(r.afterSum).toBe(r.total.leads)
   }, 280_000)
 })

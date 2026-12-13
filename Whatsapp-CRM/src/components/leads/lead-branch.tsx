@@ -20,10 +20,12 @@ export function LeadBranch({ leadId }: { leadId: string }) {
   const [own, setOwn] = useState<string | null>(null)
   const [fromNumber, setFromNumber] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [failed, setFailed] = useState(false)
   const seq = useRef(0)
 
   const load = useCallback(async () => {
     const n = ++seq.current
+    setFailed(false)
     try {
       const [b, l] = await Promise.all([
         apiFetch("/api/branches", { cache: "no-store" }).then((r) => r.json() as Promise<{ branches?: BranchItem[] }>),
@@ -34,8 +36,8 @@ export function LeadBranch({ leadId }: { leadId: string }) {
       setOwn(l.branch_id ?? null)
       setFromNumber(l.number_branch_id ?? null)
     } catch (err) {
-      // Optional card: a server without branches shows nothing.
       console.error("[lead-branch] load failed", err)
+      if (n === seq.current) setFailed(true)
     }
   }, [leadId])
 
@@ -56,6 +58,14 @@ export function LeadBranch({ leadId }: { leadId: string }) {
     }
   }
 
+  if (allowed && failed) {
+    return (
+      <p className="rounded-2xl border border-rose-200 bg-rose-50 px-3 py-2 text-[12px] text-rose-700" role="alert">
+        Could not load the branches.{" "}
+        <button type="button" className="font-semibold underline" onClick={() => void load()}>Try again</button>
+      </p>
+    )
+  }
   if (!allowed || !branches || branches.length === 0) return null
   const numberBranch = branches.find((b) => b.id === fromNumber && b.is_active)
   return (

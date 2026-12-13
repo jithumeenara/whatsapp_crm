@@ -95,10 +95,12 @@ export function WhatsAppNumbersManager(props: { defaultConnectMethod?: 'quick' |
   const [branches, setBranches] = useState<BranchItem[]>([]);
   const [numberBranch, setNumberBranch] = useState<Record<string, string | null>>({});
   const [branchBusy, setBranchBusy] = useState<string | null>(null);
+  const [branchesFailed, setBranchesFailed] = useState(false);
   const branchSeq = useRef(0);
 
   const loadBranches = useCallback(async () => {
     const seq = ++branchSeq.current;
+    setBranchesFailed(false);
     try {
       const res = await apiFetch('/api/branches', { cache: 'no-store' });
       const data = (await res.json()) as { branches?: BranchItem[]; numbers?: Array<{ id: string; branch_id: string | null }> };
@@ -106,8 +108,8 @@ export function WhatsAppNumbersManager(props: { defaultConnectMethod?: 'quick' |
       setBranches(Array.isArray(data.branches) ? data.branches : []);
       setNumberBranch(Object.fromEntries((data.numbers ?? []).map((n) => [n.id, n.branch_id])));
     } catch (err) {
-      // Branches are optional: a server without them just shows none.
       console.error('[whatsapp-numbers] branches load failed:', err);
+      if (seq === branchSeq.current) setBranchesFailed(true);
     }
   }, []);
 
@@ -208,7 +210,13 @@ export function WhatsAppNumbersManager(props: { defaultConnectMethod?: 'quick' |
 
   return (
     <div className="space-y-4">
-      <BranchesCard branches={branches} onChanged={loadBranches} />
+      {branchesFailed ? (
+        <p className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-[12.5px] text-rose-700" role="alert">
+          Could not load your branches. <button type="button" className="font-semibold underline" onClick={() => void loadBranches()}>Try again</button>
+        </p>
+      ) : (
+        <BranchesCard branches={branches} onChanged={loadBranches} />
+      )}
       {loadError && numbers.length === 0 && (
         <p className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-[12.5px] text-rose-700" role="alert">
           Could not load your WhatsApp numbers. <button type="button" className="font-semibold underline" onClick={() => void load(true)}>Try again</button>

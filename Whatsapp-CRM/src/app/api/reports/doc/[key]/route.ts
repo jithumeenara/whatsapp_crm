@@ -16,6 +16,8 @@ import { compareDoc } from '@/lib/reports/doc/compare'
 /** Viewing switches periods often; an export builds a file. */
 const VIEW_LIMIT = { limit: 40, windowMs: 60_000 }
 const EXPORT_LIMIT = { limit: 8, windowMs: 60_000 }
+/** Own-card PDFs of the whole team together, so many agents cannot take every build slot from supervisors. */
+const CARD_ACCOUNT_LIMIT = { limit: 20, windowMs: 60_000 }
 
 const FILE: Record<ExportFormat, { type: string; ext: string }> = {
   pdf: { type: 'application/pdf', ext: 'pdf' },
@@ -70,6 +72,10 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ key:
 
     const limit = checkRateLimit(`report-doc:${format === 'json' ? 'view' : 'export'}:${ctx.userId}`, format === 'json' ? VIEW_LIMIT : EXPORT_LIMIT)
     if (!limit.success) return rateLimitResponse(limit)
+    if (format !== 'json' && !access.canExport) {
+      const shared = checkRateLimit(`report-doc:card:${ctx.accountId}`, CARD_ACCOUNT_LIMIT)
+      if (!shared.success) return rateLimitResponse(shared)
+    }
 
     const tz = await businessTimezone(ctx.accountId)
     const now = new Date()
