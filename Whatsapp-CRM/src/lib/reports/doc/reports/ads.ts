@@ -15,6 +15,9 @@ import type { Block, Finding, ReportDoc } from '../types'
 import { cell, changeCell, COUNT, dayLabel, kpi, money, moneyFmt, num, pct, PERCENT, periodInfo, pctText, type ReportContext } from './common'
 
 const CH: Record<string, string> = { whatsapp: 'WhatsApp', messenger: 'Messenger', instagram: 'Instagram Direct', lead_form: 'Lead form' }
+/** Where a person came in, in plain words (the lead's own source when no ad click was recorded). */
+const CHANNEL: Record<string, string> = { whatsapp: 'WhatsApp', messenger: 'Messenger', instagram: 'Instagram', lead_form: 'Lead Ads form', website: 'Website', other: 'Not recorded' }
+const channelLabel = (c: string) => CHANNEL[c] ?? (c ? c.charAt(0).toUpperCase() + c.slice(1).replace(/_/g, ' ') : 'Not recorded')
 
 export async function adReport(c: ReportContext): Promise<ReportDoc> {
   const p = c.q.period
@@ -44,6 +47,8 @@ export async function adReport(c: ReportContext): Promise<ReportDoc> {
       kpi('Leads', t.leads, pt ? pt.leads : null),
       kpi('Won', t.won, pt ? pt.won : null),
       kpi('Cost per lead', t.costPerLead, pt?.costPerLead ?? null, { fmt: moneyFmt(cur), higherIsBetter: false }),
+      kpi('Cost per qualified lead', t.costPerQualified, pt?.costPerQualified ?? null, { fmt: moneyFmt(cur), higherIsBetter: false, sub: `${num(t.qualified)} qualified` }),
+      kpi('Cost per sale', t.costPerSale, pt?.costPerSale ?? null, { fmt: moneyFmt(cur), higherIsBetter: false, sub: `${num(t.won)} won` }),
       kpi('Return on spend', t.roas, pt?.roas ?? null, { fmt: { kind: 'text' }, display: t.roas == null ? '—' : `${t.roas.toFixed(1)}×`, sub: `Revenue ${money(revenue, cur)}` }),
     ],
   }]
@@ -90,15 +95,15 @@ export async function adReport(c: ReportContext): Promise<ReportDoc> {
     })
     blocks.push({
       kind: 'table', id: 'campaigns', title: 'By campaign',
-      columns: [{ label: 'Campaign', align: 'left', width: 2 }, { label: 'Spent', align: 'right' }, { label: 'Came in', align: 'right' }, { label: 'Leads', align: 'right' }, { label: 'Won', align: 'right' }, { label: 'Per lead', align: 'right' }, { label: 'Return', align: 'right' }],
+      columns: [{ label: 'Campaign', align: 'left', width: 2 }, { label: 'Spent', align: 'right' }, { label: 'Came in', align: 'right' }, { label: 'Leads', align: 'right' }, { label: 'Won', align: 'right' }, { label: 'Per lead', align: 'right' }, { label: 'Per qualified lead', align: 'right' }, { label: 'Per sale', align: 'right' }, { label: 'Return', align: 'right' }],
       rows: a.campaigns.map((x) => [
         cell(x.campaignName ?? 'Campaign not named yet'), cell(money(x.spend, cur), x.spend), cell(num(x.arrivals), x.arrivals),
-        cell(num(x.leads), x.leads), cell(num(x.won), x.won), cell(money(x.costPerLead, cur), x.costPerLead), cell(x.roas == null ? '—' : `${x.roas.toFixed(1)}×`, x.roas),
+        cell(num(x.leads), x.leads), cell(num(x.won), x.won), cell(money(x.costPerLead, cur), x.costPerLead), cell(money(x.costPerQualified, cur), x.costPerQualified), cell(money(x.costPerSale, cur), x.costPerSale), cell(x.roas == null ? '—' : `${x.roas.toFixed(1)}×`, x.roas),
       ]),
     })
     blocks.push({
       kind: 'table', id: 'ads', title: 'By ad',
-      columns: [{ label: 'Ad', align: 'left', width: 2 }, { label: 'Channel', align: 'left' }, { label: 'Spent', align: 'right' }, { label: 'Leads', align: 'right' }, { label: 'Before', align: 'right' }, { label: 'Change', align: 'right' }, { label: 'Won', align: 'right' }, { label: 'Per lead', align: 'right' }],
+      columns: [{ label: 'Ad', align: 'left', width: 2 }, { label: 'Channel', align: 'left' }, { label: 'Spent', align: 'right' }, { label: 'Leads', align: 'right' }, { label: 'Before', align: 'right' }, { label: 'Change', align: 'right' }, { label: 'Won', align: 'right' }, { label: 'Per lead', align: 'right' }, { label: 'Per qualified lead', align: 'right' }, { label: 'Per sale', align: 'right' }],
       rows: a.ads.map((x) => {
         const b = prevAd.get(x.adId)
         return [
@@ -106,13 +111,30 @@ export async function adReport(c: ReportContext): Promise<ReportDoc> {
           cell(x.channels.map((ch) => CH[ch] ?? ch).join(', ') || '—'),
           cell(money(x.spend, cur), x.spend), cell(num(x.leads), x.leads), cell(comparing ? num(b?.leads ?? 0) : '—', b?.leads ?? 0),
           changeCell(x.leads, comparing ? b?.leads ?? 0 : null), cell(num(x.won), x.won), cell(money(x.costPerLead, cur), x.costPerLead),
+          cell(money(x.costPerQualified, cur), x.costPerQualified), cell(money(x.costPerSale, cur), x.costPerSale),
         ]
       }),
       initialRows: 20,
     })
+    if (a.byChannel.length) {
+      blocks.push({
+        kind: 'table', id: 'channels', title: 'By channel',
+        columns: [{ label: 'Channel', align: 'left', width: 2 }, { label: 'Came in', align: 'right' }, { label: 'Leads', align: 'right' }, { label: 'Qualified', align: 'right' }, { label: 'Won', align: 'right' }, { label: 'Spent', align: 'right' }],
+        rows: a.byChannel.map((x) => [
+          cell(channelLabel(x.channel)), cell(num(x.arrivals), x.arrivals), cell(num(x.leads), x.leads),
+          cell(num(x.qualified), x.qualified), cell(num(x.won), x.won), cell('—'),
+        ]),
+        note: 'The channel is where the person first messaged or filled the form. Spend is shown per campaign and ad above: Meta does not split it by the app the person then used.',
+      })
+    }
   } else {
     blocks.push({ kind: 'text', id: 'no-ads', style: 'note', lines: ['No ad brought anyone in this period yet. New ad clicks and form fills appear here by themselves.'] })
   }
+
+  blocks.push({
+    kind: 'findings', id: 'more', title: 'More detail',
+    items: [{ severity: 'low', title: 'See every ad, with pictures, in one place', evidence: 'The Ads page shows each ad with its picture, delivery and results.', suggestion: 'Open it to compare ads side by side.', action: { label: 'Open Ads for the full view', href: '/ads' } }],
+  })
 
   const notes: string[] = []
   if (a.spendMessage) notes.push(a.spendMessage)

@@ -111,9 +111,19 @@ export type SpendResult =
   | { status: 'ok'; currency: string | null; rows: SpendRow[]; note?: string }
   | { status: 'not_connected' | 'no_ad_account' | 'error'; message: string }
 
+/**
+ * One channel a person came in on (WhatsApp, Instagram, Messenger, lead
+ * form, website ...). No spend here on purpose: Meta splits spend by where
+ * the ad was shown, not by the chat app the person then used, so a number
+ * would be a guess. Reports show "—" for it.
+ */
+export interface ChannelRow { channel: string; arrivals: number; leads: number; qualified: number; won: number }
+
 export interface AdPerformance {
   ads: AdRow[]
   campaigns: CampaignRow[]
+  /** Leads, qualified and won by the channel the person came in on; adds up to the totals. */
+  byChannel: ChannelRow[]
   totals: { arrivals: number; leads: number; qualified: number; won: number; revenue: MoneyAmount[]; spend: number | null; clicks: number | null; impressions: number | null; ctr: number | null; cpc: number | null; cpm: number | null; events: Record<string, number>; costPerLead: number | null; costPerQualified: number | null; costPerSale: number | null; roas: number | null }
   /** Leads in the period with no ad (other sources), for the share. */
   otherLeads: number
@@ -127,6 +137,8 @@ export interface AdPerformance {
 
 export interface LeadAgg { ad_id: string; leads: number; won: number; lost: number; qualified?: number }
 export interface RevenueAgg { ad_id: string; currency: string; amount: number }
+/** Per ad and channel: ad clicks that arrived, and the leads from them. */
+export interface ChannelAgg { ad_id: string; channel: string; arrivals: number; leads: number; qualified: number; won: number }
 export interface TouchAgg { ad_id: string; arrivals: number; channels: string[]; headline: string | null }
 export interface CatalogRow { ad_id: string; ad_name: string | null; adset_name: string | null; campaign_id: string | null; campaign_name: string | null; thumbnail_url: string | null }
 
@@ -214,6 +226,7 @@ export function assemble(input: {
   otherLeads: number
   /** Only these ads (one ad account chosen). */
   onlyAds?: Set<string>
+  channels?: ChannelAgg[]
 }): AdPerformance {
   const spendOk = input.spend.status === 'ok' ? input.spend : null
   const currency = spendOk?.currency ?? null
@@ -310,8 +323,17 @@ export function assemble(input: {
     ...ratios(totSpend, totLeads, totRevenue, currency, totQualified, totWon),
   }
 
+  const byChannelMap = new Map<string, ChannelRow>()
+  for (const r of input.channels ?? []) {
+    if (!ids.has(r.ad_id)) continue
+    const row = byChannelMap.get(r.channel) ?? { channel: r.channel, arrivals: 0, leads: 0, qualified: 0, won: 0 }
+    row.arrivals += r.arrivals; row.leads += r.leads; row.qualified += r.qualified; row.won += r.won
+    byChannelMap.set(r.channel, row)
+  }
+  const byChannel = [...byChannelMap.values()].sort((a, b) => b.leads - a.leads || b.arrivals - a.arrivals || a.channel.localeCompare(b.channel))
+
   const result: AdPerformance = {
-    ads, campaigns, totals, otherLeads: input.otherLeads, currency,
+    ads, campaigns, byChannel, totals, otherLeads: input.otherLeads, currency,
     spendStatus: input.spend.status,
     spendMessage: input.spend.status === 'ok'
       ? (mixed ? 'Your ad accounts use different currencies, so money is shown per ad and not added up.' : input.spend.note ?? null)
@@ -529,7 +551,7 @@ export async function adPerformance(a: { accountId: string; from: Date; to: Date
   const acc = a.accountId
   const db: Db = a.db ?? prisma
   const cohort = Prisma.sql`l.account_id = ${acc}::uuid AND l.is_hidden = false AND l.ai_suggested = false AND l.created_at >= ${a.from} AND l.created_at < ${a.to}`
-  const [leads, revenue, touches, other, spend] = await Promise.all([
+  const [leads, revenue, touches, other, spend, channelLeads, channelTouches] = await Promise.all([
     db.$queryRaw<Array<{ ad_id: string; leads: bigint; won: bigint; lost: bigint; qualified?: bigint }>>`
       SELECT l.ad_id, count(*) AS leads,
         count(*) FILTER (WHERE l.lead_quality = 'qualified' OR l.converted_at IS NOT NULL) AS qualified,
@@ -549,6 +571,24 @@ export async function adPerformance(a: { accountId: string; from: Date; to: Date
       GROUP BY t.ad_id`,
     db.$queryRaw<Array<{ n: bigint }>>`SELECT count(*) AS n FROM leads l WHERE ${cohort} AND l.ad_id IS NULL`,
     a.spend ?? spendByAd(acc, a.firstDay, a.lastDay),
+    // Which channel each lead came in on: the channel of the first click of
+    // that ad by the same contact, else the lead's own source (website ...).
+    db.$queryRaw<Array<{ ad_id: string; channel: string; leads: bigint; qualified: bigint; won: bigint }>>`
+      SELECT l.ad_id, coalesce(t.channel, nullif(l.source, ''), 'other') AS channel, count(*) AS leads,
+        count(*) FILTER (WHERE l.lead_quality = 'qualified' OR l.converted_at IS NOT NULL) AS qualified,
+        count(*) FILTER (WHERE l.status = 'closed' AND l.converted_at IS NOT NULL) AS won
+      FROM leads l
+      LEFT JOIN LATERAL (
+        SELECT x.channel FROM ad_touches x
+        WHERE x.account_id = l.account_id AND x.contact_id = l.contact_id AND x.ad_id = l.ad_id
+        ORDER BY x.touched_at ASC LIMIT 1
+      ) t ON true
+      WHERE ${cohort} AND l.ad_id IS NOT NULL GROUP BY l.ad_id, 2`,
+    db.$queryRaw<Array<{ ad_id: string; channel: string; arrivals: bigint }>>`
+      SELECT t.ad_id, t.channel, count(*) AS arrivals
+      FROM ad_touches t
+      WHERE t.account_id = ${acc}::uuid AND t.ad_id IS NOT NULL AND t.touched_at >= ${a.from} AND t.touched_at < ${a.to}
+      GROUP BY t.ad_id, t.channel`,
   ])
   const ids = [...new Set([...leads.map((r) => r.ad_id), ...touches.map((r) => r.ad_id)])]
   const catalog = ids.length
@@ -565,8 +605,26 @@ export async function adPerformance(a: { accountId: string; from: Date; to: Date
     catalog,
     spend,
     otherLeads: Number(other[0]?.n ?? 0),
+    channels: mergeChannels(channelLeads, channelTouches),
     ...(a.adAccountId && spend.status === 'ok'
       ? { onlyAds: new Set(spend.rows.filter((r) => r.adAccountId === a.adAccountId).map((r) => r.adId)) }
       : {}),
   })
+}
+
+/** Joins the two per-ad, per-channel counts into one row each. Pure. */
+export function mergeChannels(
+  leads: Array<{ ad_id: string; channel: string; leads: bigint | number; qualified: bigint | number; won: bigint | number }>,
+  touches: Array<{ ad_id: string; channel: string; arrivals: bigint | number }>,
+): ChannelAgg[] {
+  const rows = new Map<string, ChannelAgg>()
+  const row = (ad_id: string, channel: string) => {
+    const k = `${ad_id}|${channel}`
+    const r = rows.get(k) ?? { ad_id, channel, arrivals: 0, leads: 0, qualified: 0, won: 0 }
+    rows.set(k, r)
+    return r
+  }
+  for (const r of leads) { const x = row(r.ad_id, r.channel); x.leads += Number(r.leads); x.qualified += Number(r.qualified); x.won += Number(r.won) }
+  for (const r of touches) row(r.ad_id, r.channel).arrivals += Number(r.arrivals)
+  return [...rows.values()]
 }
