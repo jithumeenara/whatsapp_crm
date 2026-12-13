@@ -12,7 +12,8 @@ import { runAutomationsForTrigger } from "@/lib/automations/engine"
 import { autoReplyToMessage } from "@/lib/ai/auto-reply"
 import { logAutoReplyOutcome } from "@/lib/ai/auto-reply-log"
 import { fetchMetaCdnAudio, fetchMetaCdnMedia, transcribeStoredAudio } from "@/lib/ai/inbound-voice"
-import { answerImageOnChannel, imageAutoReply, readImageOnChannel, type ChannelImageReading } from "@/lib/ai/channel-image"
+import { imageAutoReply, readImageOnChannel, type ChannelImageReading } from "@/lib/ai/channel-image"
+import { answerOnChannel } from "@/lib/ai/channel-answers"
 import { MAX_FILE_BYTES } from "@/lib/ai/image-reading"
 import { openStoredSecret } from "@/lib/whatsapp/encryption"
 import { maskForLog } from "@/lib/whatsapp/phone-utils"
@@ -638,9 +639,9 @@ async function processIgMessage({
   })
   if (gate.handled) return
 
-  // "Is this what your photo shows?" — a tapped Yes / No or a typed one,
-  // only while that question is waiting (image-confirm.ts).
-  if (await answerImageOnChannel({
+  // A call-back time, "shall I connect you?" or "is this your photo?" answered —
+  // tapped or typed, only while that question is waiting (channel-answers.ts).
+  if (await answerOnChannel({
     accountId, userId: ownerUserId, conversationId: conversation.id, contactId: contact.id,
     replyId, text: replyId ? null : text, currentMessageId: savedRowId ?? undefined,
   })) return

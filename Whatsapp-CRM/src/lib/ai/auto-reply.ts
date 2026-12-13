@@ -32,7 +32,7 @@ import { detectLead } from '@/lib/leads/ai-detect'
 import { runCustomerTurn, formatTurnTimings, type CustomerAiConfig } from './customer-pipeline'
 import { buildReplyMeta, recordReplyMeta } from './reply-sources'
 import { historyTurns } from './history'
-import { askForConsent } from './handover-consent'
+import { askForConsent, asksFirstOn } from './handover-consent'
 import { tellHandover } from './team-hours'
 import { handoverSettingsFor } from './handover-settings'
 import { buildHandoffNote, type HandoffReason } from './handoff-context'
@@ -676,9 +676,9 @@ async function runAutoReply(args: AutoReplyArgs): Promise<AutoReplyOutcome> {
     // buttons, and the note staff would have had is written now, so the
     // reason is on the thread whatever they answer. Not for the safety
     // guard — a topic set to always go to a person, or a message the
-    // assistant must not answer, goes straight over as before. WhatsApp
-    // only: that is where a tapped answer comes back to (the webhook).
-    if (reason !== 'safety' && args.channel === 'whatsapp' && conversation?.status !== 'pending' && (await handoverSettingsFor(args.accountId)).ask_first) {
+    // assistant must not answer, goes straight over as before. Every
+    // customer channel: the answer is caught on each (channel-answers.ts).
+    if (reason !== 'safety' && asksFirstOn(args.channel) && conversation?.status !== 'pending' && (await handoverSettingsFor(args.accountId)).ask_first) {
       try {
         await askForConsent({
           accountId: args.accountId,
@@ -829,7 +829,7 @@ async function runAutoReply(args: AutoReplyArgs): Promise<AutoReplyOutcome> {
   // Ask first, when the account wants it: the answer goes out as usual,
   // and the question follows it (see the hand-off branch above).
   const askAfterReply =
-    turn.decision.notifyHuman && args.channel === 'whatsapp' && conversation?.status !== 'pending' && (await handoverSettingsFor(args.accountId)).ask_first
+    turn.decision.notifyHuman && asksFirstOn(args.channel) && conversation?.status !== 'pending' && (await handoverSettingsFor(args.accountId)).ask_first
   // The reply tells the customer a colleague will be in touch, without a
   // handover: the team still hears of it (once per exchange).
   const promisedPerson = !turn.decision.notifyHuman && promisesPerson(reply)

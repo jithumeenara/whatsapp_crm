@@ -27,6 +27,7 @@ import { runAutomationsForTrigger } from '@/lib/automations/engine'
 import { isContactBlocked, checkForFlood } from '@/lib/whatsapp/spam-guard'
 import { shouldReleaseOnReturn } from '@/lib/agents/presence'
 import { autoReplyToMessage, handOver } from '@/lib/ai/auto-reply'
+import { answerOnChannel } from '@/lib/ai/channel-answers'
 import { logAutoReplyOutcome } from '@/lib/ai/auto-reply-log'
 import { websiteAiLimitReached } from './ai-allowance'
 import { tellHandover } from '@/lib/ai/team-hours'
@@ -203,7 +204,7 @@ export async function receiveVisitorMessage(args: {
 
   // Everything below is the reaction to the message, not the receipt of
   // it: the visitor's request returns as soon as it is stored.
-  void react({ session, thread, text: args.text, reply: args.reply, messageKey: key }).catch((err) => {
+  void react({ session, thread, text: args.text, reply: args.reply, messageKey: key, rowId: stored.row.id }).catch((err) => {
     console.error('[webchat] processing failed:', err instanceof Error ? err.message : err)
     pushVisitorTyping(thread.conversationId, false)
   })
@@ -216,6 +217,8 @@ async function react(args: {
   text: string
   reply?: { id: string; title: string }
   messageKey: string
+  /** Our stored row — a typed "yes" is not "said something else". */
+  rowId?: string
 }): Promise<void> {
   const { session, thread } = args
   const accountId = session.account_id
@@ -264,6 +267,13 @@ async function react(args: {
   const block = await isContactBlocked(thread.contactId).catch(() => ({ blocked: false as const }))
   if (block.blocked) return
   if (await checkForFlood({ contactId: thread.contactId, conversationId: conversation.id }).catch(() => false)) return
+
+  // A call-back time, "shall I connect you?" or "is this your photo?" answered —
+  // tapped or typed, only while that question is waiting (channel-answers.ts).
+  if (await answerOnChannel({
+    accountId, userId, conversationId: conversation.id, contactId: thread.contactId,
+    replyId: args.reply?.id ?? null, text: args.reply ? null : args.text, currentMessageId: args.rowId,
+  })) return
 
   // "Typing…" from here, while flows and automations are checked — it
   // used to appear only after all of them, a silent pause first.

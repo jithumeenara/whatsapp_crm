@@ -79,6 +79,13 @@ const TEXT = {
   },
 } as const
 
+/** Channels where the customer can be asked "shall I connect you?" and the
+ *  answer comes back (lib/ai/channel-answers.ts catches it on each). */
+const ASK_FIRST_CHANNELS = new Set(['whatsapp', 'instagram', 'facebook', 'telegram', 'website'])
+export function asksFirstOn(channel: string | null | undefined): boolean {
+  return ASK_FIRST_CHANNELS.has(channel ?? '')
+}
+
 // ── Answers ─────────────────────────────────────────────────────────
 
 /** `ho_yes_<epoch ms>` / `ho_no_<epoch ms>`: the answer and when it was asked. */

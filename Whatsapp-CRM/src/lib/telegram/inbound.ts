@@ -27,7 +27,8 @@ import { runAutomationsForTrigger } from '@/lib/automations/engine'
 import { isContactBlocked, checkForFlood } from '@/lib/whatsapp/spam-guard'
 import { shouldReleaseOnReturn } from '@/lib/agents/presence'
 import { autoReplyToMessage } from '@/lib/ai/auto-reply'
-import { answerImageOnChannel, imageAutoReply, readImageOnChannel, type ChannelImageReading } from '@/lib/ai/channel-image'
+import { imageAutoReply, readImageOnChannel, type ChannelImageReading } from '@/lib/ai/channel-image'
+import { answerOnChannel } from '@/lib/ai/channel-answers'
 import { isImageType, MAX_FILE_BYTES } from '@/lib/ai/image-reading'
 import { logAutoReplyOutcome } from '@/lib/ai/auto-reply-log'
 import { transcribeStoredAudio } from '@/lib/ai/inbound-voice'
@@ -486,9 +487,9 @@ async function react(
   if (await checkForFlood({ contactId: thread.contactId, conversationId: conversation.id }).catch(() => false)) return
   if (!msg.text && !msg.reply && !msg.image) return
 
-  // "Is this what your photo shows?" — a tapped Yes / No or a typed one,
-  // only while that question is waiting.
-  if ((msg.text || msg.reply) && await answerImageOnChannel({
+  // A call-back time, "shall I connect you?" or "is this your photo?" answered —
+  // tapped or typed, only while that question is waiting (channel-answers.ts).
+  if ((msg.text || msg.reply) && await answerOnChannel({
     accountId,
     userId: bot.userId,
     conversationId: conversation.id,

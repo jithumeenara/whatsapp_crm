@@ -41,6 +41,14 @@ const ANSWER_WINDOW_MINUTES = 30
  *  whole problem this is trying not to make worse. */
 const BLIND_FALLBACK_HOURS = 2
 
+const CHANNEL_LABEL: Record<string, string> = {
+  whatsapp: 'WhatsApp',
+  instagram: 'Instagram',
+  facebook: 'Messenger',
+  telegram: 'Telegram',
+  website: 'the website chat',
+}
+
 export interface AskCallbackResult {
   asked: boolean
   followUpId?: string
@@ -69,7 +77,7 @@ export async function askForCallbackTime(args: {
   try {
     const conversation = await prisma.conversation.findFirst({
       where: { id: args.conversationId, account_id: args.accountId },
-      select: { id: true, contact_id: true, contact: { select: { phone: true, name: true } } },
+      select: { id: true, contact_id: true, channel: true, contact: { select: { phone: true, name: true } } },
     })
     if (!conversation?.contact?.phone) {
       return { asked: false, reason: 'no number to write to' }
@@ -108,7 +116,7 @@ export async function askForCallbackTime(args: {
         // somebody takes it, exactly like the conversation does.
         user_id: await anyOwner(args.accountId),
         contact_id: conversation.contact_id,
-        title: `Call back — nobody answered on WhatsApp`,
+        title: `Call back — nobody answered on ${CHANNEL_LABEL[conversation.channel ?? 'whatsapp'] ?? 'chat'}`,
         note: slots.length
           ? `Nobody picked up the conversation. The customer was offered ${slots
               .map((s) => s.label)
@@ -137,6 +145,7 @@ export async function askForCallbackTime(args: {
       conversation.contact.phone,
       slots.map((s) => ({ ...s, id: `${s.id}_${followUp.id}` })),
       args.intro,
+      { channel: conversation.channel ?? 'whatsapp', contactId: conversation.contact_id },
     )
 
     return { asked: sent, followUpId: followUp.id }
@@ -193,8 +202,27 @@ async function sendAsk(
   to: string,
   slots: CallbackSlot[],
   intro?: string,
+  where: { channel: string; contactId: string | null } = { channel: 'whatsapp', contactId: null },
 ): Promise<boolean> {
   try {
+    // Instagram, Messenger, Telegram and the website have no phone number to
+    // write to ("ig:…", "tg:…", "web:…"): the times go out through the
+    // conversation's own channel, with the same buttons.
+    if (where.channel !== 'whatsapp' && where.contactId) {
+      const { engineSendInteractiveButtons, engineSendText } = await import('@/lib/flows/meta-send')
+      const base = { accountId, userId: await anyOwner(accountId), conversationId, contactId: where.contactId }
+      if (slots.length === 0) {
+        await engineSendText({ ...base, text: intro ?? 'Sorry for the wait — everyone is busy right now. We will get back to you as soon as somebody is free.' })
+      } else {
+        await engineSendInteractiveButtons({
+          ...base,
+          bodyText: intro ?? 'Sorry for the wait — everyone is busy right now. When would be a good time to call you back?',
+          buttons: slots.map((s) => ({ id: s.id, title: s.label })),
+        })
+      }
+      await recordOutbound(conversationId, slots.length ? `Asked when to call back: ${slots.map((s) => s.label).join(' / ')}` : 'Told the customer we will get back to them.')
+      return true
+    }
     const { resolveWhatsAppConfig } = await import('@/lib/whatsapp/resolve-config')
     const { decrypt } = await import('@/lib/whatsapp/encryption')
     const config = await resolveWhatsAppConfig({ accountId, conversationId })
