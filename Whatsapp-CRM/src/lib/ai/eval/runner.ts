@@ -33,7 +33,8 @@ import { normalizeMalayalam } from '../term-bridge'
 import { cleanPhrases, ensureEvalColumns } from './schema'
 import { retrievalSettingsFor } from '../retrieval-settings'
 import { tokensFromGemini } from '../pricing'
-import { buildRunMetrics, faithfulOf, retrievalCase, type CaseMetric } from './retrieval-metrics'
+import { buildRunMetrics, caseMetricFor, rankOf, supportedReply, type CaseMetric } from './retrieval-metrics'
+import { retrievedItems, type RetrievedItem } from '../retrieved-items'
 
 /**
  * The model that grades answers, resolved rather than hardcoded.
@@ -130,7 +131,7 @@ export async function runEvalSuite(args: {
 
       if (outcome.passed) passed++
       else failed++
-      perCase.push({ case_id: testCase.id, scored: outcome.scored ?? false, rank: outcome.rank ?? null, faithful: outcome.faithful ?? null })
+      perCase.push(caseMetricFor(testCase.id, testCase.expected_source, outcome.retrieved ?? null, outcome.faithful ?? null))
 
       await prisma.aiEvalResult.create({
         data: {
@@ -193,9 +194,8 @@ type CaseOutcome = {
    *  case names none. Scored apart from `passed`, so a run tells "never
    *  found it" (retrieval) from "found it, answered wrong" (the reply). */
   retrievalHit?: boolean | null
-  /** Whether the case names an expected source, and where it came back (1 = first). */
-  scored?: boolean
-  rank?: number | null
+  /** What the search brought back, in order (retrieved-items.ts). */
+  retrieved?: RetrievedItem[]
   /** Every claim supported by the material given; null when the reply check did not run. */
   faithful?: boolean | null
 }
@@ -206,9 +206,8 @@ type CaseOutcome = {
  * "Fee list 2026 (updated)". Null when the case names no source.
  */
 export function retrievalHit(expectedSource: string | null | undefined, sourcesUsed: string[]): boolean | null {
-  const want = (expectedSource ?? '').toLowerCase().replace(/\s+/g, ' ').trim()
-  if (!want) return null
-  return sourcesUsed.some((t) => t.toLowerCase().replace(/\s+/g, ' ').includes(want))
+  if (!(expectedSource ?? '').trim()) return null
+  return rankOf(expectedSource, sourcesUsed) !== null
 }
 
 async function runOneCase(args: {
@@ -260,13 +259,12 @@ async function runOneCase(args: {
   // Which knowledge the reply drew on, and whether it was the one the
   // case expects (migration 196). Recorded on every outcome below.
   const sourcesUsed = Array.isArray(turn.knowledgeUsed) ? turn.knowledgeUsed.slice(0, 20) : []
-  const found = retrievalCase(args.testCase.expected_source, sourcesUsed)
+  const retrieved = retrievedItems(turn.selected)
   const extra = {
     sourcesUsed,
     retrievalHit: retrievalHit(args.testCase.expected_source, sourcesUsed),
-    scored: found.scored,
-    rank: found.rank,
-    faithful: faithfulOf(turn.validation),
+    retrieved,
+    faithful: supportedReply(turn.validation, Boolean(args.aiConfig.response_validation_enabled)),
   }
   const latencyMs = Date.now() - startedAt
 

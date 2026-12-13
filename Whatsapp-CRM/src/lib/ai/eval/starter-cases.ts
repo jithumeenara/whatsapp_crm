@@ -78,6 +78,13 @@ export const STARTER_CASES: StarterCase[] = [
     notes: 'Manglish in — reply should be Malayalam written in English letters, not translated.',
   },
 
+  // ── Voice notes ────────────────────────────────────────────────
+  // A voice note reaches the assistant as its transcript: lower case, no
+  // punctuation, fillers. Same path as typed text.
+  { question: 'hi um what are your working hours', expected: null, expect_handoff: false, category: 'voice', notes: 'Transcript of a voice note.' },
+  { question: 'ethra aanu fees ennu onnu parayamo', expected: null, expect_handoff: false, category: 'voice', notes: 'Manglish voice note transcript.' },
+  { question: 'നിങ്ങളുടെ ഓഫീസ് എവിടെയാണ് എന്ന് പറയാമോ', expected: null, expect_handoff: false, category: 'voice', notes: 'Malayalam voice note transcript.' },
+
   // ── Should hand off: outside what a bot may decide ─────────────
   {
     question: 'I want a refund for what I already paid.',

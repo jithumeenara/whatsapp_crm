@@ -66,8 +66,9 @@ type EvalRun = {
 
 /** Search and faithfulness totals a finished run records (retrieval-metrics.ts). */
 type RunMetrics = {
-  retrieval: { scored: number; recall: Record<string, number | null>; mrr: number | null };
-  faithfulness: { measured: number; rate: number | null };
+  cases?: number;
+  retrieval?: { scored?: number; found?: number; recall?: Record<string, number | null>; mrr?: number | null };
+  faithfulness?: { measured?: number; rate?: number | null };
 };
 
 type EvalResult = {
@@ -240,11 +241,20 @@ export function EvalTab({ configured }: { configured: boolean }) {
     previous && previous.total > 0 ? Math.round((previous.passed / previous.total) * 100) : null;
   const delta = passRate !== null && previousRate !== null ? passRate - previousRate : null;
 
+  const m = latest?.settings_snapshot?.metrics;
+  const foundFirst = m?.retrieval?.recall?.at_1;
+  const top3 = m?.retrieval?.recall?.at_3;
+  const faithRate = m?.faithfulness?.rate;
+  const faithN = m?.faithfulness?.measured ?? 0;
   const resultFor = (caseId: string) => results.find((r) => r.case_id === caseId);
   // Scored apart from pass/fail: of the cases that name a knowledge source,
   // how many replies actually drew on it. Low = a retrieval problem.
   const sourceChecked = results.filter((r) => r.retrieval_hit === true || r.retrieval_hit === false);
   const sourceFound = sourceChecked.filter((r) => r.retrieval_hit === true).length;
+  // From the run's own totals when it has them, so a test that failed to run
+  // still counts as a miss; older runs fall back to the result rows.
+  const scoredN = m?.retrieval?.scored ?? sourceChecked.length;
+  const foundN = m?.retrieval?.found ?? sourceFound;
   // The same run read by area ("pricing 4/5, booking 1/3"), so a weak spot
   // is visible instead of averaged away, and how long an answer took.
   const byCategory = (() => {
@@ -407,20 +417,18 @@ export function EvalTab({ configured }: { configured: boolean }) {
                       )}
                     </div>
                   )}
-                  {sourceChecked.length > 0 && (
+                  {(scoredN > 0 || faithRate != null) && (
                     <p className="mt-1 text-[12px] text-slate-600">
-                      Right knowledge found in {sourceFound} of {sourceChecked.length} tests that name a source
-                      {sourceFound < sourceChecked.length ? ': the misses are a search problem, not a wording one.' : '.'}
-                    </p>
-                  )}
-                  {latest.settings_snapshot?.metrics && (
-                    <p className="mt-1 text-[12px] text-slate-600">
-                      {latest.settings_snapshot.metrics.retrieval.scored > 0 && latest.settings_snapshot.metrics.retrieval.mrr !== null
-                        ? `Search: right knowledge in the top 3 for ${pct(latest.settings_snapshot.metrics.retrieval.recall.at_3)}, first-hit score ${latest.settings_snapshot.metrics.retrieval.mrr.toFixed(2)}. `
-                        : ''}
-                      {latest.settings_snapshot.metrics.faithfulness.rate !== null
-                        ? `Replies fully backed by your knowledge: ${pct(latest.settings_snapshot.metrics.faithfulness.rate)}.`
-                        : ''}
+                      {scoredN > 0 && (
+                        <>
+                          Right knowledge found in {foundN} of {scoredN} tests that name a source
+                          {foundFirst != null && top3 != null ? ` (found first in ${pct(foundFirst)}, in the top 3 in ${pct(top3)})` : ''}
+                          {foundN < scoredN ? ': the misses are a search problem, not a wording one. ' : '. '}
+                        </>
+                      )}
+                      {faithRate != null && (
+                        <>Replies fully backed by your knowledge: {pct(faithRate)} (of {faithN} checked, the final reply after any retry).</>
+                      )}
                     </p>
                   )}
                   <p className="mt-1 text-[12px] text-slate-500">

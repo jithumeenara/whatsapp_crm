@@ -18,22 +18,37 @@
  * in the run's settings_snapshot.
  */
 
+import type { RetrievedItem } from '../retrieved-items'
+
 export const RECALL_KS = [1, 3, 5] as const
 
+/** Case, spacing and punctuation ignored; letters of any script kept. */
 function norm(text: string): string {
-  return text.toLowerCase().replace(/\s+/g, ' ').trim()
+  return text.toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim()
+}
+
+/** Whole words only: "price" is in "Price list 2026" and not in "Surprise". */
+function sameSource(want: string, title: string): boolean {
+  return ` ${norm(title)} `.includes(` ${want} `)
 }
 
 /**
- * 1-based position of the expected source among the sources that came
- * back, matched loosely (case, spacing, as part of a title). Null when the
- * case names no source (not scored) -- see `isMiss` to tell a miss apart.
+ * Position of the expected source (1 = first), or null when it did not come
+ * back or the case names none. Takes titles (best first) or retrieved items,
+ * which are matched by title or id and ranked within their own kind; the
+ * best rank wins.
  */
-export function rankOf(expectedSource: string | null | undefined, sourcesUsed: readonly string[]): number | null {
+export function rankOf(expectedSource: string | null | undefined, sources: ReadonlyArray<string | RetrievedItem>): number | null {
   const want = norm(expectedSource ?? '')
   if (!want) return null
-  const at = sourcesUsed.findIndex((t) => norm(t).includes(want))
-  return at === -1 ? null : at + 1
+  let best: number | null = null
+  sources.forEach((s, i) => {
+    const title = typeof s === 'string' ? s : s.title
+    const rank = typeof s === 'string' ? i + 1 : s.rank
+    const byId = typeof s !== 'string' && s.id ? norm(s.id) === want : false
+    if ((byId || sameSource(want, title)) && (best === null || rank < best)) best = rank
+  })
+  return best
 }
 
 export type RetrievalCase = {
@@ -43,13 +58,15 @@ export type RetrievalCase = {
   rank: number | null
 }
 
-export function retrievalCase(expectedSource: string | null | undefined, sourcesUsed: readonly string[]): RetrievalCase {
+export function retrievalCase(expectedSource: string | null | undefined, sourcesUsed: ReadonlyArray<string | RetrievedItem>): RetrievalCase {
   return { scored: norm(expectedSource ?? '') !== '', rank: rankOf(expectedSource, sourcesUsed) }
 }
 
 export type RetrievalSummary = {
   /** Cases that name an expected source. */
   scored: number
+  /** Of those, how many came back at any rank. */
+  found: number
   recall: Record<string, number | null>
   mrr: number | null
 }
@@ -62,7 +79,7 @@ export function summarizeRetrieval(cases: readonly RetrievalCase[]): RetrievalSu
     recall[`at_${k}`] = scored.length ? scored.filter((c) => c.rank !== null && c.rank <= k).length / scored.length : null
   }
   const mrr = scored.length ? scored.reduce((sum, c) => sum + (c.rank ? 1 / c.rank : 0), 0) / scored.length : null
-  return { scored: scored.length, recall, mrr }
+  return { scored: scored.length, found: scored.filter((c) => c.rank !== null).length, recall, mrr }
 }
 
 /**
@@ -75,6 +92,18 @@ export function faithfulOf(validation: { ok: boolean } | null | undefined): bool
   return validation.ok
 }
 
+/**
+ * Was every claim in the final reply (after any retry) supported by the
+ * material given? Only the support check's own findings count: a blocked
+ * phrase or a never-quote price is a rule, not an unsupported claim. Null
+ * when the support check did not run (switched off), so it is never
+ * counted as faithful or unfaithful.
+ */
+export function supportedReply(validation: { ok?: boolean; issues: ReadonlyArray<{ kind: string; [k: string]: unknown }> } | null | undefined, checkRan: boolean): boolean | null {
+  if (!checkRan) return null
+  return !(validation?.issues ?? []).some((i) => i.kind !== 'blocked_phrase' && i.kind !== 'price')
+}
+
 export function faithfulnessRate(flags: ReadonlyArray<boolean | null>): { measured: number; rate: number | null } {
   const measured = flags.filter((f): f is boolean => f !== null)
   return { measured: measured.length, rate: measured.length ? measured.filter(Boolean).length / measured.length : null }
@@ -83,13 +112,22 @@ export function faithfulnessRate(flags: ReadonlyArray<boolean | null>): { measur
 export type CaseMetric = { case_id: string; rank: number | null; scored: boolean; faithful: boolean | null }
 
 export type RunMetrics = {
+  /** Cases in the run, scored or not. */
+  cases: number
   retrieval: RetrievalSummary
   faithfulness: { measured: number; rate: number | null }
   per_case: CaseMetric[]
 }
 
+/** One case's metric. Scored comes from the expected source alone, so a case that failed to run is a miss, not a gap. */
+export function caseMetricFor(caseId: string, expectedSource: string | null | undefined, retrieved: ReadonlyArray<string | RetrievedItem> | null, faithful: boolean | null): CaseMetric {
+  const c = retrievalCase(expectedSource, retrieved ?? [])
+  return { case_id: caseId, scored: c.scored, rank: c.rank, faithful }
+}
+
 export function buildRunMetrics(perCase: readonly CaseMetric[]): RunMetrics {
   return {
+    cases: perCase.length,
     retrieval: summarizeRetrieval(perCase),
     faithfulness: faithfulnessRate(perCase.map((c) => c.faithful)),
     per_case: [...perCase],

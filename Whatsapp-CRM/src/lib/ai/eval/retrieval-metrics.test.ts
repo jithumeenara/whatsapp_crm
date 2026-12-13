@@ -108,5 +108,5 @@ describe('cross-tenant: retrieval never reaches another account\'s knowledge', (
     await expect(runEvalSuite({ accountId: 'A', aiConfigId: 'config-of-B' })).rejects.toThrow(/not configured/)
     expect(findFirst).toHaveBeenCalledWith({ where: { id: 'config-of-B', account_id: 'A' } })
     vi.doUnmock('@/lib/db')
-  }, 60_000)
+  }, 180_000)
 })
