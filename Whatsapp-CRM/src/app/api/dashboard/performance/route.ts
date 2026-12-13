@@ -3,7 +3,7 @@ import { canViewAllLeads } from '@/lib/auth/roles'
 import { prisma } from '@/lib/db'
 import { businessTimezone } from '@/lib/ai/human-date'
 import { zonedDaysAgoStart } from '@/lib/dashboard/date-utils'
-import { summarise, type StageChange, type Performance } from '@/lib/leads/performance'
+import { summarise, callToChange, type StageChange, type Performance } from '@/lib/leads/performance'
 import { NextResponse, type NextRequest } from 'next/server'
 
 /**
@@ -79,13 +79,12 @@ export async function GET(req: NextRequest) {
         _count: { _all: true },
       }),
 
-      // Every recorded call outcome. See lib/leads/performance.ts for
-      // why these are stage changes rather than rows of type 'call'.
+      // Every logged call (type 'call'), the same definition Reports uses.
       prisma.leadActivity.findMany({
         where: {
           account_id: ctx.accountId,
           user_id: { in: userIds },
-          type: 'stage_change',
+          type: 'call',
           created_at: { gte: since },
         },
         select: { user_id: true, lead_id: true, metadata: true },
@@ -129,12 +128,8 @@ export async function GET(req: NextRequest) {
     const changesBy = new Map<string, StageChange[]>()
     for (const a of stageChanges) {
       if (!a.user_id) continue
-      const meta = (a.metadata ?? {}) as Record<string, unknown>
       const list = changesBy.get(a.user_id) ?? []
-      list.push({
-        newStatus: typeof meta.new_status === 'string' ? meta.new_status : null,
-        leadId: a.lead_id,
-      })
+      list.push(callToChange(a.metadata, a.lead_id))
       changesBy.set(a.user_id, list)
     }
 

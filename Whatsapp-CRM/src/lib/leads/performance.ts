@@ -3,7 +3,9 @@
  *
  * ── Where the numbers come from, and why not from where you'd think ──
  *
- * There is no `type: 'call'` activity in this codebase. A call is
+ * (Outdated: calls are now logged as `type: 'call'` activities and that is
+ * what is counted, the same as Reports. The text below is the history.)
+ * There was no `type: 'call'` activity. A call was
  * recorded as a status change on the lead — `type: 'stage_change'`,
  * with the outcome in `metadata.new_status` — because that is what the
  * agent actually does on the screen: they ring somebody and then say
@@ -28,6 +30,16 @@
 /** The statuses a lead moves to. Only one of them means "nobody
  *  answered"; the rest all mean the conversation happened. */
 export const NOT_CONNECTED_STATUS = 'call_not_connected'
+
+/**
+ * One logged call (lead_activities type 'call', metadata.connected) as the
+ * row `summarise` counts. This is the same definition Reports uses for
+ * "calls", so the Dashboard and Reports agree.
+ */
+export function callToChange(metadata: unknown, leadId: string | null): StageChange {
+  const meta = (metadata ?? {}) as Record<string, unknown>
+  return { newStatus: meta.connected === true ? 'connected' : NOT_CONNECTED_STATUS, leadId }
+}
 
 export interface StageChange {
   /** From LeadActivity.metadata.new_status. */
