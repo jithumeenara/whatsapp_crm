@@ -219,13 +219,26 @@ async function sendToTelegram(a: {
       fields: a.fields,
       buttons: a.url ? [{ text: 'Open', url: a.url }] : [],
     })
-    await tgCall(bot.token, 'sendMessage', {
+    const body: Record<string, unknown> = {
       chat_id: a.chatId,
       text: alert.telegram.html,
       parse_mode: 'HTML',
       protect_content: true,
       ...(alert.telegram.replyMarkup ? { reply_markup: alert.telegram.replyMarkup } : {}),
-    })
+    }
+    try {
+      await tgCall(bot.token, 'sendMessage', body)
+    } catch (err) {
+      // Telegram refused the Open button (400 naming the button or its url): the alert still
+      // matters more than the button, so send it once more without it. A block (403),
+      // "chat not found" or a transient error is not retried.
+      const refusedButton = err instanceof TelegramApiError && err.status === 400 && /button|url/i.test(`${err.description ?? ''}`) && !/chat not found/i.test(err.description ?? '')
+      if (!body.reply_markup || !refusedButton) throw err
+      console.warn('[notify-member] Open button refused, sending the alert without it:', err instanceof Error ? err.message : err)
+      const { reply_markup: _dropped, ...withoutButton } = body
+      void _dropped
+      await tgCall(bot.token, 'sendMessage', withoutButton)
+    }
     return 'sent'
   } catch (err) {
     console.error('[notify-member] telegram send failed:', err instanceof Error ? err.message : err)
