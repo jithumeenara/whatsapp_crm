@@ -58,7 +58,7 @@ export interface DecisionActor {
 
 export type AnswerResult =
   | { ok: true; message: string; /** Present when the adapter must show a follow-up ask (e.g. Send/Edit). */ next?: DecisionAsk }
-  | { ok: false; code: 'not_found' | 'already_decided' | 'expired' | 'not_allowed' | 'bad_option' | 'blocked' | 'error'; message: string }
+  | { ok: false; code: 'not_found' | 'already_decided' | 'expired' | 'not_allowed' | 'bad_option' | 'blocked' | 'conflict' | 'error'; message: string }
 
 /** Core entry points the adapters call (implemented in core.ts). */
 export interface DecisionCore {

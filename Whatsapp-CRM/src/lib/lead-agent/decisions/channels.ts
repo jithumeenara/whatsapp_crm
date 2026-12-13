@@ -69,12 +69,12 @@ async function adminChatOn(accountId: string): Promise<boolean> {
 // ── Telegram ───────────────────────────────────────────────────────────
 
 async function sendTelegram(token: string, accountId: string, member: StaffMember, asks: DecisionAsk[], opts: RenderOptions = {}): Promise<boolean> {
-  const r = renderTelegram(asks, member.recipientKey, linksFor(asks), opts)
-  if (!r.keyboard.some((row) => row.some((b) => b.callback_data))) {
-    console.warn('[lead-decisions] no answerable option for', maskForLog(member.address), '— not sent')
-    return false
-  }
   try {
+    const r = renderTelegram(asks, member.recipientKey, linksFor(asks), opts)
+    if (!r.keyboard.some((row) => row.some((b) => b.callback_data))) {
+      console.warn('[lead-decisions] no answerable option for', maskForLog(member.address), '— not sent')
+      return false
+    }
     const { tgCall } = await import('@/lib/telegram/api')
     const sent = await tgCall<{ message_id: number }>(token, 'sendMessage', {
       chat_id: member.address,
@@ -162,9 +162,9 @@ async function sendWhatsAppFallback(accountId: string, member: StaffMember, asks
 
 async function sendWhatsApp(accountId: string, ctx: WaContext, member: StaffMember, asks: DecisionAsk[], now: Date, opts: RenderOptions = {}): Promise<boolean> {
   if (await windowOpen(accountId, member, ctx, now)) {
-    const r = renderWhatsApp(asks, member.recipientKey, linksFor(asks), opts)
-    if (r) {
-      try {
+    try {
+      const r = renderWhatsApp(asks, member.recipientKey, linksFor(asks), opts)
+      if (r) {
         const base = { phoneNumberId: ctx.phoneNumberId, accessToken: ctx.accessToken, to: member.address }
         const sent =
           r.kind === 'buttons'
@@ -172,11 +172,11 @@ async function sendWhatsApp(accountId: string, ctx: WaContext, member: StaffMemb
             : await sendInteractiveList({ ...base, headerText: r.header, bodyText: r.body, buttonLabel: r.buttonLabel, sections: [{ rows: r.rows }] })
         for (const ask of asks) await remember(accountId, ask, 'whatsapp', member.recipientKey, sent.messageId, asks.length > 1)
         return true
-      } catch (err) {
-        const text = (err instanceof Error ? err.message : String(err)).replace(/\d{8,15}/g, (n) => maskForLog(n))
+      }
+    } catch (err) {
+      const text = (err instanceof Error ? err.message : String(err)).replace(/\d{8,15}/g, (n) => maskForLog(n))
         console.error('[lead-decisions] WhatsApp buttons failed for', maskForLog(member.address), '—', text)
         // The window may have closed after all: the link-only text is the way left.
-      }
     }
   }
   return sendWhatsAppFallback(accountId, member, asks)

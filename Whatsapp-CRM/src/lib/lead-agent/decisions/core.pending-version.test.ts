@@ -189,3 +189,30 @@ describe('re-review: lost races and the counter', () => {
     expect((r as { next?: { pendingVersion?: number } }).next?.pendingVersion).toBe(91)
   })
 })
+
+describe('first typed reply and conflicts', () => {
+  it('two first replies at once: the second is refused as a conflict and the first stays', async () => {
+    const row = unknownQuestion(); db.leadAgentDecision.reset([row])
+    const target = rowOf(row.id)
+    const realUpdate = db.leadAgentDecision.updateMany
+    db.leadAgentDecision.updateMany = async (a: Parameters<typeof realUpdate>[0]) => {
+      target.answer = { pending_reply: 'Admin first.', pending_by: 'admin1', pending_v: 1 }
+      db.leadAgentDecision.updateMany = realUpdate
+      return realUpdate(a)
+    }
+    const r = await typed(row.id as string, 'Owner first.')
+    expect(r).toMatchObject({ ok: false, code: 'conflict' })
+    expect((rowOf(row.id).answer as { pending_reply?: string }).pending_reply).toBe('Admin first.')
+  })
+  it('a lost version race is a conflict (HTTP 409)', async () => {
+    const { statusOfFailure } = await import('./api')
+    expect(statusOfFailure('conflict' as never)).toBe(409)
+  })
+  it('the counter restarts only after 999 replies', async () => {
+    const row = unknownQuestion(); db.leadAgentDecision.reset([row])
+    await typed(row.id as string, 'Reply A.')
+    ;(rowOf(row.id).answer as { pending_v?: number }).pending_v = 999
+    const r = await typed(row.id as string, 'Reply B.')
+    expect((r as { next?: { pendingVersion?: number } }).next?.pendingVersion).toBe(1)
+  })
+})

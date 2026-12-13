@@ -14,7 +14,7 @@ import { isUuid } from '@/lib/uuid'
 
 /** The typed reply's version a dashboard button was made for: a small whole number, or nothing. */
 export function parsePendingVersion(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 90 ? value : undefined
+  return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 999 ? value : undefined
 }
 
 /** An option key from a request body: one of the fixed keys or agent:<uuid>. */
@@ -77,6 +77,7 @@ export function statusOfFailure(code: Extract<AnswerResult, { ok: false }>['code
     case 'not_allowed': return 403
     case 'bad_option': return 400
     case 'blocked': return 409
+    case 'conflict': return 409
     default: return 500
   }
 }

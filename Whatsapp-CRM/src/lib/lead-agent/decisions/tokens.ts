@@ -23,10 +23,11 @@ import { BUTTON_PREFIX, type DecisionOption, type OptionKey } from './contract'
 const REF = /^[0-9a-f]{12}$/
 const UUID_HEX = /^[0-9a-f]{32}$/
 const SIG = /^[A-Za-z0-9_-]{10}$/
-const PAYLOAD = /^lad:([0-9a-f]{12}):(\d{1,5}):([A-Za-z0-9_-]{10})$/
+const PAYLOAD = /^lad:([0-9a-f]{12}):(\d{1,9}):([A-Za-z0-9_-]{10})$/
 
 /** The largest code in a button: the option code, plus 1000 for each typed-reply version on Send / Edit buttons. */
-export const MAX_CODE = 99_999
+// Nine digits: lad: (4) + ref (12) + : + code (9) + : + sig (10) = 37 bytes, well under Telegram's 64.
+export const MAX_CODE = 999_999_999
 
 /** Splits a button code into the option code and the typed-reply version it was made for (0 = none). */
 export function splitCode(code: number): { base: number; version: number } {

@@ -202,12 +202,18 @@ export function maskForDisplay(text: string, max = 200): string {
 export interface OwnContacts { phones: string[]; emails: string[] }
 
 const MASK_TOKENS = /\[(?:name|phone|email|amount|date|code|link)\]/g
-/** An address as written in text: no leading punctuation ("us:info@x.com", "<info@x.com>"), no trailing dot. */
-const EMAIL_STRICT = /(?<![\p{L}\p{N}_%+-])[\p{L}\p{N}_%+-][\p{L}\p{N}._%+-]*@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+/gu
-/** Words that may sit right against a number ("call9876543210", "Ph.9876543210"). */
-const PHONE_WORD = /\b(?:(?:call|ph|phn|phone|tel|mob|mobile|whatsapp|wa|contact|cell|no|nmbr|number|num)[.:-]?\s?)+(?=\+?\d)/gi
+/**
+ * An address as written in text: no leading punctuation ("us:info@x.com", "<info@x.com>"), no trailing dot,
+ * and never the tail of a longer address (a symbol such as # or ! before it also means it is not the same address).
+ */
+const EMAIL_STRICT = /(?<![\p{L}\p{N}_%+\-!#$&'*/=?^`{|}~])[\p{L}\p{N}_%+-][\p{L}\p{N}._%+-]*@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+/gu
+/**
+ * Words that may sit right against a number ("call9876543210", "Ph.9876543210", "Mob No.9876543210").
+ * "no", "number" and "num" count only after a phone word, so "Invoice No.12345678" is not a phone.
+ */
+const PHONE_WORD = /\b(?:call|ph|phn|phone|tel|mob|mobile|whatsapp|wa|contact|cell)[.:-]?\s?(?:(?:no|nmbr|number|num)[.:-]?\s?)?(?=\+?\d)/gi
 
-/** The value 0-9 of any Unicode decimal digit (Arabic-Indic, full-width, Devanagari, ...). */
+/** The value 0-9 of any Unicode decimal digit (Arabic-Indic, full-width, Devanagari, ...): its place in its run of ten. */
 function digitValue(c: string): string {
   let cp = c.codePointAt(0) as number
   let n = 0
@@ -215,24 +221,37 @@ function digitValue(c: string): string {
   return String(n % 10)
 }
 
+const NON_ASCII_DIGIT = /[^\u0000-\u007f]/
+
+/** Phone-looking digit groups joined by , | : * · ("98765,43210") become "-" joined; amounts like 1,25,000 are left. */
+function joinPhoneGroups(m: string): string {
+  const groups = m.split(/[,|:*·]/)
+  const digits = m.replace(/\D/g, '').length
+  if (digits < 10 || digits > 13) return m
+  if (groups.slice(1).every((g) => g.length === 3)) return m // 1,000,000,000 style amounts
+  return groups.join('-')
+}
+
 /**
  * A text made ready for finding phone numbers and addresses: compatibility forms folded (full-width),
- * every digit script turned to 0-9, dashes made "-", "/" or "_" between long digit groups made "-",
- * invisible characters between digits removed, and a number glued to a word ("call9876543210",
- * "Mob No.9876543210", "9876543210pls") given a space.
+ * every digit script turned to 0-9, dashes made "-", invisible characters between digits removed,
+ * "/" "_" and , | : * · made "-" where the digits together look like a phone, and a number glued to a
+ * phone word ("call9876543210", "Mob No.9876543210") or followed by letters after 10 digits given a space.
  */
 function prepareForContacts(text: string): string {
-  let t = asciiDigits(text).normalize('NFKC').replace(/\p{Nd}/gu, (c) => (c >= '0' && c <= '9' ? c : digitValue(c)))
-  t = t.replace(/[\u2010-\u2015\u2212]/g, '-')
-  t = t.replace(/(\d)[\u200b-\u200d\u2060\ufeff]+(?=\d)/g, '$1')
-  t = t.replace(/(?<=\d{5})[/_](?=\d)|(?<=\d)[/_](?=\d{5})/g, '-')
+  let t = asciiDigits(text).normalize('NFKC')
+  if (NON_ASCII_DIGIT.test(t)) t = t.replace(/\p{Nd}/gu, (c) => (c >= '0' && c <= '9' ? c : digitValue(c)))
+  t = t.replace(/[‐-―−]/g, '-')
+  t = t.replace(/(\d)[\p{Cf}­‎]+(?=\d)/gu, '$1')
+  t = t.replace(/(?<![\d,|:*·])\d{3,5}(?:[,|:*·]\d{3,5})+(?!\d)/g, joinPhoneGroups)
+  t = t.replace(/(?<!\d)\d+(?:[/_]\d+)+/g, (m) => (m.replace(/\D/g, '').length >= 10 ? m.replace(/[/_]/g, '-') : m))
   t = t.replace(PHONE_WORD, (m) => (m.endsWith(' ') ? m : m + ' '))
-  return t.replace(/(\d{8,})(?=\p{L})/gu, '$1 ')
+  return t.replace(/(?<=\d{10})(?=\p{L})/gu, ' ')
 }
 
 /** Every e-mail address in a text, lower case, without the punctuation around it. */
 export function extractEmails(text: string): string[] {
-  return (text.match(EMAIL_STRICT) ?? []).map((e) => e.toLowerCase())
+  return (text.normalize('NFKC').match(EMAIL_STRICT) ?? []).map((e) => e.toLowerCase())
 }
 
 /** The phone numbers inside one run of digits and separators: a run holding two numbers is cut into two. */
@@ -290,16 +309,47 @@ function maskedEmail(e: string): string {
   return `${e.slice(0, 1)}***${e.slice(at)}`
 }
 
+/** A date with a plausible day, month and year: DD/MM/YYYY, DD-MM-YYYY, DD.MM.YYYY or YYYY-MM-DD. */
+const DATE_DMY = /(?<![\d./-])(\d{1,2})([/.-])(\d{1,2})\2(\d{4})(?![\d])/g
+const DATE_ISO = /(?<![\d./-])(\d{4})-(\d{1,2})-(\d{1,2})(?![\d])/g
+const plausibleDate = (d: number, m: number, y: number) => d >= 1 && d <= 31 && m >= 1 && m <= 12 && y >= 1900 && y <= 2100
+/** A range such as 2019-2020, 0900-1700, 12.5-16.5, 150000-450000 (both parts six digits or fewer). */
+const RANGE = /(?<![\d.+])(?<!\d\s)(?<!\d-)\d{1,6}(?:\.\d{1,3})?\s?-\s?\d{1,6}(?:\.\d{1,3})?(?!\d)(?!\s\d)(?!-\d)/g
+/** Words that make a date a date of birth, within about three words before it. */
+const BIRTH_WORDS = /\bdob\b|\bd\.o\.b|\bborn\b|\bbirth|ജനന/i
+/** True when a birth word is within three words before `index`. */
+export function birthWordBefore(text: string, index: number): boolean {
+  const words = text.slice(Math.max(0, index - 60), index).split(/\s+/).filter(Boolean).slice(-4)
+  return BIRTH_WORDS.test(words.join(' '))
+}
+
 /**
  * What in a text still looks personal, for a person who is about to approve
  * it. The placeholders the masking writes and the business's own phone
- * numbers and e-mail addresses are not personal data. Null when clean;
- * otherwise a plain sentence: it names (masked) the one thing found, or
- * stays general when there are several.
+ * numbers and e-mail addresses are not personal data; dates and ranges are
+ * not either, except a date of birth. Null when clean; otherwise a plain
+ * sentence: it names (masked) the one thing found, or stays general when
+ * there are several.
  */
 export function personalProblem(text: string, names: string[] = [], own: OwnContacts = { phones: [], emails: [] }): string | null {
   let plain = prepareForContacts(text).replace(MASK_TOKENS, ' ')
-  const ownEmails = new Set(own.emails.map((e) => e.toLowerCase()))
+  const folded = names.map((n) => n.normalize('NFKC'))
+  let birth = false
+  // Dates are not phone numbers; a date of birth is personal.
+  const dateOf = (m: string, d: number, mo: number, y: number, offset: number, whole: string) => {
+    if (!plausibleDate(d, mo, y)) return m
+    if (birthWordBefore(whole, offset)) { birth = true; return ' ' }
+    return ' '
+  }
+  plain = plain.replace(DATE_DMY, (m, d, _s, mo, y, offset: number, whole: string) => dateOf(m, +d, +mo, +y, offset, whole))
+  plain = plain.replace(DATE_ISO, (m, y, mo, d, offset: number, whole: string) => dateOf(m, +d, +mo, +y, offset, whole))
+  // A range of small numbers is not a phone (but 98765-43210 is: ten digits in two groups).
+  plain = plain.replace(RANGE, (m) => {
+    const total = m.replace(/\D/g, '').length
+    return total === 10 || total === 11 ? m : ' '
+  })
+  const ownEmails = new Set(own.emails.map((e) => e.normalize('NFKC').toLowerCase()))
+  const ownPhones = own.phones.map((p) => prepareForContacts(p).replace(/\D/g, ''))
   const emails: string[] = []
   plain = plain.replace(EMAIL_STRICT, (m) => {
     if (ownEmails.has(m.toLowerCase())) return ' '
@@ -314,12 +364,12 @@ export function personalProblem(text: string, names: string[] = [], own: OwnCont
     let kept = run
     for (const piece of pieces) {
       const pd = piece.replace(/\D/g, '')
-      if (pd.length <= 13 && own.phones.some((p) => sameNumber(pd, p))) kept = kept.replace(piece, ' ')
+      if (pd.length <= 13 && ownPhones.some((p) => sameNumber(pd, p))) kept = kept.replace(piece, ' ')
       else phones.push(piece)
     }
     return kept
   })
-  const other = emails.length === 0 && phones.length === 0 && looksPersonal(plain, names)
+  const other = emails.length === 0 && phones.length === 0 && (birth || looksPersonal(plain, folded))
   const general = 'Remove names, phone numbers and e-mail addresses first.'
   if (other) return general
   if (emails.length + phones.length === 0) return null

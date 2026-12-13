@@ -30,6 +30,10 @@ function matchValue(actual: unknown, cond: unknown): boolean {
       for (const k of c.path as string[]) cur = cur && typeof cur === 'object' ? (cur as Record<string, unknown>)[k] : undefined
       return cur === c.equals
     }
+    if ('equals' in c) {
+      if (c.equals !== null && typeof c.equals === 'object' && c.equals.constructor?.name === 'DbNull') return actual === null || actual === undefined
+      return JSON.stringify(actual ?? null) === JSON.stringify(c.equals)
+    }
     if ('startsWith' in c) return typeof actual === 'string' && actual.startsWith(c.startsWith as string)
     if ('endsWith' in c) return typeof actual === 'string' && actual.endsWith(c.endsWith as string)
     return false

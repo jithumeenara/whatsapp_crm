@@ -192,12 +192,14 @@ export async function snoozeDecision(accountId: string, row: DecisionRow, minute
 }
 
 /** Replaces the stored question (options change during Send/Edit and the agent list), only while open. */
-export async function updateQuestion(accountId: string, id: string, question: StoredQuestion, answer?: StoredAnswer | null, cond: { ifVersion?: number | null } = {}): Promise<boolean> {
+export async function updateQuestion(accountId: string, id: string, question: StoredQuestion, answer?: StoredAnswer | null, cond: { ifVersion?: number | null; ifAnswer?: StoredAnswer | null } = {}): Promise<boolean> {
   const r = await prisma.leadAgentDecision.updateMany({
     where: {
       id, account_id: accountId, status: { in: [...OPEN_STATUSES] },
       // Write only if the stored reply version is still the one the caller read.
       ...(typeof cond.ifVersion === 'number' ? { answer: { path: ['pending_v'], equals: cond.ifVersion } } : {}),
+      // No reply version stored yet: write only if the answer is still exactly what the caller read.
+      ...(cond.ifVersion == null && cond.ifAnswer !== undefined ? { answer: { equals: cond.ifAnswer === null ? Prisma.DbNull : (cond.ifAnswer as Prisma.InputJsonValue) } } : {}),
     },
     data: {
       question: question as unknown as Prisma.InputJsonValue,
