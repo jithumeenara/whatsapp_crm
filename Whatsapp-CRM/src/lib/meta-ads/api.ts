@@ -146,6 +146,8 @@ export async function sendBusinessMessagingEvent(args: SendBusinessMessagingEven
         ...(customData ? { custom_data: customData } : {}),
       }],
     }),
+    // A stuck connection must not hold the minute job: a timeout throws and counts as a failed attempt.
+    signal: AbortSignal.timeout(20_000),
   })
   if (!res.ok) {
     await throwMetaError(res, `Failed to send ${eventName} to Meta Conversions API`)

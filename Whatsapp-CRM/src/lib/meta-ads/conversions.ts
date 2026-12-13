@@ -27,7 +27,7 @@ import { decrypt, openStoredSecret } from '@/lib/whatsapp/encryption'
 import { GRAPH_API_VERSION } from '@/lib/meta/versions'
 import { sendBusinessMessagingEvent, type BusinessMessagingEventName } from './api'
 import { outcomeEventId } from './triggers'
-import { ERR, MAX_EVENT_AGE_MS, SKIP } from './conversion-messages'
+import { ERR, SKIP, TOO_OLD_MS } from './conversion-messages'
 
 export type ConversionStage = 'raw' | 'qualified' | 'won' | 'lost'
 export const DEFAULT_STAGE_NAMES: Record<ConversionStage, string> = { raw: 'Lead', qualified: 'Qualified', won: 'Converted', lost: 'Lost' }
@@ -37,9 +37,10 @@ const MAX_ATTEMPTS = 6
 const BACKOFF_MIN = [1, 5, 30, 120, 720]
 const GRAPH = `https://graph.facebook.com/${GRAPH_API_VERSION}`
 const ID = /^\d{1,30}$/
+const FETCH_TIMEOUT_MS = 20_000
 
 type Payload = { ctwa_clid?: string; psid?: string; lead_id?: string; value?: number; currency?: string }
-type Row = { id: string; account_id: string; target: string; channel: string | null; stage: string; event_name: string; event_id: string; payload: unknown; attempts: number; created_at?: Date }
+type Row = { id: string; account_id: string; target: string; channel: string | null; stage: string; event_name: string; event_id: string; payload: unknown; attempts: number; created_at: Date }
 
 export function stageNames(raw: unknown): Record<ConversionStage, string> {
   const o = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
@@ -137,7 +138,8 @@ async function postEvents(datasetId: string, token: string, event: Record<string
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
     body: JSON.stringify({ data: [event] }),
-  }).catch(() => null)
+    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+  }).catch(() => null) // a timeout or network error reads as status 0: Meta was busy, try again
   if (res?.ok) return { ok: true }
   const body = (await res?.json().catch(() => ({})) ?? {}) as { error?: { code?: number; message?: string } }
   console.warn('[conversions] Meta refused an event:', res?.status ?? 0, body.error?.code, body.error?.message)
@@ -156,7 +158,7 @@ async function messengerDataset(accountId: string, pageId: string, pageToken: st
   const s = await prisma.conversionSettings.findUnique({ where: { account_id: accountId }, select: { datasets: true } })
   const known = ((s?.datasets ?? {}) as Record<string, unknown>)[`page:${pageId}`]
   if (typeof known === 'string' && ID.test(known)) return known
-  const res = await fetch(`${GRAPH}/${pageId}/dataset`, { method: 'POST', headers: { Authorization: `Bearer ${pageToken}` } }).catch(() => null)
+  const res = await fetch(`${GRAPH}/${pageId}/dataset`, { method: 'POST', headers: { Authorization: `Bearer ${pageToken}` }, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) }).catch(() => null)
   const body = (await res?.json().catch(() => ({})) ?? {}) as { id?: string; error?: { code?: number; message?: string } }
   if (!res?.ok || !body.id || !ID.test(body.id)) {
     console.warn('[conversions] Messenger dataset not created:', res?.status ?? 0, body.error?.code, body.error?.message)
@@ -171,7 +173,7 @@ async function sendConversion(row: Row): Promise<SendResult> {
   const p = (row.payload ?? {}) as Payload
   const custom = { ...(p.value !== undefined ? { value: p.value } : {}), ...(p.currency ? { currency: p.currency } : {}) }
   // When the result happened, not when it is finally sent (a retry hours later).
-  const eventTime = Math.floor((row.created_at ?? new Date()).getTime() / 1000)
+  const eventTime = Math.floor(row.created_at.getTime() / 1000)
 
   if (row.target === 'crm') {
     const s = await prisma.conversionSettings.findUnique({ where: { account_id: row.account_id }, select: { crm_dataset_id: true } })
@@ -221,7 +223,8 @@ async function sendConversion(row: Row): Promise<SendResult> {
     return { ok: true }
   } catch (err) {
     console.warn('[conversions] WhatsApp/Instagram event failed:', err instanceof Error ? err.message : err)
-    return { ok: false, error: ERR.waRefused, retry: true }
+    const timedOut = err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError')
+    return { ok: false, error: timedOut ? ERR.busy : ERR.waRefused, retry: true }
   }
 }
 
@@ -233,12 +236,25 @@ export async function processConversion(row: Row): Promise<void> {
   })
   if (claimed.count !== 1) return
   const attempts = row.attempts + 1
-  const settings = await prisma.conversionSettings.findUnique({ where: { account_id: row.account_id }, select: { enabled: true } }).catch(() => null)
+  const back = (data: Record<string, unknown>) => prisma.conversionEvent.updateMany({
+    // Only this claim, and one attempt back: not the caller's possibly stale copy.
+    where: { id: row.id, account_id: row.account_id, status: 'sending' },
+    data: { attempts: { decrement: 1 }, updated_at: new Date(), ...data },
+  })
+  let settings: { enabled: boolean } | null
+  try {
+    settings = await prisma.conversionSettings.findUnique({ where: { account_id: row.account_id }, select: { enabled: true } })
+  } catch (err) {
+    // The switch could not be read: never send on a guess. Wait a minute.
+    console.error('[conversions] could not read the on/off switch:', err instanceof Error ? err.message : err)
+    await back({ status: 'pending', next_attempt_at: new Date(Date.now() + 60_000) })
+    return
+  }
   const nowCheck = new Date()
-  const stop = settings && !settings.enabled ? SKIP.switchedOff : row.created_at && nowCheck.getTime() - row.created_at.getTime() > MAX_EVENT_AGE_MS - 60_000 ? SKIP.tooOld : null
+  const stop = settings && !settings.enabled ? SKIP.switchedOff : nowCheck.getTime() - row.created_at.getTime() > TOO_OLD_MS ? SKIP.tooOld : null
   if (stop) {
     // Switched off after queueing, or too old for Meta (it refuses the whole request): do not send.
-    await prisma.conversionEvent.updateMany({ where: { id: row.id, account_id: row.account_id }, data: { status: 'skipped', attempts: row.attempts, last_error: stop, updated_at: nowCheck } })
+    await back({ status: 'skipped', last_error: stop })
     return
   }
   let result: SendResult

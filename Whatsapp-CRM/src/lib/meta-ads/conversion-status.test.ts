@@ -50,7 +50,8 @@ vi.mock('@/lib/db', () => ({
   },
 }))
 
-import { explainReason, summarize, loadConversionStatus, requeueSkipped, retryableCounts } from './conversion-status'
+import { explainReason, summarize, loadConversionStatus, requeueSkipped, retryableCounts, oldFailedCount } from './conversion-status'
+import { TOO_OLD_MS } from './conversion-messages'
 import { GET } from '@/app/api/meta-ads/conversions/status/route'
 
 beforeEach(() => {
@@ -118,19 +119,36 @@ describe('summarize', () => {
 })
 
 describe('old results', () => {
-  it('a failed or skipped result older than 7 days says it is too old for Meta, whatever its last error', () => {
+  it('an old failed or skipped result says it is too old and keeps its real cause visible', () => {
     const wa = summarize([row('whatsapp', 'failed', 'Meta refused the event — check the connection in Settings.', 2, null, true), row('whatsapp', 'skipped', 'Connect Ads first.', 1, null, true)]).find((c) => c.channel === 'whatsapp')!
-    expect(wa.reasons).toHaveLength(1)
-    expect(wa.reasons[0]).toMatchObject({ text: 'Too old for Meta (more than 7 days).', count: 3 })
+    expect(wa.reasons).toHaveLength(2)
+    expect(wa.reasons.every((r) => r.text.startsWith('Too old for Meta (more than 7 days).'))).toBe(true)
+    expect(wa.reasons.map((r) => r.text).join(' ')).toMatch(/Meta refused the result/)
+    expect(wa.reasons.map((r) => r.text).join(' ')).toMatch(/Ads is not connected/)
     expect(wa.reasons[0].action).toMatch(/cannot be sent/i)
+  })
+  it('the switched-off skip tells the owner what to do only when sending really is off', () => {
+    const off = summarize([row('whatsapp', 'skipped', 'Sending is switched off.', 1)], false).find((c) => c.channel === 'whatsapp')!
+    expect(off.reasons[0].action).toMatch(/Switch it on above/)
+    const on = summarize([row('whatsapp', 'skipped', 'Sending is switched off.', 1)], true).find((c) => c.channel === 'whatsapp')!
+    expect(on.reasons[0].action).not.toMatch(/Switch it on above/)
+    expect(on.reasons[0].action).toMatch(/Make sure sending is on, then use Retry/)
+  })
+  it('the old-count query is cut at the same line as everything else', async () => {
+    await oldFailedCount('acc-1')
+    const w = h.counts[0] as { status: string; account_id: string; created_at: { lt: Date } }
+    expect(w).toMatchObject({ status: 'failed', account_id: 'acc-1' })
+    expect(Math.abs(Date.now() - w.created_at.lt.getTime() - TOO_OLD_MS)).toBeLessThan(5_000)
   })
   it('a skip that can never be fixed keeps its own reason even when old', () => {
     const wa = summarize([row('whatsapp', 'skipped', 'No ad click id for this chat.', 1, null, true)]).find((c) => c.channel === 'whatsapp')!
     expect(wa.reasons[0].text).toMatch(/didn't come from an ad/)
   })
-  it('the status query marks old rows in SQL', async () => {
+  it('the status query marks old rows with the shared cutoff, bound as a value', async () => {
     await loadConversionStatus('acc-1', 'Asia/Kolkata')
-    expect(h.sqlCalls[0].sql).toMatch(/7 days/)
+    const dates = h.sqlCalls[0].values.filter((v): v is Date => v instanceof Date)
+    expect(dates.some((d) => Math.abs(Date.now() - d.getTime() - TOO_OLD_MS) < 5_000)).toBe(true)
+    expect(h.sqlCalls[0].sql).not.toMatch(/interval '7 days'/)
   })
 })
 

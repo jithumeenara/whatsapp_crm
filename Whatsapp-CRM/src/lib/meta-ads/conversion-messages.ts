@@ -35,3 +35,13 @@ export const MAX_EVENT_AGE_MS = 7 * 86_400_000
 
 /** Skips that can never be fixed by connecting something: a different chat/lead/contact. */
 export const PERMANENT_SKIPS: string[] = [SKIP.noLeadId, SKIP.noClickId, SKIP.noMessengerId]
+
+/**
+ * The one "too old" line, everywhere (sender, status summary, Retry): a
+ * result older than this is never sent, and never counted as retryable. A
+ * minute inside Meta's 7 days, so a send in flight cannot cross the limit.
+ */
+export const TOO_OLD_MS = MAX_EVENT_AGE_MS - 60_000
+export function tooOldCutoff(now: Date = new Date()): Date {
+  return new Date(now.getTime() - TOO_OLD_MS)
+}

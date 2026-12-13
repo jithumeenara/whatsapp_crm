@@ -10,6 +10,7 @@ import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { Loader2, RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { apiFetch, errorText } from '@/lib/api-fetch';
+import { CONVERSIONS_CHANGED } from '@/components/settings/meta-conversions-events';
 import type { ConversionStatus } from '@/lib/meta-ads/conversion-status';
 
 const LABEL: Record<string, string> = { whatsapp: 'WhatsApp', instagram: 'Instagram', messenger: 'Messenger', lead_ads: 'Lead Ads', website: 'Website' };
@@ -41,6 +42,12 @@ export function MetaResultsStatusCard() {
     }
   }, []);
   useEffect(() => { void load(); }, [load]);
+  // Reload when Retry or the on/off switch (other card) changed the rows.
+  useEffect(() => {
+    const again = () => { void load(); };
+    window.addEventListener(CONVERSIONS_CHANGED, again);
+    return () => window.removeEventListener(CONVERSIONS_CHANGED, again);
+  }, [load]);
 
   const total = data ? data.channels.reduce((s, c) => s + c.sent + c.waiting + c.skipped + c.failed, 0) : 0;
 

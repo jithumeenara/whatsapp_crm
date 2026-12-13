@@ -15,9 +15,11 @@ const h = vi.hoisted(() => ({
   touch: null as { id: string } | null,
   contact: { facebook_id: '27453671160961579', phone: '919847012345' } as Record<string, unknown> | null,
   sub: null as { meta_leadgen_id: string } | null,
-  fetches: [] as Array<{ url: string; body: unknown }>,
+  fetches: [] as Array<{ url: string; body: unknown; signal?: unknown }>,
   fetchStatus: 200,
   fetchError: null as { code: number } | null,
+  fetchThrow: false,
+  settingsFail: false,
   pageRows: [{ page_id: '101489656173087', access_token: 'sealed:PAGE' }] as Array<Record<string, unknown>>,
 }))
 
@@ -33,7 +35,7 @@ vi.mock('@/lib/whatsapp/encryption', () => ({ decrypt: (v: string) => v.replace(
 vi.mock('@/lib/db', () => ({
   prisma: {
     conversionSettings: {
-      findUnique: async () => h.settings,
+      findUnique: async () => { if (h.settingsFail) throw new Error('db down'); return h.settings },
       upsert: async ({ create, update }: { create: Record<string, unknown>; update: Record<string, unknown> }) => { h.settings = { ...(h.settings ?? create), ...update }; return h.settings },
     },
     conversation: { findFirst: async () => h.conv },
@@ -55,7 +57,7 @@ vi.mock('@/lib/db', () => ({
       findMany: async ({ where }: { where: Record<string, unknown> }) => h.events.filter((e) => matches(e, where)),
       updateMany: async ({ where, data }: { where: Record<string, unknown>; data: Record<string, unknown> }) => {
         const hit = h.events.filter((e) => matches(e, where))
-        for (const e of hit) for (const [k, v] of Object.entries(data)) (e as Record<string, unknown>)[k] = v && typeof v === 'object' && 'increment' in (v as object) ? (e[k] as number) + (v as { increment: number }).increment : v
+        for (const e of hit) for (const [k, v] of Object.entries(data)) (e as Record<string, unknown>)[k] = v && typeof v === 'object' && 'increment' in (v as object) ? (e[k] as number) + (v as { increment: number }).increment : v && typeof v === 'object' && 'decrement' in (v as object) ? (e[k] as number) - (v as { decrement: number }).decrement : v
         return { count: hit.length }
       },
     },
@@ -65,10 +67,11 @@ vi.mock('@/lib/db', () => ({
 import { processConversion, reportConversion } from './conversions'
 
 beforeEach(() => {
-  h.events = []; h.settings = null; h.conv = null; h.touch = null; h.sub = null; h.fetches = []; h.fetchStatus = 200; h.fetchError = null; seq = 0
+  h.events = []; h.settings = null; h.conv = null; h.touch = null; h.sub = null; h.fetches = []; h.fetchStatus = 200; h.fetchError = null; h.fetchThrow = false; h.settingsFail = false; seq = 0
   h.contact = { facebook_id: '27453671160961579', phone: '919847012345' }
-  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: { body?: string }) => {
-    h.fetches.push({ url, body: init?.body ? JSON.parse(init.body) : null })
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: { body?: string; signal?: unknown }) => {
+    if (h.fetchThrow) throw new DOMException('The operation timed out.', 'TimeoutError')
+    h.fetches.push({ url, body: init?.body ? JSON.parse(init.body) : null, signal: init?.signal })
     if (url.endsWith('/dataset')) return Response.json({ id: '888' })
     if (h.fetchError) return Response.json({ error: h.fetchError }, { status: h.fetchStatus })
     return new Response('{}', { status: h.fetchStatus })
@@ -182,5 +185,49 @@ describe('send time rules', () => {
     await processConversion(e as never)
     expect(h.fetches).toHaveLength(0)
     expect(e).toMatchObject({ status: 'skipped', last_error: 'Too old for Meta (more than 7 days).' })
+  })
+})
+
+describe('send time safety', () => {
+  const pending = (over: Record<string, unknown> = {}) => {
+    const e = { id: 'ev-s', account_id: 'a', event_id: 'crm:qualified:lead:L8', status: 'pending', attempts: 0, next_attempt_at: new Date(0), target: 'crm', channel: null, stage: 'qualified', event_name: 'Qualified', payload: { lead_id: '1234567890123456' }, created_at: new Date(), ...over } as Ev
+    h.events.push(e)
+    return e
+  }
+
+  it('put back after the switch check: the real attempt count is kept, not the stale copy', async () => {
+    h.settings = { enabled: false, crm_dataset_id: '99999' }
+    const e = pending({ attempts: 3 })
+    await processConversion({ ...e, attempts: 0 } as never)
+    expect(e).toMatchObject({ status: 'skipped', attempts: 3 })
+  })
+
+  it('the switch cannot be read: nothing is sent, the row waits a minute and is not charged an attempt', async () => {
+    h.settingsFail = true
+    const e = pending()
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    await processConversion(e as never)
+    spy.mockRestore()
+    expect(h.fetches).toHaveLength(0)
+    expect(e).toMatchObject({ status: 'pending', attempts: 0 })
+    expect((e.next_attempt_at as Date).getTime()).toBeGreaterThan(Date.now())
+  })
+
+  it('every call to Meta has a time limit', async () => {
+    h.settings = { enabled: true, crm_dataset_id: '99999' }
+    await processConversion(pending() as never)
+    expect(h.fetches[0].signal).toBeInstanceOf(AbortSignal)
+    h.fetches = []
+    h.conv = { ctwa_clid: 'clid-1', channel: 'whatsapp' }
+    await reportConversion({ accountId: 'a', stage: 'qualified', contactId: 'c', leadId: 'L7' })
+    expect(h.fetches[0].url).toMatch(/\/555\/events$/)
+    expect(h.fetches[0].signal).toBeInstanceOf(AbortSignal)
+  })
+
+  it('a WhatsApp call that times out is a normal waiting attempt with a plain message', async () => {
+    h.conv = { ctwa_clid: 'clid-1', channel: 'whatsapp' }
+    h.fetchThrow = true
+    await reportConversion({ accountId: 'a', stage: 'qualified', contactId: 'c', leadId: 'L6' })
+    expect(h.events[0]).toMatchObject({ status: 'pending', attempts: 1, last_error: 'Meta was busy — will try again.' })
   })
 })

@@ -13,10 +13,11 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
 import { apiFetch, errorText } from '@/lib/api-fetch';
+import { CONVERSIONS_CHANGED } from '@/components/settings/meta-conversions-events';
 
 type Stage = 'raw' | 'qualified' | 'won' | 'lost';
 interface EventRow { id: string; target: string; channel: string | null; stage: Stage; event_name: string; status: string; attempts: number; last_error: string | null; created_at: string; sent_at: string | null }
-interface Data { enabled: boolean; stageNames: Record<Stage, string>; crmDatasetId: string; events: EventRow[]; counts: Record<string, number>; retryable?: { failed: number; skipped: number } }
+interface Data { enabled: boolean; stageNames: Record<Stage, string>; crmDatasetId: string; events: EventRow[]; counts: Record<string, number>; retryable?: { failed: number; skipped: number }; tooOldFailed?: number }
 
 const STAGE_LABEL: Record<Stage, string> = { raw: 'New lead', qualified: 'Qualified', won: 'Won', lost: 'Lost' };
 const STATUS: Record<string, { text: string; cls: string }> = {
@@ -55,8 +56,11 @@ export function MetaConversionsCard() {
     try {
       const res = await apiFetch('/api/meta-ads/conversions', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
       const out = (await res.json()) as { retried?: number };
-      toast.success(what === 'retry' ? ((out.retried ?? 0) > 0 ? `${out.retried} sent back to the queue.` : 'Nothing could be sent again.') : 'Saved.');
+      if (what === 'retry' && (out.retried ?? 0) === 0) toast.info('Nothing could be sent again.');
+      else toast.success(what === 'retry' ? `${out.retried} sent back to the queue.` : 'Saved.');
       await load();
+      // The summary card above or below shows the same rows: tell it to reload.
+      window.dispatchEvent(new Event(CONVERSIONS_CHANGED));
     } catch (err) {
       console.error('[conversions] save failed:', err);
       toast.error(errorText(err, 'Could not save.'));
@@ -99,7 +103,7 @@ export function MetaConversionsCard() {
       <div className="mt-5 border-t border-slate-100 pt-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <p className="text-[12.5px] font-semibold text-slate-700">
-            Send log <span className="font-normal text-slate-500">· {data.counts.sent ?? 0} sent · {data.counts.failed ?? 0} failed · {(data.counts.pending ?? 0) + (data.counts.sending ?? 0)} waiting</span>
+            Send log <span className="font-normal text-slate-500">· {data.counts.sent ?? 0} sent · {data.counts.failed ?? 0} failed{(data.tooOldFailed ?? 0) > 0 ? ` (${data.tooOldFailed} too old to resend)` : ''} · {(data.counts.pending ?? 0) + (data.counts.sending ?? 0)} waiting</span>
           </p>
           {((data.retryable?.failed ?? 0) + (data.retryable?.skipped ?? 0)) > 0 && (
             <Button type="button" variant="outline" size="sm" disabled={busy !== null} onClick={() => void save({ action: 'retry' }, 'retry')}>

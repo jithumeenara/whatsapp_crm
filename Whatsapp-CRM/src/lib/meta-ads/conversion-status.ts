@@ -7,7 +7,7 @@
 import { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/db'
 import { sqlZone } from '@/lib/dashboard/aggregates'
-import { ERR, MAX_EVENT_AGE_MS, PERMANENT_SKIPS, SKIP } from './conversion-messages'
+import { ERR, PERMANENT_SKIPS, SKIP, tooOldCutoff } from './conversion-messages'
 
 export type StatusChannel = 'whatsapp' | 'instagram' | 'messenger' | 'lead_ads' | 'website'
 export const STATUS_CHANNELS: StatusChannel[] = ['whatsapp', 'instagram', 'messenger', 'lead_ads', 'website']
@@ -52,7 +52,7 @@ const REASONS: Array<{ codes: string[]; text: string; action: string; transient?
 ]
 
 /** What a row's last error means, and what to do, given where the row is now. */
-export function explainReason(raw: string | null, status: string, channel: string): { text: string; action: string } {
+export function explainReason(raw: string | null, status: string, channel: string, sendingOn = true): { text: string; action: string } {
   const waiting = status === 'pending' || status === 'sending'
   if (!raw) return { text: 'No reason was recorded.', action: 'Use Retry failed; if it fails again, check the connection in Settings.' }
   const hit = REASONS.find((r) => r.codes.includes(raw))
@@ -63,7 +63,9 @@ export function explainReason(raw: string | null, status: string, channel: strin
     text = 'Instagram sends through the WhatsApp dataset.'
     action = 'Connect it in Settings → Ads.'
   }
-  if (status === 'failed') {
+  if (hit.codes[0] === SKIP.switchedOff) {
+    action = sendingOn ? 'Make sure sending is on, then use Retry.' : 'Switch it on above, then use Retry.'
+  } else if (status === 'failed') {
     action = hit.transient ? `Gave up after ${MAX_TRIES} tries.${action ? ` ${action}` : ''} Use Retry failed.` : `${action} Then use Retry failed.`
   } else if (status === 'skipped' && hit.codes[0] !== SKIP.tooOld && /Settings|Connect|Link|Add|Switch/.test(action)) {
     action = `${action} Then use Retry to send the skipped ones.`
@@ -73,7 +75,7 @@ export function explainReason(raw: string | null, status: string, channel: strin
 const MAX_TRIES = 6
 
 /** Turn grouped rows into the per-channel table. Pure — easy to test. */
-export function summarize(rows: StatusRow[]): ChannelStatus[] {
+export function summarize(rows: StatusRow[], sendingOn = true): ChannelStatus[] {
   const out = new Map<StatusChannel, ChannelStatus>(
     STATUS_CHANNELS.map((c) => [c, { channel: c, sent: 0, waiting: 0, skipped: 0, failed: 0, reasons: [], reasonsMore: 0, lastSentAt: null }]),
   )
@@ -96,9 +98,13 @@ export function summarize(rows: StatusRow[]): ChannelStatus[] {
       // Meta refuses anything older than 7 days, so the old cause no longer matters
       // (a result that can never match, like 'not from an ad', keeps its own reason).
       const tooOld = Boolean(r.old) && !waiting && !(r.reason && PERMANENT_SKIPS.includes(r.reason))
-      const { text, action } = explainReason(tooOld ? SKIP.tooOld : r.reason, tooOld ? 'skipped' : r.status, ch.channel)
+      const real = explainReason(r.reason, r.status, ch.channel, sendingOn)
+      const old = explainReason(SKIP.tooOld, 'skipped', ch.channel, sendingOn)
+      // An old result keeps its real cause in view, after the too-old line.
+      const text = tooOld ? `${old.text} Last error: ${real.text}` : real.text
+      const action = tooOld ? old.action : real.action
       const m = reasons.get(ch.channel) ?? new Map<string, ReasonLine>()
-      const key = tooOld ? `old|${text}` : `${r.status === 'failed' ? 'f' : r.status === 'skipped' ? 's' : 'w'}|${text}`
+      const key = tooOld ? `old|${r.status}|${text}` : `${r.status === 'failed' ? 'f' : r.status === 'skipped' ? 's' : 'w'}|${text}`
       m.set(key, { text, action, count: (m.get(key)?.count ?? 0) + n })
       reasons.set(ch.channel, m)
     }
@@ -117,7 +123,7 @@ export async function loadConversionStatus(accountId: string, timezone: string, 
   const zone = await sqlZone(timezone)
   const rows = await prisma.$queryRaw<StatusRow[]>(Prisma.sql`
     SELECT CASE WHEN target = 'crm' THEN 'lead_ads' ELSE COALESCE(channel, 'whatsapp') END AS channel,
-           status, last_error AS reason, (created_at < now() - interval '7 days') AS old, COUNT(*)::int AS n, MAX(sent_at) AS last_sent
+           status, last_error AS reason, (created_at < ${tooOldCutoff()}::timestamptz) AS old, COUNT(*)::int AS n, MAX(sent_at) AS last_sent
       FROM conversion_events
      WHERE account_id = ${accountId}::uuid
        AND created_at >= (date_trunc('day', now() AT TIME ZONE ${zone}) - make_interval(days => ${days - 1}::int)) AT TIME ZONE ${zone}
@@ -129,7 +135,7 @@ export async function loadConversionStatus(accountId: string, timezone: string, 
   ])
   return {
     windowDays: days,
-    channels: summarize(rows),
+    channels: summarize(rows, settings?.enabled ?? true),
     setup: { whatsappDataset: Boolean(ads?.dataset_id), leadAdsDataset: Boolean(settings?.crm_dataset_id), messengerConnected: fb, enabled: settings?.enabled ?? true },
   }
 }
@@ -157,7 +163,6 @@ async function fixedSkips(accountId: string): Promise<string[]> {
   return fixed
 }
 
-const since = () => new Date(Date.now() - MAX_EVENT_AGE_MS)
 
 /** What the Retry button can really send: failed and fixable-skipped results from the last 7 days. */
 export async function retryableCounts(accountId: string): Promise<{ failed: number; skipped: number }> {
@@ -165,8 +170,8 @@ export async function retryableCounts(accountId: string): Promise<{ failed: numb
   if (settings && !settings.enabled) return { failed: 0, skipped: 0 }
   const fixed = await fixedSkips(accountId)
   const [failed, skipped] = await Promise.all([
-    prisma.conversionEvent.count({ where: { account_id: accountId, status: 'failed', created_at: { gte: since() } } }),
-    fixed.length ? prisma.conversionEvent.count({ where: { account_id: accountId, status: 'skipped', created_at: { gte: since() }, last_error: { in: fixed } } }) : Promise.resolve(0),
+    prisma.conversionEvent.count({ where: { account_id: accountId, status: 'failed', created_at: { gte: tooOldCutoff() } } }),
+    fixed.length ? prisma.conversionEvent.count({ where: { account_id: accountId, status: 'skipped', created_at: { gte: tooOldCutoff() }, last_error: { in: fixed } } }) : Promise.resolve(0),
   ])
   return { failed, skipped }
 }
@@ -181,8 +186,13 @@ export async function requeueSkipped(accountId: string): Promise<number> {
   if (fixed.length === 0) return 0
   const now = new Date()
   const r = await prisma.conversionEvent.updateMany({
-    where: { account_id: accountId, status: 'skipped', created_at: { gte: since() }, last_error: { in: fixed } },
+    where: { account_id: accountId, status: 'skipped', created_at: { gte: tooOldCutoff() }, last_error: { in: fixed } },
     data: { status: 'pending', attempts: 0, next_attempt_at: now, updated_at: now },
   })
   return r.count
+}
+
+/** Failed results too old to resend (the card says so, so a missing Retry button is explained). */
+export async function oldFailedCount(accountId: string): Promise<number> {
+  return prisma.conversionEvent.count({ where: { account_id: accountId, status: 'failed', created_at: { lt: tooOldCutoff() } } })
 }

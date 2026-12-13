@@ -4,6 +4,7 @@ const h = vi.hoisted(() => ({
   enabled: true as boolean,
   updates: [] as Array<{ where: Record<string, unknown>; data: Record<string, unknown> }>,
   requeued: 0,
+  rl: 0,
 }))
 
 vi.mock('@/lib/auth/account', () => ({
@@ -12,8 +13,8 @@ vi.mock('@/lib/auth/account', () => ({
 }))
 vi.mock('@/lib/audit', () => ({ auditCtx: () => ({}) }))
 vi.mock('@/lib/audit/config-change', () => ({ auditConfigChange: () => Promise.resolve() }))
-vi.mock('@/lib/rate-limit', () => ({ checkRateLimit: () => ({ success: true }) }))
-vi.mock('@/lib/meta-ads/conversion-status', () => ({ requeueSkipped: () => Promise.resolve(h.requeued), retryableCounts: () => Promise.resolve({ failed: 0, skipped: 0 }) }))
+vi.mock('@/lib/rate-limit', () => ({ checkRateLimit: () => { h.rl += 1; return { success: true } } }))
+vi.mock('@/lib/meta-ads/conversion-status', () => ({ requeueSkipped: () => Promise.resolve(h.requeued), retryableCounts: () => Promise.resolve({ failed: 0, skipped: 0 }), oldFailedCount: () => Promise.resolve(0) }))
 vi.mock('@/lib/db', () => ({
   prisma: {
     conversionSettings: { findUnique: () => Promise.resolve({ enabled: h.enabled, stage_names: null, crm_dataset_id: null }) },
@@ -29,7 +30,7 @@ import { PATCH } from './route'
 
 const retry = () => PATCH(new Request('http://x/api/meta-ads/conversions', { method: 'PATCH', body: JSON.stringify({ action: 'retry' }) }) as never)
 
-beforeEach(() => { h.enabled = true; h.updates = []; h.requeued = 0 })
+beforeEach(() => { h.enabled = true; h.updates = []; h.requeued = 0; h.rl = 0 })
 
 describe('Retry failed', () => {
   it('while sending is switched off, nothing is put back in the queue', async () => {
@@ -37,6 +38,7 @@ describe('Retry failed', () => {
     const res = await retry()
     expect(res.status).toBe(409)
     expect(h.updates).toHaveLength(0)
+    expect(h.rl).toBe(0) // a refused retry does not use up one of the three tries
   })
 
   it('only failed results from the last 7 days are retried, and the count includes requeued skipped ones', async () => {
