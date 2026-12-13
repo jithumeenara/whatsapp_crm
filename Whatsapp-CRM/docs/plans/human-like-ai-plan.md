@@ -35,6 +35,7 @@ Only these gaps are built:
 3. **Telegram asks too.** When a Telegram customer with no number shows real interest, the AI offers Telegram's "share my number" button once, under the same rules as Instagram and Messenger. If they decline, it does not ask again.
 
 4. **"Was this you?" on WhatsApp (automatic and safe).** Owner, 2026-12-13. Switched off by default; each business turns it on in Settings.
+   - **Both, in order (owner, 2026-12-13).** The coded link (gap 1) always goes first, in the same reply that thanks them for the number. If they have not written on WhatsApp with the code within 1 hour of giving the number, this message is sent. Once the contacts are joined, either way, the other step is cancelled.
    - **When it runs.** A typed number matches an existing WhatsApp contact. The business sends that WhatsApp number one message: "Was it you who spoke to us on Instagram (or Messenger, or our website)?" with Yes and No buttons.
    - **How it is sent.** Inside the 24-hour window it goes as a normal message. Outside it, it uses the business's own approved Utility template, chosen in Settings. Meta charges about 12–15 paise for each one. With no template chosen, nothing is sent, and gaps 1 and 2 still work.
    - **The answer.**
