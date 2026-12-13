@@ -18,7 +18,7 @@ const CH: Record<string, string> = { whatsapp: 'WhatsApp', messenger: 'Messenger
 /** Where a person came in, in plain words (the lead's own source when no ad click was recorded). */
 const CHANNEL: Record<string, string> = {
   whatsapp: 'WhatsApp', messenger: 'Messenger', instagram: 'Instagram', lead_form: 'Lead Ads form', website: 'Website',
-  manual: 'Added by hand', inbox: 'Inbox chat', ai: 'AI assistant', google_sheet: 'Google Sheet', referral: 'Referral', campaign: 'Campaign', other: 'Other',
+  manual: 'Added by hand', inbox: 'Inbox chat', ai: 'AI assistant', google_sheet: 'Google Sheet', referral: 'Referral', campaign: 'Campaign', phone_app: 'Phone app', chatbot: 'Chatbot', other: 'Other',
 }
 const channelLabel = (c: string) => CHANNEL[c] ?? 'Other'
 

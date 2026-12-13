@@ -111,3 +111,23 @@ describe('Ad report: channels and notes', () => {
     expect(notes).toMatch(/Per sale = this period's leads that were won/)
   })
 })
+
+describe('Ad report: By channel against the KPIs', () => {
+  it('the By channel total equals the Leads and Won cards, labels are plain', async () => {
+    h.perf = perf({
+      totals: { ...perf().totals, leads: 10, won: 2, qualified: 5 },
+      byChannel: [
+        { channel: 'whatsapp', arrivals: 15, leads: 7, qualified: 3, won: 2 },
+        { channel: 'lead_form', arrivals: 3, leads: 2, qualified: 1, won: 0 },
+        { channel: 'phone_app', arrivals: 0, leads: 1, qualified: 1, won: 0 },
+      ],
+    })
+    const doc = await adReport(ctx())
+    const t = table(doc.blocks, 'channels')!
+    const labels = t.columns.map((c) => c.label)
+    const items = kpis(doc.blocks)
+    expect(t.total![labels.indexOf('Leads')].text).toBe(items.find((i) => i.label === 'Leads')!.value)
+    expect(t.total![labels.indexOf('Won')].text).toBe(items.find((i) => i.label === 'Won')!.value)
+    expect(t.rows.map((r) => r[0].text)).toEqual(['WhatsApp', 'Lead Ads form', 'Phone app'])
+  })
+})

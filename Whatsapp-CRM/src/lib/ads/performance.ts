@@ -143,11 +143,13 @@ export interface TouchAgg { ad_id: string; arrivals: number; channels: string[];
 export interface CatalogRow { ad_id: string; ad_name: string | null; adset_name: string | null; campaign_id: string | null; campaign_name: string | null; thumbnail_url: string | null }
 
 /** Channel names the report knows; the website's several spellings are one. Anything else is "other". */
-const CHANNEL_KEYS = new Set(['whatsapp', 'messenger', 'instagram', 'lead_form', 'website', 'manual', 'inbox', 'ai', 'google_sheet', 'referral', 'campaign', 'other'])
+const CHANNEL_KEYS = new Set(['whatsapp', 'messenger', 'instagram', 'lead_form', 'website', 'manual', 'inbox', 'ai', 'google_sheet', 'referral', 'campaign', 'phone_app', 'chatbot', 'other'])
+const LEAD_FORM_NAMES = new Set(['lead_form', 'facebook_lead_ad', 'instagram_lead_ad'])
 const WEBSITE_NAMES = new Set(['web', 'website', 'web_form', 'webform', 'webchat', 'web_chat'])
 export function channelKey(raw: string | null | undefined): string {
   const k = (raw ?? '').trim().toLowerCase()
   if (WEBSITE_NAMES.has(k)) return 'website'
+  if (LEAD_FORM_NAMES.has(k)) return 'lead_form'
   return CHANNEL_KEYS.has(k) ? k : 'other'
 }
 
