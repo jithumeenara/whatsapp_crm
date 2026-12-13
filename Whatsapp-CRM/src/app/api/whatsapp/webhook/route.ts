@@ -1030,7 +1030,7 @@ async function processMessage(
   // Comment → WhatsApp bridge: a one-time code from an Instagram/Facebook
   // private reply joins that person's social contact with this one. Only text
   // that carries the code pattern; a failure never blocks the message.
-  if (message.type === 'text' && /WA-[A-Z2-9]{6}/i.test(message.text?.body ?? '')) {
+  if (message.type === 'text' && /\bWA-[A-Z2-9]{6}\b/i.test(message.text?.body ?? '')) {
     try {
       const { consumeBridgeCode } = await import('@/lib/meta/wa-bridge')
       await consumeBridgeCode(accountId, contactRecord.id, message.text?.body ?? '')

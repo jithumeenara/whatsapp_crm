@@ -112,7 +112,7 @@ function classifyError(err: unknown): ClassifiedAiError {
   // A busy or briefly broken model ("503 UNAVAILABLE … high demand", 500
   // INTERNAL) is temporary: retryable, so the reply falls over instead of
   // failing outright.
-  if (/(503|500)|UNAVAILABLE|INTERNAL|overloaded|high demand/i.test(msg)) {
+  if (/\b(503|500)\b|UNAVAILABLE|INTERNAL|overloaded|high demand/i.test(msg)) {
     return { message: 'Gemini is busy right now — try again shortly.', retryable: true }
   }
   if (name === 'GoogleGenerativeAIAbortError' || /aborted|timeout/i.test(msg)) {
