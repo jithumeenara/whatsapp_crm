@@ -49,7 +49,7 @@ export function MetaResultsStatusCard() {
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <h3 id={`${uid}-h`} className="text-[14px] font-semibold text-slate-800">Are results reaching Meta?</h3>
-          <p className="mt-0.5 text-[12px] text-slate-500">The last 30 days, channel by channel. Lead Ads use the Lead Ads dataset; chats use your WhatsApp dataset.</p>
+          <p className="mt-0.5 text-[12px] text-slate-500">The last 30 days, channel by channel. Lead Ads use the Lead Ads dataset; chats use your WhatsApp dataset. Meta only accepts results up to 7 days old, so older ones that did not go cannot be sent again.</p>
         </div>
         <Button type="button" variant="outline" size="sm" disabled={loading} onClick={() => void load()}>
           {loading ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />} Refresh

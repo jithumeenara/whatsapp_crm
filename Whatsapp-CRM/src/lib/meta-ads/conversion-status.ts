@@ -7,11 +7,12 @@
 import { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/db'
 import { sqlZone } from '@/lib/dashboard/aggregates'
+import { ERR, MAX_EVENT_AGE_MS, PERMANENT_SKIPS, SKIP } from './conversion-messages'
 
 export type StatusChannel = 'whatsapp' | 'instagram' | 'messenger' | 'lead_ads' | 'website'
 export const STATUS_CHANNELS: StatusChannel[] = ['whatsapp', 'instagram', 'messenger', 'lead_ads', 'website']
 
-export type StatusRow = { channel: string; status: string; reason: string | null; n: number; last_sent: Date | string | null }
+export type StatusRow = { channel: string; status: string; reason: string | null; n: number; last_sent: Date | string | null; old?: boolean }
 export type ReasonLine = { text: string; action: string; count: number }
 export type ChannelStatus = {
   channel: StatusChannel
@@ -30,39 +31,41 @@ export type ConversionStatus = {
   setup: { whatsappDataset: boolean; leadAdsDataset: boolean; messengerConnected: boolean; enabled: boolean }
 }
 
-/** Send-log messages (src/lib/meta-ads/conversions.ts) in owner words. `transient`: Meta may accept it on another try. */
-const REASONS: Array<{ match: RegExp; text: string; action: string; transient?: boolean }> = [
-  { match: /results dataset is created|Quick Connect/i, text: 'No results dataset is connected for WhatsApp.', action: 'Connect WhatsApp with Quick Connect in Settings → Channels, so the dataset is created.' },
-  { match: /Lead Ads dataset ID/i, text: 'No Lead Ads dataset is connected.', action: 'Connect a dataset in Settings → Ads (Lead Ads dataset ID).' },
-  { match: /Connect Ads first/i, text: 'Ads is not connected.', action: 'Connect Ads in Settings → Ads.' },
-  { match: /No Lead Ads lead id/i, text: 'This lead did not come from a Lead Ads form, so Meta cannot match it.', action: 'Nothing to do for this lead.' },
-  { match: /No ad click id/i, text: "This chat didn't come from an ad, so Meta can't match it.", action: 'Nothing to do for this chat.' },
-  { match: /No Messenger id/i, text: 'This contact has no Messenger id, so Meta cannot match it.', action: 'Nothing to do for this contact.' },
-  { match: /Connect Messenger first/i, text: 'Messenger is not connected.', action: 'Connect Messenger in Settings → Channels.' },
-  { match: /page_events permission/i, text: 'Meta has not given this app permission to send Messenger results.', action: 'Add the page_events permission to the Messenger configuration, then reconnect Messenger.' },
-  { match: /Instagram account linked/i, text: 'Instagram is not linked to a Facebook Page.', action: 'Link the Instagram account to a Facebook Page, then reconnect Instagram.' },
-  { match: /connection expired/i, text: 'The Meta connection has expired.', action: 'Reconnect the channel in Settings.' },
-  { match: /events permission|did not allow/i, text: 'Meta did not allow the results to be sent.', action: 'The Meta app needs the events permission (and Advanced Access for other businesses).' },
-  { match: /busy/i, text: 'Meta was busy.', action: '', transient: true },
-  { match: /refused/i, text: 'Meta refused the result.', action: 'Check the connection for this channel in Settings.', transient: true },
-  { match: /Could not send/i, text: 'The result could not be sent.', action: '', transient: true },
+/** Send-log messages (conversion-messages.ts) in owner words. `transient`: Meta may accept it on another try. */
+const REASONS: Array<{ codes: string[]; text: string; action: string; transient?: boolean }> = [
+  { codes: [SKIP.noWhatsappDataset], text: 'No results dataset is connected for WhatsApp.', action: 'Connect WhatsApp with Quick Connect in Settings → Channels, so the dataset is created.' },
+  { codes: [SKIP.noLeadAdsDataset], text: 'No Lead Ads dataset is connected.', action: 'Connect a dataset in Settings → Ads (Lead Ads dataset ID).' },
+  { codes: [SKIP.noAds], text: 'Ads is not connected.', action: 'Connect Ads in Settings → Ads.' },
+  { codes: [SKIP.noLeadId], text: 'This lead did not come from a Lead Ads form, so Meta cannot match it.', action: 'Nothing to do for this lead.' },
+  { codes: [SKIP.noClickId], text: "This chat didn't come from an ad, so Meta can't match it.", action: 'Nothing to do for this chat.' },
+  { codes: [SKIP.noMessengerId], text: 'This contact has no Messenger id, so Meta cannot match it.', action: 'Nothing to do for this contact.' },
+  { codes: [SKIP.noMessenger], text: 'Messenger is not connected.', action: 'Connect Messenger in Settings → Channels.' },
+  { codes: [ERR.noPageEvents], text: 'Meta has not given this app permission to send Messenger results.', action: 'Add the page_events permission to the Messenger configuration, then reconnect Messenger.' },
+  { codes: [SKIP.noInstagramPage], text: 'Instagram is not linked to a Facebook Page.', action: 'Link the Instagram account to a Facebook Page, then reconnect Instagram.' },
+  { codes: [SKIP.switchedOff], text: 'Sending to Meta was switched off.', action: 'Switch it on above.' },
+  { codes: [SKIP.tooOld], text: SKIP.tooOld, action: 'This result cannot be sent any more: Meta only accepts results from the last 7 days. New results will go.' },
+  { codes: [ERR.expired], text: 'The Meta connection has expired.', action: 'Reconnect the channel in Settings.' },
+  { codes: [ERR.notAllowed], text: 'Meta did not allow the results to be sent.', action: 'The Meta app needs the events permission (and Advanced Access for other businesses).' },
+  { codes: [ERR.busy], text: 'Meta was busy.', action: '', transient: true },
+  { codes: [ERR.refused, ERR.waRefused], text: 'Meta refused the result.', action: 'Check the connection for this channel in Settings.', transient: true },
+  { codes: [ERR.crashed], text: 'The result could not be sent.', action: '', transient: true },
 ]
 
 /** What a row's last error means, and what to do, given where the row is now. */
 export function explainReason(raw: string | null, status: string, channel: string): { text: string; action: string } {
   const waiting = status === 'pending' || status === 'sending'
   if (!raw) return { text: 'No reason was recorded.', action: 'Use Retry failed; if it fails again, check the connection in Settings.' }
-  const hit = REASONS.find((r) => r.match.test(raw))
+  const hit = REASONS.find((r) => r.codes.includes(raw))
   if (!hit) return { text: 'The result was not sent.', action: 'Check the connection for this channel in Settings.' }
   if (waiting) return { text: hit.transient ? `${hit.text.replace(/\.$/, '')} — trying again.` : hit.text, action: 'It is tried again by itself.' }
   let { text, action } = hit
-  if (channel === 'instagram' && hit.match.source.includes('Quick Connect')) {
+  if (channel === 'instagram' && hit.codes.includes(SKIP.noWhatsappDataset)) {
     text = 'Instagram sends through the WhatsApp dataset.'
     action = 'Connect it in Settings → Ads.'
   }
   if (status === 'failed') {
     action = hit.transient ? `Gave up after ${MAX_TRIES} tries.${action ? ` ${action}` : ''} Use Retry failed.` : `${action} Then use Retry failed.`
-  } else if (status === 'skipped' && /Settings|Connect|Link|Add/.test(action)) {
+  } else if (status === 'skipped' && hit.codes[0] !== SKIP.tooOld && /Settings|Connect|Link|Add|Switch/.test(action)) {
     action = `${action} Then use Retry to send the skipped ones.`
   }
   return { text, action }
@@ -90,9 +93,12 @@ export function summarize(rows: StatusRow[]): ChannelStatus[] {
     else if (r.status === 'skipped') ch.skipped += n
     else if (r.status === 'failed') ch.failed += n
     if ((waiting && r.reason) || r.status === 'skipped' || r.status === 'failed') {
-      const { text, action } = explainReason(r.reason, r.status, ch.channel)
+      // Meta refuses anything older than 7 days, so the old cause no longer matters
+      // (a result that can never match, like 'not from an ad', keeps its own reason).
+      const tooOld = Boolean(r.old) && !waiting && !(r.reason && PERMANENT_SKIPS.includes(r.reason))
+      const { text, action } = explainReason(tooOld ? SKIP.tooOld : r.reason, tooOld ? 'skipped' : r.status, ch.channel)
       const m = reasons.get(ch.channel) ?? new Map<string, ReasonLine>()
-      const key = `${r.status === 'failed' ? 'f' : r.status === 'skipped' ? 's' : 'w'}|${text}`
+      const key = tooOld ? `old|${text}` : `${r.status === 'failed' ? 'f' : r.status === 'skipped' ? 's' : 'w'}|${text}`
       m.set(key, { text, action, count: (m.get(key)?.count ?? 0) + n })
       reasons.set(ch.channel, m)
     }
@@ -111,11 +117,11 @@ export async function loadConversionStatus(accountId: string, timezone: string, 
   const zone = await sqlZone(timezone)
   const rows = await prisma.$queryRaw<StatusRow[]>(Prisma.sql`
     SELECT CASE WHEN target = 'crm' THEN 'lead_ads' ELSE COALESCE(channel, 'whatsapp') END AS channel,
-           status, last_error AS reason, COUNT(*)::int AS n, MAX(sent_at) AS last_sent
+           status, last_error AS reason, (created_at < now() - interval '7 days') AS old, COUNT(*)::int AS n, MAX(sent_at) AS last_sent
       FROM conversion_events
      WHERE account_id = ${accountId}::uuid
        AND created_at >= (date_trunc('day', now() AT TIME ZONE ${zone}) - make_interval(days => ${days - 1}::int)) AT TIME ZONE ${zone}
-     GROUP BY 1, 2, 3`)
+     GROUP BY 1, 2, 3, 4`)
   const [ads, settings, fb] = await Promise.all([
     prisma.metaAdsConfig.findUnique({ where: { account_id: accountId }, select: { dataset_id: true } }),
     prisma.conversionSettings.findUnique({ where: { account_id: accountId }, select: { crm_dataset_id: true, enabled: true } }),
@@ -129,39 +135,53 @@ export async function loadConversionStatus(accountId: string, timezone: string, 
 }
 
 async function messengerConnected(accountId: string): Promise<boolean> {
-  const r = await prisma.$queryRaw<{ ok: number }[]>`SELECT 1 AS ok FROM facebook_config WHERE account_id = ${accountId}::uuid AND status = 'connected' LIMIT 1`.catch(() => [])
+  const r = await prisma.$queryRaw<{ ok: number }[]>`SELECT 1 AS ok FROM facebook_config WHERE account_id = ${accountId}::uuid AND status = 'connected' LIMIT 1`.catch((err: unknown) => { console.error('[conversions] Messenger connection lookup failed:', err instanceof Error ? err.message : err); return [] })
   return r.length > 0
 }
 
-/**
- * The owner's Retry also sends skipped results whose cause is now fixed:
- * the dataset or connection they were waiting for exists, and sending is on.
- * Account-scoped; a row already moved back to waiting is not touched twice.
- * Rows that can never match (not from an ad, no Messenger id) stay skipped.
- */
-export async function requeueSkipped(accountId: string): Promise<number> {
+/** Skip messages whose cause is now fixed (so sending them again can work). Empty while sending is off. */
+async function fixedSkips(accountId: string): Promise<string[]> {
   const [ads, settings, fb, ig] = await Promise.all([
     prisma.metaAdsConfig.findUnique({ where: { account_id: accountId }, select: { dataset_id: true, access_token: true } }),
     prisma.conversionSettings.findUnique({ where: { account_id: accountId }, select: { crm_dataset_id: true, enabled: true } }),
     messengerConnected(accountId),
-    prisma.$queryRaw<{ page_id: string | null }[]>`SELECT page_id FROM instagram_config WHERE account_id = ${accountId}::uuid LIMIT 1`.catch(() => []),
+    prisma.$queryRaw<{ page_id: string | null }[]>`SELECT page_id FROM instagram_config WHERE account_id = ${accountId}::uuid LIMIT 1`.catch((err: unknown) => { console.error('[conversions] Instagram lookup failed:', err instanceof Error ? err.message : err); return [] as { page_id: string | null }[] }),
   ])
-  if (settings && !settings.enabled) return 0
-  const fixed: string[] = []
-  if (ads?.dataset_id) fixed.push('results dataset is created')
-  if (settings?.crm_dataset_id && ads?.access_token) fixed.push('Lead Ads dataset ID')
-  if (ads?.access_token) fixed.push('Connect Ads first')
-  if (fb) fixed.push('Connect Messenger first')
-  if (ig[0]?.page_id) fixed.push('Instagram account linked')
+  if (settings && !settings.enabled) return []
+  const fixed: string[] = [SKIP.switchedOff]
+  if (ads?.dataset_id) fixed.push(SKIP.noWhatsappDataset)
+  if (settings?.crm_dataset_id && ads?.access_token) fixed.push(SKIP.noLeadAdsDataset)
+  if (ads?.access_token) fixed.push(SKIP.noAds)
+  if (fb) fixed.push(SKIP.noMessenger)
+  if (ig[0]?.page_id) fixed.push(SKIP.noInstagramPage)
+  return fixed
+}
+
+const since = () => new Date(Date.now() - MAX_EVENT_AGE_MS)
+
+/** What the Retry button can really send: failed and fixable-skipped results from the last 7 days. */
+export async function retryableCounts(accountId: string): Promise<{ failed: number; skipped: number }> {
+  const settings = await prisma.conversionSettings.findUnique({ where: { account_id: accountId }, select: { enabled: true } })
+  if (settings && !settings.enabled) return { failed: 0, skipped: 0 }
+  const fixed = await fixedSkips(accountId)
+  const [failed, skipped] = await Promise.all([
+    prisma.conversionEvent.count({ where: { account_id: accountId, status: 'failed', created_at: { gte: since() } } }),
+    fixed.length ? prisma.conversionEvent.count({ where: { account_id: accountId, status: 'skipped', created_at: { gte: since() }, last_error: { in: fixed } } }) : Promise.resolve(0),
+  ])
+  return { failed, skipped }
+}
+
+/**
+ * The owner's Retry also sends skipped results whose cause is now fixed,
+ * from the last 7 days (Meta refuses older ones). Account-scoped; a row
+ * already moved back to waiting is not touched twice.
+ */
+export async function requeueSkipped(accountId: string): Promise<number> {
+  const fixed = await fixedSkips(accountId)
   if (fixed.length === 0) return 0
   const now = new Date()
   const r = await prisma.conversionEvent.updateMany({
-    where: {
-      account_id: accountId,
-      status: 'skipped',
-      created_at: { gte: new Date(now.getTime() - 30 * 86_400_000) },
-      OR: fixed.map((f) => ({ last_error: { contains: f } })),
-    },
+    where: { account_id: accountId, status: 'skipped', created_at: { gte: since() }, last_error: { in: fixed } },
     data: { status: 'pending', attempts: 0, next_attempt_at: now, updated_at: now },
   })
   return r.count

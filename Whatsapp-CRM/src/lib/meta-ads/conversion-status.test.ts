@@ -13,6 +13,8 @@ const h = vi.hoisted(() => ({
   fbConnected: false,
   igPage: null as string | null,
   updates: [] as Array<{ where: Record<string, unknown>; data: Record<string, unknown> }>,
+  counts: [] as Array<Record<string, unknown>>,
+  fbFails: false,
 }))
 
 vi.mock('@/lib/auth/account', async () => {
@@ -34,7 +36,7 @@ vi.mock('@/lib/db', () => ({
       if (Array.isArray(q)) {
         const text = (q as string[]).join('?')
         if (text.includes('pg_timezone_names')) { h.tzCalls += 1; return Promise.resolve(h.zoneKnown ? [{ ok: 1 }] : []) }
-        if (text.includes('facebook_config')) return Promise.resolve(h.fbConnected ? [{ ok: 1 }] : [])
+        if (text.includes('facebook_config')) return h.fbFails ? Promise.reject(new Error('db down')) : Promise.resolve(h.fbConnected ? [{ ok: 1 }] : [])
         if (text.includes('instagram_config')) return Promise.resolve(h.igPage ? [{ page_id: h.igPage }] : [])
         return Promise.resolve([])
       }
@@ -44,19 +46,19 @@ vi.mock('@/lib/db', () => ({
     },
     metaAdsConfig: { findUnique: () => Promise.resolve({ dataset_id: h.adsDataset, access_token: h.adsToken }) },
     conversionSettings: { findUnique: () => Promise.resolve({ crm_dataset_id: h.crmDataset, enabled: h.enabled }) },
-    conversionEvent: { updateMany: (a: { where: Record<string, unknown>; data: Record<string, unknown> }) => { h.updates.push(a); return Promise.resolve({ count: 2 }) } },
+    conversionEvent: { count: (a: { where: Record<string, unknown> }) => { h.counts.push(a.where); return Promise.resolve(4) }, updateMany: (a: { where: Record<string, unknown>; data: Record<string, unknown> }) => { h.updates.push(a); return Promise.resolve({ count: 2 }) } },
   },
 }))
 
-import { explainReason, summarize, loadConversionStatus, requeueSkipped } from './conversion-status'
+import { explainReason, summarize, loadConversionStatus, requeueSkipped, retryableCounts } from './conversion-status'
 import { GET } from '@/app/api/meta-ads/conversions/status/route'
 
 beforeEach(() => {
   h.role = 'owner'; h.rows = []; h.sqlCalls = []; h.tzCalls = 0; h.zoneKnown = true
-  h.adsDataset = null; h.adsToken = null; h.crmDataset = null; h.enabled = true; h.fbConnected = false; h.igPage = null; h.updates = []
+  h.adsDataset = null; h.adsToken = null; h.crmDataset = null; h.enabled = true; h.fbConnected = false; h.igPage = null; h.updates = []; h.counts = []; h.fbFails = false
 })
 
-const row = (channel: string, status: string, reason: string | null, n = 1, last_sent: string | null = null) => ({ channel, status, reason, n, last_sent })
+const row = (channel: string, status: string, reason: string | null, n = 1, last_sent: string | null = null, old = false) => ({ channel, status, reason, n, last_sent, old })
 
 describe('summarize', () => {
   it('counts per channel and keeps the latest successful send', () => {
@@ -112,6 +114,62 @@ describe('summarize', () => {
     ]).find((c) => c.channel === 'whatsapp')!
     expect(out.reasons).toHaveLength(3)
     expect(out.reasonsMore).toBe(2)
+  })
+})
+
+describe('old results', () => {
+  it('a failed or skipped result older than 7 days says it is too old for Meta, whatever its last error', () => {
+    const wa = summarize([row('whatsapp', 'failed', 'Meta refused the event — check the connection in Settings.', 2, null, true), row('whatsapp', 'skipped', 'Connect Ads first.', 1, null, true)]).find((c) => c.channel === 'whatsapp')!
+    expect(wa.reasons).toHaveLength(1)
+    expect(wa.reasons[0]).toMatchObject({ text: 'Too old for Meta (more than 7 days).', count: 3 })
+    expect(wa.reasons[0].action).toMatch(/cannot be sent/i)
+  })
+  it('a skip that can never be fixed keeps its own reason even when old', () => {
+    const wa = summarize([row('whatsapp', 'skipped', 'No ad click id for this chat.', 1, null, true)]).find((c) => c.channel === 'whatsapp')!
+    expect(wa.reasons[0].text).toMatch(/didn't come from an ad/)
+  })
+  it('the status query marks old rows in SQL', async () => {
+    await loadConversionStatus('acc-1', 'Asia/Kolkata')
+    expect(h.sqlCalls[0].sql).toMatch(/7 days/)
+  })
+})
+
+describe('shared messages', () => {
+  it('a switched-off skip is explained and told to switch on and Retry', () => {
+    const r = explainReason('Sending is switched off.', 'skipped', 'whatsapp')
+    expect(r.text).toMatch(/switched off/i)
+    expect(r.action).toMatch(/Retry/)
+  })
+  it('a database error in the Messenger lookup is logged, not swallowed', async () => {
+    h.fbFails = true
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const out = await loadConversionStatus('acc-1', 'Asia/Kolkata')
+    expect(out.setup.messengerConnected).toBe(false)
+    expect(spy).toHaveBeenCalled()
+    spy.mockRestore()
+  })
+})
+
+describe('retryableCounts', () => {
+  it('counts failed rows from the last 7 days, and skipped rows only if their cause is fixed', async () => {
+    h.adsDataset = '123456'
+    const out = await retryableCounts('acc-1')
+    expect(out).toEqual({ failed: 4, skipped: 4 })
+    for (const w of h.counts) {
+      expect(w.account_id).toBe('acc-1')
+      const age = Date.now() - (w.created_at as { gte: Date }).gte.getTime()
+      expect(age).toBeGreaterThan(6.9 * 86_400_000)
+      expect(age).toBeLessThan(7.1 * 86_400_000)
+    }
+  })
+  it('with nothing connected, only the switched-off skips count (sending is on again)', async () => {
+    await retryableCounts('acc-1')
+    const skipped = h.counts.find((w) => w.status === 'skipped') as { last_error: { in: string[] } }
+    expect(skipped.last_error.in).toEqual(['Sending is switched off.'])
+  })
+  it('counts none while sending is switched off', async () => {
+    h.enabled = false; h.adsDataset = '123456'
+    expect(await retryableCounts('acc-1')).toEqual({ failed: 0, skipped: 0 })
   })
 })
 
@@ -174,9 +232,18 @@ describe('requeueSkipped', () => {
     expect(text).not.toMatch(/Messenger first/)
     expect(text).not.toMatch(/No ad click id/)
   })
-  it('requeues nothing when nothing is fixed', async () => {
-    expect(await requeueSkipped('acc-1')).toBe(0)
-    expect(h.updates).toHaveLength(0)
+  it('only results from the last 7 days are requeued, and the switched-off skip is picked up', async () => {
+    h.adsDataset = '123456'; h.adsToken = 'enc'
+    await requeueSkipped('acc-1')
+    const where = h.updates[0].where as { created_at: { gte: Date } }
+    const age = Date.now() - where.created_at.gte.getTime()
+    expect(age).toBeGreaterThan(6.9 * 86_400_000)
+    expect(age).toBeLessThan(7.1 * 86_400_000)
+    expect(JSON.stringify(h.updates[0].where)).toContain('Sending is switched off.')
+  })
+  it('with nothing connected, only the switched-off skips are requeued', async () => {
+    await requeueSkipped('acc-1')
+    expect((h.updates[0].where as { last_error: { in: string[] } }).last_error.in).toEqual(['Sending is switched off.'])
   })
 })
 

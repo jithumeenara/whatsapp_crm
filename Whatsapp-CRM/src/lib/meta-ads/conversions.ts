@@ -27,6 +27,7 @@ import { decrypt, openStoredSecret } from '@/lib/whatsapp/encryption'
 import { GRAPH_API_VERSION } from '@/lib/meta/versions'
 import { sendBusinessMessagingEvent, type BusinessMessagingEventName } from './api'
 import { outcomeEventId } from './triggers'
+import { ERR, MAX_EVENT_AGE_MS, SKIP } from './conversion-messages'
 
 export type ConversionStage = 'raw' | 'qualified' | 'won' | 'lost'
 export const DEFAULT_STAGE_NAMES: Record<ConversionStage, string> = { raw: 'Lead', qualified: 'Qualified', won: 'Converted', lost: 'Lost' }
@@ -38,7 +39,7 @@ const GRAPH = `https://graph.facebook.com/${GRAPH_API_VERSION}`
 const ID = /^\d{1,30}$/
 
 type Payload = { ctwa_clid?: string; psid?: string; lead_id?: string; value?: number; currency?: string }
-type Row = { id: string; account_id: string; target: string; channel: string | null; stage: string; event_name: string; event_id: string; payload: unknown; attempts: number }
+type Row = { id: string; account_id: string; target: string; channel: string | null; stage: string; event_name: string; event_id: string; payload: unknown; attempts: number; created_at?: Date }
 
 export function stageNames(raw: unknown): Record<ConversionStage, string> {
   const o = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
@@ -112,7 +113,7 @@ export async function reportConversion(input: {
     })
     const fresh = await prisma.conversionEvent.findMany({
       where: { account_id: input.accountId, event_id: { in: rows.map((r) => r.event_id) }, status: 'pending' },
-      select: { id: true, account_id: true, target: true, channel: true, stage: true, event_name: true, event_id: true, payload: true, attempts: true },
+      select: { id: true, account_id: true, target: true, channel: true, stage: true, event_name: true, event_id: true, payload: true, attempts: true, created_at: true },
     })
     for (const row of fresh) await processConversion(row)
   } catch (err) {
@@ -125,10 +126,10 @@ export async function reportConversion(input: {
 type SendResult = { ok: true } | { ok: false; error: string; retry: boolean; skip?: boolean }
 
 function explain(code: number | undefined, status: number): { error: string; retry: boolean } {
-  if (code === 190) return { error: 'The connection expired — reconnect it in Settings.', retry: false }
-  if (code === 10 || code === 200 || code === 3) return { error: 'Meta did not allow it — the app needs the events permission (and Advanced Access for other businesses).', retry: false }
-  if (code === 4 || code === 17 || code === 32 || code === 613 || status >= 500 || status === 0) return { error: 'Meta was busy — will try again.', retry: true }
-  return { error: 'Meta refused the event — check the connection in Settings.', retry: false }
+  if (code === 190) return { error: ERR.expired, retry: false }
+  if (code === 10 || code === 200 || code === 3) return { error: ERR.notAllowed, retry: false }
+  if (code === 4 || code === 17 || code === 32 || code === 613 || status >= 500 || status === 0) return { error: ERR.busy, retry: true }
+  return { error: ERR.refused, retry: false }
 }
 
 async function postEvents(datasetId: string, token: string, event: Record<string, unknown>): Promise<SendResult> {
@@ -169,14 +170,15 @@ async function messengerDataset(accountId: string, pageId: string, pageToken: st
 async function sendConversion(row: Row): Promise<SendResult> {
   const p = (row.payload ?? {}) as Payload
   const custom = { ...(p.value !== undefined ? { value: p.value } : {}), ...(p.currency ? { currency: p.currency } : {}) }
-  const eventTime = Math.floor(Date.now() / 1000)
+  // When the result happened, not when it is finally sent (a retry hours later).
+  const eventTime = Math.floor((row.created_at ?? new Date()).getTime() / 1000)
 
   if (row.target === 'crm') {
     const s = await prisma.conversionSettings.findUnique({ where: { account_id: row.account_id }, select: { crm_dataset_id: true } })
-    if (!s?.crm_dataset_id) return { ok: false, error: 'Add the Lead Ads dataset ID in Settings → Ads to send Lead Ads stages.', retry: false, skip: true }
+    if (!s?.crm_dataset_id) return { ok: false, error: SKIP.noLeadAdsDataset, retry: false, skip: true }
     const ads = await prisma.metaAdsConfig.findUnique({ where: { account_id: row.account_id }, select: { access_token: true } })
-    if (!ads?.access_token) return { ok: false, error: 'Connect Ads first.', retry: false, skip: true }
-    if (!p.lead_id) return { ok: false, error: 'No Lead Ads lead id.', retry: false, skip: true }
+    if (!ads?.access_token) return { ok: false, error: SKIP.noAds, retry: false, skip: true }
+    if (!p.lead_id) return { ok: false, error: SKIP.noLeadId, retry: false, skip: true }
     return postEvents(s.crm_dataset_id, decrypt(ads.access_token), {
       event_name: row.event_name, event_time: eventTime, event_id: row.event_id, action_source: 'system_generated',
       user_data: { lead_id: p.lead_id },
@@ -189,10 +191,10 @@ async function sendConversion(row: Row): Promise<SendResult> {
       SELECT page_id, access_token FROM facebook_config WHERE account_id = ${row.account_id}::uuid AND status = 'connected' LIMIT 1`.catch(() => [])
     const pageId = rows[0]?.page_id ?? null
     const token = openStoredSecret(rows[0]?.access_token ?? null)
-    if (!pageId || !ID.test(pageId) || !token) return { ok: false, error: 'Connect Messenger first.', retry: false, skip: true }
-    if (!p.psid) return { ok: false, error: 'No Messenger id for this contact.', retry: false, skip: true }
+    if (!pageId || !ID.test(pageId) || !token) return { ok: false, error: SKIP.noMessenger, retry: false, skip: true }
+    if (!p.psid) return { ok: false, error: SKIP.noMessengerId, retry: false, skip: true }
     const dataset = await messengerDataset(row.account_id, pageId, token)
-    if (!dataset) return { ok: false, error: 'Messenger results need the page_events permission — add it to the Messenger configuration and reconnect.', retry: false }
+    if (!dataset) return { ok: false, error: ERR.noPageEvents, retry: false }
     return postEvents(dataset, token, {
       event_name: row.event_name, event_time: eventTime, event_id: row.event_id, action_source: 'business_messaging', messaging_channel: 'messenger',
       user_data: { page_id: pageId, page_scoped_user_id: p.psid }, ...(Object.keys(custom).length ? { custom_data: custom } : {}),
@@ -201,13 +203,13 @@ async function sendConversion(row: Row): Promise<SendResult> {
 
   // WhatsApp / Instagram: the WABA's dataset (made at WhatsApp Quick Connect).
   const cfg = await prisma.metaAdsConfig.findUnique({ where: { account_id: row.account_id }, select: { dataset_id: true, waba_id: true, access_token: true } })
-  if (!cfg?.dataset_id) return { ok: false, error: 'Connect WhatsApp with Quick Connect so the results dataset is created.', retry: false, skip: true }
-  if (!p.ctwa_clid) return { ok: false, error: 'No ad click id for this chat.', retry: false, skip: true }
+  if (!cfg?.dataset_id) return { ok: false, error: SKIP.noWhatsappDataset, retry: false, skip: true }
+  if (!p.ctwa_clid) return { ok: false, error: SKIP.noClickId, retry: false, skip: true }
   let pageId: string | undefined
   if (row.channel === 'instagram') {
     const ig = await prisma.$queryRaw<{ page_id: string | null }[]>`SELECT page_id FROM instagram_config WHERE account_id = ${row.account_id}::uuid LIMIT 1`.catch(() => [])
     pageId = ig[0]?.page_id ?? undefined
-    if (!pageId) return { ok: false, error: 'Instagram results need the Instagram account linked to a Facebook Page.', retry: false, skip: true }
+    if (!pageId) return { ok: false, error: SKIP.noInstagramPage, retry: false, skip: true }
   }
   const token = await whatsappToken(row.account_id, cfg.waba_id || null, decrypt(cfg.access_token))
   try {
@@ -219,7 +221,7 @@ async function sendConversion(row: Row): Promise<SendResult> {
     return { ok: true }
   } catch (err) {
     console.warn('[conversions] WhatsApp/Instagram event failed:', err instanceof Error ? err.message : err)
-    return { ok: false, error: 'Meta refused the event — check the WhatsApp connection in Settings.', retry: true }
+    return { ok: false, error: ERR.waRefused, retry: true }
   }
 }
 
@@ -231,10 +233,18 @@ export async function processConversion(row: Row): Promise<void> {
   })
   if (claimed.count !== 1) return
   const attempts = row.attempts + 1
+  const settings = await prisma.conversionSettings.findUnique({ where: { account_id: row.account_id }, select: { enabled: true } }).catch(() => null)
+  const nowCheck = new Date()
+  const stop = settings && !settings.enabled ? SKIP.switchedOff : row.created_at && nowCheck.getTime() - row.created_at.getTime() > MAX_EVENT_AGE_MS - 60_000 ? SKIP.tooOld : null
+  if (stop) {
+    // Switched off after queueing, or too old for Meta (it refuses the whole request): do not send.
+    await prisma.conversionEvent.updateMany({ where: { id: row.id, account_id: row.account_id }, data: { status: 'skipped', attempts: row.attempts, last_error: stop, updated_at: nowCheck } })
+    return
+  }
   let result: SendResult
   try { result = await sendConversion(row) } catch (err) {
     console.error('[conversions] send crashed:', err instanceof Error ? err.message : err)
-    result = { ok: false, error: 'Could not send — will try again.', retry: true }
+    result = { ok: false, error: ERR.crashed, retry: true }
   }
   const now = new Date()
   if (result.ok) {
@@ -259,7 +269,7 @@ export async function sendDueConversions(limit = 25): Promise<number> {
     where: { status: 'pending', next_attempt_at: { lte: new Date() } },
     orderBy: { created_at: 'asc' },
     take: limit,
-    select: { id: true, account_id: true, target: true, channel: true, stage: true, event_name: true, event_id: true, payload: true, attempts: true },
+    select: { id: true, account_id: true, target: true, channel: true, stage: true, event_name: true, event_id: true, payload: true, attempts: true, created_at: true },
   })
   for (const row of due) await processConversion(row)
   return due.length

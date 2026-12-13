@@ -16,7 +16,7 @@ import { apiFetch, errorText } from '@/lib/api-fetch';
 
 type Stage = 'raw' | 'qualified' | 'won' | 'lost';
 interface EventRow { id: string; target: string; channel: string | null; stage: Stage; event_name: string; status: string; attempts: number; last_error: string | null; created_at: string; sent_at: string | null }
-interface Data { enabled: boolean; stageNames: Record<Stage, string>; crmDatasetId: string; events: EventRow[]; counts: Record<string, number> }
+interface Data { enabled: boolean; stageNames: Record<Stage, string>; crmDatasetId: string; events: EventRow[]; counts: Record<string, number>; retryable?: { failed: number; skipped: number } }
 
 const STAGE_LABEL: Record<Stage, string> = { raw: 'New lead', qualified: 'Qualified', won: 'Won', lost: 'Lost' };
 const STATUS: Record<string, { text: string; cls: string }> = {
@@ -55,7 +55,7 @@ export function MetaConversionsCard() {
     try {
       const res = await apiFetch('/api/meta-ads/conversions', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
       const out = (await res.json()) as { retried?: number };
-      toast.success(what === 'retry' ? `${out.retried ?? 0} sent back to the queue.` : 'Saved.');
+      toast.success(what === 'retry' ? ((out.retried ?? 0) > 0 ? `${out.retried} sent back to the queue.` : 'Nothing could be sent again.') : 'Saved.');
       await load();
     } catch (err) {
       console.error('[conversions] save failed:', err);
@@ -101,9 +101,9 @@ export function MetaConversionsCard() {
           <p className="text-[12.5px] font-semibold text-slate-700">
             Send log <span className="font-normal text-slate-500">· {data.counts.sent ?? 0} sent · {data.counts.failed ?? 0} failed · {(data.counts.pending ?? 0) + (data.counts.sending ?? 0)} waiting</span>
           </p>
-          {((data.counts.failed ?? 0) + (data.counts.skipped ?? 0)) > 0 && (
+          {((data.retryable?.failed ?? 0) + (data.retryable?.skipped ?? 0)) > 0 && (
             <Button type="button" variant="outline" size="sm" disabled={busy !== null} onClick={() => void save({ action: 'retry' }, 'retry')}>
-              {busy === 'retry' ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />} {(data.counts.skipped ?? 0) > 0 ? 'Retry failed and skipped' : 'Retry failed'}
+              {busy === 'retry' ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />} {(data.retryable?.skipped ?? 0) > 0 ? 'Retry failed and skipped' : 'Retry failed'}
             </Button>
           )}
         </div>

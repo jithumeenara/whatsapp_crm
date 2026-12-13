@@ -151,3 +151,36 @@ describe('retries', () => {
     expect(h.fetches).toHaveLength(0)
   })
 })
+
+describe('send time rules', () => {
+  const pending = (over: Record<string, unknown> = {}) => {
+    const e = { id: 'ev-t', account_id: 'a', event_id: 'crm:qualified:lead:L9', status: 'pending', attempts: 0, next_attempt_at: new Date(0), target: 'crm', channel: null, stage: 'qualified', event_name: 'Qualified', payload: { lead_id: '1234567890123456' }, created_at: new Date(), ...over } as Ev
+    h.events.push(e)
+    return e
+  }
+
+  it('sending switched off after the row was queued: it is not sent and goes back to skipped, in words', async () => {
+    h.settings = { enabled: false, crm_dataset_id: '99999' }
+    const e = pending()
+    await processConversion(e as never)
+    expect(h.fetches).toHaveLength(0)
+    expect(e).toMatchObject({ status: 'skipped', last_error: 'Sending is switched off.' })
+  })
+
+  it('the event time is when the result happened, not when it is sent', async () => {
+    h.settings = { enabled: true, crm_dataset_id: '99999' }
+    const created = new Date(Date.now() - 2 * 86_400_000)
+    const e = pending({ created_at: created })
+    await processConversion(e as never)
+    const body = h.fetches[0].body as { data: Array<{ event_time: number }> }
+    expect(body.data[0].event_time).toBe(Math.floor(created.getTime() / 1000))
+  })
+
+  it('a result older than 7 days is never sent (Meta would refuse the whole request): skipped as too old', async () => {
+    h.settings = { enabled: true, crm_dataset_id: '99999' }
+    const e = pending({ created_at: new Date(Date.now() - 8 * 86_400_000) })
+    await processConversion(e as never)
+    expect(h.fetches).toHaveLength(0)
+    expect(e).toMatchObject({ status: 'skipped', last_error: 'Too old for Meta (more than 7 days).' })
+  })
+})

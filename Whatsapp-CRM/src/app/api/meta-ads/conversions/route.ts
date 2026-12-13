@@ -4,8 +4,9 @@ import { prisma } from '@/lib/db'
 import { auditCtx } from '@/lib/audit'
 import { auditConfigChange } from '@/lib/audit/config-change'
 import { checkRateLimit } from '@/lib/rate-limit'
+import { MAX_EVENT_AGE_MS } from '@/lib/meta-ads/conversion-messages'
 import { stageNames, type ConversionStage } from '@/lib/meta-ads/conversions'
-import { requeueSkipped } from '@/lib/meta-ads/conversion-status'
+import { requeueSkipped, retryableCounts } from '@/lib/meta-ads/conversion-status'
 
 const STAGES: ConversionStage[] = ['raw', 'qualified', 'won', 'lost']
 
@@ -17,7 +18,7 @@ const STAGES: ConversionStage[] = ['raw', 'qualified', 'won', 'lost']
 export async function GET() {
   try {
     const ctx = await requireRole('owner')
-    const [s, events, counts] = await Promise.all([
+    const [s, events, counts, retryable] = await Promise.all([
       prisma.conversionSettings.findUnique({ where: { account_id: ctx.accountId } }),
       prisma.conversionEvent.findMany({
         where: { account_id: ctx.accountId },
@@ -26,6 +27,7 @@ export async function GET() {
         select: { id: true, target: true, channel: true, stage: true, event_name: true, status: true, attempts: true, last_error: true, created_at: true, sent_at: true },
       }),
       prisma.conversionEvent.groupBy({ by: ['status'], where: { account_id: ctx.accountId }, _count: { _all: true } }),
+      retryableCounts(ctx.accountId),
     ])
     return NextResponse.json({
       enabled: s?.enabled ?? true,
@@ -33,6 +35,7 @@ export async function GET() {
       crmDatasetId: s?.crm_dataset_id ?? '',
       events,
       counts: Object.fromEntries(counts.map((c) => [c.status, c._count._all])),
+      retryable,
     })
   } catch (err) {
     return toErrorResponse(err)
@@ -52,8 +55,11 @@ export async function PATCH(req: NextRequest) {
     if (body.action === 'retry') {
       const limited = checkRateLimit(`conversions-retry:${ctx.accountId}`, { limit: 3, windowMs: 10 * 60_000 })
       if (!limited.success) return NextResponse.json({ error: 'Retried a moment ago. Try again in a few minutes.' }, { status: 429 })
+      const st = await prisma.conversionSettings.findUnique({ where: { account_id: ctx.accountId }, select: { enabled: true } })
+      if (st && !st.enabled) return NextResponse.json({ error: 'Sending results to Meta is switched off. Switch it on first, then retry.' }, { status: 409 })
+      // Meta refuses results older than 7 days, so only newer ones are put back.
       const r = await prisma.conversionEvent.updateMany({
-        where: { account_id: ctx.accountId, status: 'failed' },
+        where: { account_id: ctx.accountId, status: 'failed', created_at: { gte: new Date(Date.now() - MAX_EVENT_AGE_MS) } },
         data: { status: 'pending', attempts: 0, next_attempt_at: new Date(), updated_at: new Date() },
       })
       // Skipped results whose cause is now fixed (dataset connected, sending on) go too.
