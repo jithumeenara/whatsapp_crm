@@ -137,3 +137,16 @@ describe('calls note compares calendar days in the business zone', () => {
     expect((await get()).noCallsYet).toBe(true)
   })
 })
+
+describe('a failed first-call lookup', () => {
+  it('does not claim that no calls are recorded', async () => {
+    const db = (await import('@/lib/db')) as unknown as { prisma: { leadActivity: { findFirst: () => Promise<unknown> } } }
+    const orig = db.prisma.leadActivity.findFirst
+    db.prisma.leadActivity.findFirst = async () => { throw new Error('db down') }
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const body = await get()
+    db.prisma.leadActivity.findFirst = orig
+    expect(body.noCallsYet).toBe(false)
+    expect(body.callsCountedSince).toBeNull()
+  })
+})

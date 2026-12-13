@@ -149,3 +149,43 @@ describe('the reply counter never starts over', () => {
     expect((rowOf(row.id).answer as { pending_reply?: string }).pending_reply).toBe('Reply C.')
   })
 })
+
+describe('re-review: lost races and the counter', () => {
+  it('an Edit that loses to a newer draft says there is a newer reply', async () => {
+    const row = unknownQuestion(); db.leadAgentDecision.reset([row])
+    await typed(row.id as string, 'Reply A.')
+    const stale = rowOf(row.id)
+    const realUpdate = db.leadAgentDecision.updateMany
+    db.leadAgentDecision.updateMany = async (a: Parameters<typeof realUpdate>[0]) => {
+      stale.answer = { pending_reply: 'Reply C.', pending_by: 'owner1', pending_v: 9 }
+      db.leadAgentDecision.updateMany = realUpdate
+      return realUpdate(a)
+    }
+    const r = await press(row.id as string, 'edit_reply', owner, ver(row.id))
+    expect(msg(r)).toMatch(/newer reply/i)
+  })
+
+  it('two typed replies at once: the loser is told, nothing is overwritten', async () => {
+    const row = unknownQuestion(); db.leadAgentDecision.reset([row])
+    await typed(row.id as string, 'Reply A.')
+    const target = rowOf(row.id)
+    const realUpdate = db.leadAgentDecision.updateMany
+    db.leadAgentDecision.updateMany = async (a: Parameters<typeof realUpdate>[0]) => {
+      target.answer = { pending_reply: 'Admin reply.', pending_by: 'admin1', pending_v: 2 }
+      db.leadAgentDecision.updateMany = realUpdate
+      return realUpdate(a)
+    }
+    const r = await typed(row.id as string, 'Owner second reply.')
+    expect(r).toMatchObject({ ok: false })
+    expect(msg(r)).toMatch(/newer reply/i)
+    expect((rowOf(row.id).answer as { pending_reply?: string }).pending_reply).toBe('Admin reply.')
+  })
+
+  it('the counter does not wrap after 90 replies', async () => {
+    const row = unknownQuestion(); db.leadAgentDecision.reset([row])
+    await typed(row.id as string, 'Reply A.')
+    ;(rowOf(row.id).answer as { pending_v?: number }).pending_v = 90
+    const r = await typed(row.id as string, 'Reply B.')
+    expect((r as { next?: { pendingVersion?: number } }).next?.pendingVersion).toBe(91)
+  })
+})

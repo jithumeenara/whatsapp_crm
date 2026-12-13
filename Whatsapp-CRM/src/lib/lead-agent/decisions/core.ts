@@ -70,6 +70,12 @@ async function lostResult(accountId: string, id: string): Promise<AnswerResult> 
   return (fresh && (await closedResult(fresh))) ?? fail('already_decided', 'Already decided by someone else.')
 }
 
+/** A conditional write on the reply version lost: if the question is still open, a newer reply took its place. */
+async function lostNewer(accountId: string, id: string): Promise<AnswerResult> {
+  const fresh = await getDecision(accountId, id)
+  return (fresh && (await closedResult(fresh))) ?? fail('bad_option', "There's a newer reply — use that one.")
+}
+
 async function auditAnswer(row: DecisionRow, actor: DecisionActor, what: string, extra: Record<string, unknown> = {}): Promise<void> {
   // The in-app route audits with the request's address; Telegram and WhatsApp answers are audited here.
   if (actor.via === 'app') return
@@ -201,7 +207,7 @@ async function answerInner({ accountId, decisionId, option, actor, pendingVersio
       // The draft goes, the version counter stays: the next reply must not reuse a number an old button carries.
       // Only while the draft is still the one this button was made for.
       const kept = answerOf(row).pending_v
-      if (!(await updateQuestion(accountId, row.id, back, typeof kept === 'number' ? { pending_v: kept } : null, { ifVersion: typeof kept === 'number' ? kept : null }))) return lostResult(accountId, row.id)
+      if (!(await updateQuestion(accountId, row.id, back, typeof kept === 'number' ? { pending_v: kept } : null, { ifVersion: typeof kept === 'number' ? kept : null }))) return lostNewer(accountId, row.id)
       await auditAnswer(row, actor, 'edit_reply')
       return ok('Okay. Reply to the question message with the corrected answer.')
     }
@@ -330,9 +336,12 @@ export async function answerWithText(args: { accountId: string; decisionId: stri
       options: [{ key: 'send_reply', label: 'Send' }, { key: 'send_reply_save', label: 'Send + save to knowledge' }, { key: 'edit_reply', label: 'Edit' }],
       base_options: q.base_options ?? q.options,
     }
-    // Each typed reply counts up: the Send / Edit buttons of an older one then refuse to act.
-    const version = ((answerOf(row).pending_v ?? 0) % 90) + 1
-    if (!(await updateQuestion(accountId, row.id, next, { pending_reply: text, pending_by: actor.userId, pending_v: version }))) return lostResult(accountId, row.id)
+    // Each typed reply counts up and never starts over (a button carries version x 1000 in its code, so a few
+    // hundred thousand is still a small number): the Send / Edit buttons of an older one then refuse to act.
+    // The write only lands if no other reply was stored since this one was read.
+    const stored = answerOf(row).pending_v
+    const version = (typeof stored === 'number' ? stored : 0) + 1
+    if (!(await updateQuestion(accountId, row.id, next, { pending_reply: text, pending_by: actor.userId, pending_v: version }, { ifVersion: typeof stored === 'number' ? stored : null }))) return lostNewer(accountId, row.id)
     await auditAnswer(row, actor, 'typed_answer')
     const fresh = await getDecision(accountId, row.id)
     return ok('Send this to the customer? Choose Send, or Send + save to knowledge to also add it to the knowledge review list.', fresh ? buildAsk(fresh) : undefined)

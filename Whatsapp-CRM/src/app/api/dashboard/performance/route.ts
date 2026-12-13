@@ -46,13 +46,13 @@ interface Row extends Performance {
 }
 
 /** When the first call was logged, as Reports reads it. Only a note depends on it, so a failure is not fatal. */
-async function firstLoggedCall(accountId: string): Promise<Date | null> {
+async function firstLoggedCall(accountId: string): Promise<Date | null | undefined> {
   try {
     const row = await prisma.leadActivity.findFirst({ where: { account_id: accountId, type: 'call' }, orderBy: { created_at: 'asc' }, select: { created_at: true } })
     return row?.created_at ?? null
   } catch (err) {
     console.error('[dashboard-performance] first call lookup failed:', err instanceof Error ? err.message : err)
-    return null
+    return undefined // unknown: say nothing about calls rather than "none recorded"
   }
 }
 
@@ -173,7 +173,7 @@ export async function GET(req: NextRequest) {
       // Calls are only counted from the first logged call; say so when the
       // window starts earlier (the same note Reports shows).
       // Compared by calendar day in the business zone, like Reports.
-      callsCountedSince: firstCall && day(firstCall, tz) > day(since, tz) ? firstCall.toISOString() : null,
+      callsCountedSince: firstCall instanceof Date && day(firstCall, tz) > day(since, tz) ? firstCall.toISOString() : null,
       noCallsYet: firstCall === null,
       // Always present: an agent's own row, and a supervisor's own row
       // among the team's. Whoever is looking, this is them.

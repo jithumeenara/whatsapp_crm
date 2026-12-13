@@ -203,9 +203,32 @@ export interface OwnContacts { phones: string[]; emails: string[] }
 
 const MASK_TOKENS = /\[(?:name|phone|email|amount|date|code|link)\]/g
 /** An address as written in text: no leading punctuation ("us:info@x.com", "<info@x.com>"), no trailing dot. */
-const EMAIL_STRICT = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/g
+const EMAIL_STRICT = /(?<![\p{L}\p{N}_%+-])[\p{L}\p{N}_%+-][\p{L}\p{N}._%+-]*@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+/gu
 /** Words that may sit right against a number ("call9876543210", "Ph.9876543210"). */
-const PHONE_WORD = /\b(call|ph|phn|phone|tel|mob|mobile|whatsapp|wa)(?:\.|:)?(?=\+?\d)/gi
+const PHONE_WORD = /\b(?:(?:call|ph|phn|phone|tel|mob|mobile|whatsapp|wa|contact|cell|no|nmbr|number|num)[.:-]?\s?)+(?=\+?\d)/gi
+
+/** The value 0-9 of any Unicode decimal digit (Arabic-Indic, full-width, Devanagari, ...). */
+function digitValue(c: string): string {
+  let cp = c.codePointAt(0) as number
+  let n = 0
+  while (n < 100 && /\p{Nd}/u.test(String.fromCodePoint(cp - 1))) { cp--; n++ }
+  return String(n % 10)
+}
+
+/**
+ * A text made ready for finding phone numbers and addresses: compatibility forms folded (full-width),
+ * every digit script turned to 0-9, dashes made "-", "/" or "_" between long digit groups made "-",
+ * invisible characters between digits removed, and a number glued to a word ("call9876543210",
+ * "Mob No.9876543210", "9876543210pls") given a space.
+ */
+function prepareForContacts(text: string): string {
+  let t = asciiDigits(text).normalize('NFKC').replace(/\p{Nd}/gu, (c) => (c >= '0' && c <= '9' ? c : digitValue(c)))
+  t = t.replace(/[\u2010-\u2015\u2212]/g, '-')
+  t = t.replace(/(\d)[\u200b-\u200d\u2060\ufeff]+(?=\d)/g, '$1')
+  t = t.replace(/(?<=\d{5})[/_](?=\d)|(?<=\d)[/_](?=\d{5})/g, '-')
+  t = t.replace(PHONE_WORD, (m) => (m.endsWith(' ') ? m : m + ' '))
+  return t.replace(/(\d{8,})(?=\p{L})/gu, '$1 ')
+}
 
 /** Every e-mail address in a text, lower case, without the punctuation around it. */
 export function extractEmails(text: string): string[] {
@@ -218,7 +241,7 @@ function runPieces(run: string): string[] {
   if (digits >= 8 && digits <= 15) return [run]
   if (digits < 8) return []
   const out: string[] = []
-  const pieces = run.split(/(\s+)/)
+  const pieces = run.split(/([\s().\-/]+)/)
   let words: string[] = []
   let seps: string[] = []
   let count = 0
@@ -246,7 +269,7 @@ function runPieces(run: string): string[] {
 
 /** Phone numbers found in a text (one entry per number, as written). */
 export function phoneNumbersIn(text: string): string[] {
-  const plain = asciiDigits(text).replace(PHONE_WORD, '$& ')
+  const plain = prepareForContacts(text)
   const out: string[] = []
   for (const run of plain.match(PHONE_RUN) ?? []) out.push(...runPieces(run))
   return out
@@ -275,7 +298,7 @@ function maskedEmail(e: string): string {
  * stays general when there are several.
  */
 export function personalProblem(text: string, names: string[] = [], own: OwnContacts = { phones: [], emails: [] }): string | null {
-  let plain = asciiDigits(text).replace(MASK_TOKENS, ' ').replace(PHONE_WORD, '$& ')
+  let plain = prepareForContacts(text).replace(MASK_TOKENS, ' ')
   const ownEmails = new Set(own.emails.map((e) => e.toLowerCase()))
   const emails: string[] = []
   plain = plain.replace(EMAIL_STRICT, (m) => {
@@ -290,7 +313,8 @@ export function personalProblem(text: string, names: string[] = [], own: OwnCont
     if (pieces.length === 0) return run
     let kept = run
     for (const piece of pieces) {
-      if (own.phones.some((p) => sameNumber(piece.replace(/\D/g, ''), p))) kept = kept.replace(piece, ' ')
+      const pd = piece.replace(/\D/g, '')
+      if (pd.length <= 13 && own.phones.some((p) => sameNumber(pd, p))) kept = kept.replace(piece, ' ')
       else phones.push(piece)
     }
     return kept
