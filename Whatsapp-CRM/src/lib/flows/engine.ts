@@ -67,6 +67,7 @@ import { GROUNDING_RULES, LONG_LIST_RULES, enforceGroundedList } from "@/lib/ai/
 import { historyTurns, TEAM_MEMBER_RULE, type HistoryTurn } from "@/lib/ai/history";
 import { fenceCustomerContext } from "@/lib/ai/prompt-fence";
 import { AWAITING_HUMAN_RULES, UNASKED_PROMISE_RULE, UPCOMING_RULES, businessNowBlock } from "@/lib/ai/reply-rules";
+import { askAgainCorrection, asksForKnown, memoryPromptBlock } from "@/lib/ai/conversation-memory";
 import { recordAiUsage } from "@/lib/ai/usage";
 import { aiBudgetState, BUDGET_HANDOVER_NOTE } from "@/lib/ai/budget";
 import { MOVED_CONVERSATION_REASON, runScopeFor } from "./run-scope";
@@ -2107,7 +2108,7 @@ async function advanceFromNodeKey(
         // the same "already passed to a colleague" rule as the assistant's
         // own replies (auto-reply.ts, awaitingHuman). Plus the persona of
         // this WhatsApp number and the language the customer chose.
-        const [awaitingHuman, numberPersona, chosenLanguage] = await Promise.all([
+        const [awaitingHuman, numberPersona, chosenLanguage, memory] = await Promise.all([
           replyConversation?.status === "pending" && run.conversation_id
             ? prisma.message
                 .findFirst({
@@ -2126,6 +2127,10 @@ async function advanceFromNodeKey(
                 .then((c) => c?.preferred_language?.trim() || null)
                 .catch(() => null)
             : Promise.resolve(null),
+          // What this chat already established (memory "act" only).
+          import("@/lib/ai/conversation-memory-store")
+            .then((m) => m.memoryForReply(run.account_id, run.conversation_id))
+            .catch(() => null),
         ]);
         const nowBlock = businessNowBlock(companyProfile?.timezone?.trim() || "Asia/Kolkata");
 
@@ -2143,6 +2148,7 @@ async function advanceFromNodeKey(
           // Words the customer set themselves (a profile name) are data,
           // fenced like knowledge (prompt-fence.ts).
           customerContext ? fenceCustomerContext(customerContext) : undefined,
+          memory ? memoryPromptBlock(memory) || undefined : undefined,
           knowledgeBlock || undefined,
         ].filter((p): p is string => Boolean(p));
         if (knowledgeBlock) promptParts.push(UPCOMING_RULES);
@@ -2375,6 +2381,22 @@ async function advanceFromNodeKey(
               console.error("[flow-engine] rules retry failed:", err instanceof Error ? err.message : err);
             }
           }
+          // Asked for something the customer already gave: one more draft
+          // with that named, kept only if it no longer asks and passes the
+          // same checks (conversation-memory.ts; memory "act" only).
+          const askedAgain = memory && reply && !aiResult.handedToChatbot ? asksForKnown(reply, memory) : [];
+          if (askedAgain.length > 0) {
+            try {
+              const second = await regenerateReply(askAgainCorrection(askedAgain));
+              const secondCheck = second.trim() ? checkReply(second) : null;
+              if (second.trim() && asksForKnown(second, memory!).length === 0 && (!secondCheck || secondCheck.ok)) {
+                reply = second;
+                validation = secondCheck;
+              }
+            } catch (err) {
+              console.error("[flow-engine] ask-again retry failed:", err instanceof Error ? err.message : err);
+            }
+          }
           if (validation && !validation.ok) {
             await logEvent(run.id, "error", node.node_key, {
               node_type: "ai_reply",
@@ -2523,6 +2545,14 @@ async function advanceFromNodeKey(
             whatsapp_message_id,
             ...(truncated ? { truncated: true } : {}),
           });
+        }
+        // What is now known about this chat, in the background (memory
+        // "observe"/"act" only; does nothing when off).
+        if (run.conversation_id) {
+          const memoryConversationId = run.conversation_id;
+          void import("@/lib/ai/conversation-memory-update")
+            .then((m) => m.refreshConversationMemory({ accountId: run.account_id, conversationId: memoryConversationId }))
+            .catch((err) => console.error("[ai_reply] memory update failed:", err instanceof Error ? err.message : err));
         }
         // The reply told the customer a colleague will be in touch: the
         // team hears of it (once per exchange). A handover below alerts

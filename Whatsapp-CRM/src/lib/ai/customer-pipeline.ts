@@ -18,6 +18,7 @@ import { personaForConversation } from '@/lib/whatsapp/number-settings'
 import { teamHoursNow, teamHoursPromptBlock } from './team-hours'
 import { loadCompanyProfile, formatCompanyBlock } from './company-profile'
 import { AWAITING_HUMAN_RULES, UNASKED_PROMISE_RULE, UPCOMING_RULES, businessNowBlock } from './reply-rules'
+import { askAgainCorrection, asksForKnown, memoryPromptBlock, type ConversationMemory } from './conversation-memory'
 import { buildCustomerContext } from './customer-context'
 import { loadKnowledge } from './knowledge-store'
 import { selectRelevantContext, formatKnowledgeBlock, type SelectedContext } from './knowledge'
@@ -248,6 +249,8 @@ export async function buildCustomerSystemPrompt(args: {
   toolsAvailable: boolean
   /** The persona set for the WhatsApp number this chat is on (number-settings.ts). */
   numberPersona?: string | null
+  /** What this conversation already established, when memory is "act". */
+  memory?: ConversationMemory | null
   /** Already in flight, or already resolved, from `loadPromptSources`.
    *  Omit and this loads them itself, which is what every caller that
    *  isn't racing a customer's patience should do. */
@@ -282,7 +285,10 @@ export async function buildCustomerSystemPrompt(args: {
   const personaBlock = args.numberPersona?.trim() ? `ON THIS WHATSAPP NUMBER:
 ${args.numberPersona.trim().slice(0, 1000)}` : ''
   // The CRM's own heading stays plain; the person's details beneath it include words they set themselves (a profile name), so they are fenced as data.
-  const parts: string[] = [personaBlock, nowBlock, fenceCustomerContext(customerContext), knowledgeBlock].filter((p) => Boolean(p && p.trim()))
+  // What this conversation already established (conversation-memory.ts,
+  // "act" only) — after who the customer is, before the knowledge.
+  const memoryBlock = args.memory ? memoryPromptBlock(args.memory) : ''
+  const parts: string[] = [personaBlock, nowBlock, fenceCustomerContext(customerContext), memoryBlock, knowledgeBlock].filter((p) => Boolean(p && p.trim()))
 
   // ── "What is coming up" is not "what do you offer" ────────────────
   //
@@ -721,6 +727,9 @@ export async function runCustomerTurn(args: {
   /** A draft for an agent to read: tools that read stay, tools that
    *  change anything (registrations, call-backs, flows) are not offered. */
   noSideEffects?: boolean
+  /** What this conversation already established (memory "act" only):
+   *  given to the model, and a draft asking for it again is redone once. */
+  memory?: ConversationMemory | null
 }): Promise<CustomerTurnResult> {
   const startedAt = Date.now()
   const history = args.conversationHistory ?? []
@@ -925,6 +934,7 @@ export async function runCustomerTurn(args: {
     image: args.image,
     stepInstruction: args.stepInstruction ?? null,
     numberPersona: args.conversationId ? await personaForConversation(args.accountId, args.conversationId) : null,
+    memory: args.memory ?? null,
   })
 
   // A provider refusal is a handoff, not an exception for the caller to
@@ -1067,6 +1077,25 @@ export async function runCustomerTurn(args: {
       console.error('[customer-pipeline] rules retry failed:', err instanceof Error ? err.message : err)
     }
     timings.generation += Date.now() - retryStartedAt
+  }
+
+  // Asked for something the customer already gave (conversation-memory.ts):
+  // one more draft with that named. Kept only if it no longer asks and
+  // passes the same checks; otherwise the first draft goes, as before.
+  const askedAgain = args.memory && reply && !generated.handedToChatbot ? asksForKnown(reply, args.memory) : []
+  if (askedAgain.length > 0) {
+    const againStartedAt = Date.now()
+    try {
+      const second = await regenerateReply(askAgainCorrection(askedAgain))
+      const secondCheck = second.trim() ? checkReply(second) : null
+      if (second.trim() && asksForKnown(second, args.memory!).length === 0 && (!secondCheck || secondCheck.ok)) {
+        reply = second
+        validation = secondCheck
+      }
+    } catch (err) {
+      console.error('[customer-pipeline] ask-again retry failed:', err instanceof Error ? err.message : err)
+    }
+    timings.generation += Date.now() - againStartedAt
   }
 
   return {

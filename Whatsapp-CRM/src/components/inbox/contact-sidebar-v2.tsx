@@ -1,5 +1,6 @@
 ﻿"use client"
 import { SocialProfileCard } from "./social-profile-card"
+import { ConversationMemoryCard } from "./conversation-memory-card"
 import { PeopleOnNumber } from "@/components/contacts/people-on-number"
 
 import { useState, useEffect, useCallback } from "react"
@@ -444,6 +445,9 @@ export function ContactSidebarV2({ contact, channel = "whatsapp", conversationId
             </div>
           </div>
         )}
+
+        {/* What the assistant has noted about this chat (memory, S2) */}
+        {conversationId && <ConversationMemoryCard conversationId={conversationId} />}
 
         {/* Tags */}
         <div className="px-4 py-3 border-b border-slate-100">

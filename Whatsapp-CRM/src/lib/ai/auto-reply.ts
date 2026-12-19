@@ -527,10 +527,17 @@ async function runAutoReply(args: AutoReplyArgs): Promise<AutoReplyOutcome> {
     .then((m) => m.activeDraftWaitingFor(args.accountId, args.conversationId))
     .catch(() => null)
 
+  // What this chat already established — given to the reply only when the
+  // account's memory is "act" (conversation-memory-store.ts).
+  const memory = await import('./conversation-memory-store')
+    .then((m) => m.memoryForReply(args.accountId, args.conversationId))
+    .catch(() => null)
+
   const startedAt = Date.now()
   let turn: Awaited<ReturnType<typeof runCustomerTurn>>
   try {
     turn = await runCustomerTurn({
+      memory,
       stepInstruction: waitingFor
         ? `A registration from the customer's own photo is already under way and is waiting for ${waitingFor}. Answer what they asked in a sentence or two. Do not take, submit or change a registration yourself. Then ask them to carry on with the options or the summary already sent to them.`
         : null,
@@ -837,6 +844,11 @@ async function runAutoReply(args: AutoReplyArgs): Promise<AutoReplyOutcome> {
     if (promisedPerson) {
       void alertHandover({ accountId: args.accountId, conversationId: args.conversationId, reason: 'promised_contact', question: text })
     }
+    // What is now known about this chat, in the background (memory
+    // "observe"/"act" only; does nothing when off).
+    void import('./conversation-memory-update')
+      .then((m) => m.refreshConversationMemory({ accountId: args.accountId, conversationId: args.conversationId }))
+      .catch((err) => console.error('[auto-reply] memory update failed:', err instanceof Error ? err.message : err))
     if (!askAfterReply) return
     await askForConsent({
       accountId: args.accountId,

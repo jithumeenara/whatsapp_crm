@@ -45,6 +45,9 @@ export type UsageFeature =
   /// time. Its own line because it runs on every handover and is the
   /// first thing anybody will want to check the cost of.
   | 'judgement'
+  /// What the assistant already knows about a conversation, written after
+  /// each reply when memory is on (conversation-memory-update.ts).
+  | 'conversation_memory'
   /// Grading a run of the evaluation suite. Tracked separately from
   /// 'test' so a suite run's cost is visible as its own line rather
   /// than blurred into the Test AI screen's usage.
