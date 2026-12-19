@@ -20,6 +20,8 @@ import { loadCompanyProfile, formatCompanyBlock } from './company-profile'
 import { ANSWER_FIRST_RULE, AWAITING_HUMAN_RULES, UNASKED_PROMISE_RULE, UPCOMING_RULES, businessNowBlock } from './reply-rules'
 import { greetingBlock, partOfDay, styleCorrection, styleIssues, type StyleMode } from './reply-style'
 import { askAgainCorrection, asksForKnown, memoryPromptBlock, type ConversationMemory } from './conversation-memory'
+import { playbookPromptBlock, playbookTurnBlock, type Playbook } from './playbook'
+import { playbookFor } from './playbook-store'
 import { buildCustomerContext } from './customer-context'
 import { loadKnowledge } from './knowledge-store'
 import { selectRelevantContext, formatKnowledgeBlock, type SelectedContext } from './knowledge'
@@ -119,6 +121,8 @@ export interface PromptSources {
   /** The language the customer chose (contacts.preferred_language —
    *  a chatbot's language buttons). Null when they never chose. */
   preferredLanguage?: string | null
+  /** The account's industry playbook when switched on (playbook.ts, S4). */
+  playbook?: Playbook | null
 }
 
 /**
@@ -151,7 +155,7 @@ export async function loadPromptSources(args: {
    *  told to take their name and number before registering anybody. */
   anonymousVisitor?: boolean
 }): Promise<PromptSources> {
-  const [companyProfile, customerContext, toolInstruction, accuracyRules, chosen, team] = await Promise.all([
+  const [companyProfile, customerContext, toolInstruction, accuracyRules, chosen, team, playbook] = await Promise.all([
     loadCompanyProfile(args.accountId).catch(() => null),
     args.aiConfig.customer_context_enabled && args.contactId
       ? buildCustomerContext({
@@ -174,6 +178,8 @@ export async function loadPromptSources(args: {
     // Whether anybody is at work, so it never promises a person "shortly"
     // at night (team-hours.ts).
     teamHoursNow(args.accountId).catch(() => null),
+    // How this business wants an enquiry moved forward (S4); null when off.
+    playbookFor(args.accountId).catch(() => null),
   ])
   // Instagram/Messenger customer with no number: a link to continue on the
   // business's WhatsApp (cached per account, so usually no Meta call). It
@@ -210,6 +216,7 @@ export async function loadPromptSources(args: {
     timezone,
     accuracyRules,
     preferredLanguage: chosen?.preferred_language?.trim() || null,
+    playbook,
   }
 }
 
@@ -263,7 +270,7 @@ export async function buildCustomerSystemPrompt(args: {
   const { aiConfig } = args
   const knowledgeBlock = formatKnowledgeBlock(args.selected)
 
-  const { companyBlock, customerContext, toolInstruction, nowBlock, timezone, accuracyRules, preferredLanguage } = await (args.sources ??
+  const { companyBlock, customerContext, toolInstruction, nowBlock, timezone, accuracyRules, preferredLanguage, playbook } = await (args.sources ??
     loadPromptSources({
       aiConfig,
       accountId: args.accountId,
@@ -284,6 +291,9 @@ export async function buildCustomerSystemPrompt(args: {
   // found for this question and this turn's instructions follow (`parts`).
   // The content is unchanged; only the order is.
   const stable: string[] = [companyBlock, aiConfig.system_prompt ?? ''].filter((p) => Boolean(p && p.trim()))
+  // The business's playbook (S4) is the same for every customer; what is
+  // still to find out depends on this chat's memory, so it goes in `parts`.
+  if (playbook) stable.push(playbookPromptBlock(playbook))
   // The persona for this WhatsApp number (several numbers, each its own desk)
   // is per chat, so it goes with this message's parts, after the stable prefix.
   const personaBlock = args.numberPersona?.trim() ? `ON THIS WHATSAPP NUMBER:
@@ -292,7 +302,8 @@ ${args.numberPersona.trim().slice(0, 1000)}` : ''
   // What this conversation already established (conversation-memory.ts,
   // "act" only) — after who the customer is, before the knowledge.
   const memoryBlock = args.memory ? memoryPromptBlock(args.memory) : ''
-  const parts: string[] = [personaBlock, nowBlock, fenceCustomerContext(customerContext), memoryBlock, knowledgeBlock].filter((p) => Boolean(p && p.trim()))
+  const playbookTurn = playbook ? playbookTurnBlock(playbook, args.memory) : ''
+  const parts: string[] = [personaBlock, nowBlock, fenceCustomerContext(customerContext), memoryBlock, playbookTurn, knowledgeBlock].filter((p) => Boolean(p && p.trim()))
 
   // ── "What is coming up" is not "what do you offer" ────────────────
   //

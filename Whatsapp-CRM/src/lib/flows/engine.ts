@@ -68,6 +68,7 @@ import { historyTurns, TEAM_MEMBER_RULE, type HistoryTurn } from "@/lib/ai/histo
 import { fenceCustomerContext } from "@/lib/ai/prompt-fence";
 import { ANSWER_FIRST_RULE, AWAITING_HUMAN_RULES, UNASKED_PROMISE_RULE, UPCOMING_RULES, businessNowBlock } from "@/lib/ai/reply-rules";
 import { greetingBlock, partOfDay, styleCorrection, styleIssues } from "@/lib/ai/reply-style";
+import { playbookPromptBlock, playbookTurnBlock } from "@/lib/ai/playbook";
 import { askAgainCorrection, asksForKnown, memoryPromptBlock } from "@/lib/ai/conversation-memory";
 import { recordAiUsage } from "@/lib/ai/usage";
 import { aiBudgetState, BUDGET_HANDOVER_NOTE } from "@/lib/ai/budget";
@@ -2109,7 +2110,7 @@ async function advanceFromNodeKey(
         // the same "already passed to a colleague" rule as the assistant's
         // own replies (auto-reply.ts, awaitingHuman). Plus the persona of
         // this WhatsApp number and the language the customer chose.
-        const [awaitingHuman, numberPersona, chosenLanguage, memory, style] = await Promise.all([
+        const [awaitingHuman, numberPersona, chosenLanguage, memory, style, playbook] = await Promise.all([
           replyConversation?.status === "pending" && run.conversation_id
             ? prisma.message
                 .findFirst({
@@ -2136,6 +2137,10 @@ async function advanceFromNodeKey(
           import("@/lib/ai/reply-style-store")
             .then((m) => m.replyStyleFor(run.account_id, run.conversation_id))
             .catch(() => null),
+          // How this business wants an enquiry moved forward (S4); null when off.
+          import("@/lib/ai/playbook-store")
+            .then((m) => m.playbookFor(run.account_id))
+            .catch(() => null),
         ]);
         const nowBlock = businessNowBlock(companyProfile?.timezone?.trim() || "Asia/Kolkata");
 
@@ -2146,6 +2151,8 @@ async function advanceFromNodeKey(
           // reads it as context narrowing down to the task.
           formatCompanyBlock(companyProfile, "customer") || undefined,
           aiConfig.system_prompt ?? undefined,
+          // The business's playbook, same block as the assistant's (playbook.ts).
+          playbook ? playbookPromptBlock(playbook) : undefined,
           numberPersona?.trim() ? `ON THIS WHATSAPP NUMBER:\n${numberPersona.trim().slice(0, 1000)}` : undefined,
           // Today's date in the business's zone — without it "upcoming"
           // and "tomorrow" mean nothing (reply-rules.ts).
@@ -2154,6 +2161,8 @@ async function advanceFromNodeKey(
           // fenced like knowledge (prompt-fence.ts).
           customerContext ? fenceCustomerContext(customerContext) : undefined,
           memory ? memoryPromptBlock(memory) || undefined : undefined,
+          // What is still to find out, decided in code from memory.
+          playbook ? playbookTurnBlock(playbook, memory) || undefined : undefined,
           knowledgeBlock || undefined,
         ].filter((p): p is string => Boolean(p));
         if (knowledgeBlock) promptParts.push(UPCOMING_RULES);

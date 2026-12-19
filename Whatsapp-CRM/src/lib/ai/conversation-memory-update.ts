@@ -15,6 +15,8 @@ import { fence } from './prompt-fence'
 import { maskSensitiveNumbers } from './image-reading'
 import { EMPTY_MEMORY, MEMORY_LIMITS, normalizeMemory, type ConversationMemory } from './conversation-memory'
 import { loadMemory, memorySettingsFor, saveMemory } from './conversation-memory-store'
+import { playbookFor } from './playbook-store'
+import { playbookKeys } from './playbook'
 
 export const MEMORY_MODEL = 'gemini-3.5-flash-lite'
 /** Messages read each time: the earlier part lives on in the memory itself. */
@@ -51,7 +53,7 @@ export const MEMORY_SCHEMA: ResponseSchema = {
 }
 
 /** The model's instructions plus the fenced conversation. Pure. */
-export function buildMemoryPrompt(previous: ConversationMemory, transcript: readonly TranscriptLine[]): string {
+export function buildMemoryPrompt(previous: ConversationMemory, transcript: readonly TranscriptLine[], keys: readonly string[] = []): string {
   const chat = transcript.map((l) => `${l.from === 'customer' ? 'CUSTOMER' : 'BUSINESS'}: ${l.text}`).join('\n')
   return [
     'You keep the notes for one customer conversation with a business. Update the notes from the conversation below and return them as JSON.',
@@ -59,6 +61,7 @@ export function buildMemoryPrompt(previous: ConversationMemory, transcript: read
     '- want: what the customer wants, in a few words (null if not yet clear).',
     '- facts: details the CUSTOMER gave about themselves or their need (name, phone, preferred day or time, place, who it is for, budget, size, quantity, model, symptoms…). key is a short lower_snake_case word. evidence MUST be copied exactly from one CUSTOMER line — never from a BUSINESS line. Never guess. Leave out ID numbers, card or bank numbers and passwords.',
     `- asked: questions the BUSINESS already asked them (short). shown: names of items the BUSINESS already listed or sent. objections: concerns the customer raised. Up to ${MEMORY_LIMITS.asked} each.`,
+    ...(keys.length ? [`- When a fact is one of these details, use exactly this key: ${keys.join(', ')}.`] : []),
     '- open_action: what is waiting to happen next (null if nothing).',
     '- summary: two sentences on the conversation so far, in English.',
     '- Keep earlier notes unless the customer corrected them.',
@@ -102,7 +105,12 @@ export async function refreshConversationMemory(args: { accountId: string; conve
       const { apiKey } = geminiCredentials({ provider_keys: cfg?.provider_keys ?? null })
       if (!apiKey) return 'no_key'
 
-      const [{ lines, newest }, stored] = await Promise.all([transcriptFor(conversationId), loadMemory(accountId, conversationId)])
+      const [{ lines, newest }, stored, playbook] = await Promise.all([
+        transcriptFor(conversationId),
+        loadMemory(accountId, conversationId),
+        // The playbook's keys (S4), so a detail it asks for is stored under its key.
+        playbookFor(accountId).catch(() => null),
+      ])
       if (!newest || !lines.some((l) => l.from === 'customer')) return 'empty'
       const previous = stored?.memory ?? EMPTY_MEMORY
 
@@ -110,7 +118,7 @@ export async function refreshConversationMemory(args: { accountId: string; conve
       const res = await geminiGenerate({
         apiKey,
         model: MEMORY_MODEL,
-        contents: buildMemoryPrompt(previous, lines),
+        contents: buildMemoryPrompt(previous, lines, playbookKeys(playbook)),
         responseSchema: MEMORY_SCHEMA,
         temperature: 0,
         maxOutputTokens: 1500,
