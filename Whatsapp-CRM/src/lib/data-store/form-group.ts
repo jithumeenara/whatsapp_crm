@@ -194,8 +194,21 @@ export function isSensitiveQuestion(f: { key: string; label: string; columnLabel
   return /aadha?a?r|\bpan\b|passport|bank|account|ifsc|card|password|otp|\bpin\b|voter|licen[cs]e/i.test(`${f.key.replace(/_/g, ' ')} ${f.label} ${f.columnLabel ?? ''}`)
 }
 
-/** A word that is, or holds, a link or a bare domain ("bit.ly/x", "evil.com)"). */
-const LINK_WORD = /https?:\/\/|www\.|[\w-]\.(?:com|in|net|org|ly|io|me|co|xyz|info|biz|link|app|site|online|top|click|shop|live)(?![\w-])/i
+/** A word that is, or holds, a link or a bare domain ("bit.ly/x", "evil.com)").
+ *  Any domain counts, not only a list: a letter or digit, a dot (also the
+ *  fullwidth and ideographic ones), then two or more LOWERCASE letters
+ *  ("evil.ru", "goo.gl", "пример.com"). Names, degrees and times keep their
+ *  capital or digit after the dot ("K.R.Nair", "B.Sc", "Rs.500", "10.30"),
+ *  and Malayalam initials ("കെ.ആർ.") are not a–z, so they stay. The known
+ *  endings are caught in capitals too ("EVIL.COM"), and so is an e-mail. */
+const LINK_WORD = new RegExp(
+  [
+    String.raw`https?:\/\/|www\.`,
+    String.raw`[\w-]\.(?:com|in|net|org|ly|io|me|co|xyz|info|biz|link|app|site|online|top|click|shop|live)(?![\w-])`,
+  ].join('|'),
+  'i',
+)
+const ANY_DOMAIN = /[\p{L}\p{N}][.．。｡][a-z]{2,}(?![A-Za-z])|[\p{L}\p{N}][．。｡]\p{L}|@[^@\s]*[.．。｡]/u
 
 /** A stranger's words with every link and bare domain taken out. Word by
  *  word, so a long answer costs linear time (the old whole-text pattern
@@ -203,7 +216,7 @@ const LINK_WORD = /https?:\/\/|www\.|[\w-]\.(?:com|in|net|org|ly|io|me|co|xyz|in
 export function stripLinks(text: string): string {
   return text
     .split(/\s+/)
-    .filter((word) => word && !LINK_WORD.test(word))
+    .filter((word) => word && !LINK_WORD.test(word) && !ANY_DOMAIN.test(word))
     .join(' ')
 }
 

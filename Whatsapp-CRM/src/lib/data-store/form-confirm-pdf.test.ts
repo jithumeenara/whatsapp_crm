@@ -236,6 +236,18 @@ describe('the confirmation PDF as the template’s document header', () => {
     expect(h.models[0].rows[0].name).toBe('Anu')
   })
 
+  it('links on any domain are taken out, while names, degrees, times and amounts stay', async () => {
+    // Opus re-review: domains outside the old list (.ru, goo.gl, is.gd, a Cyrillic name,
+    // a fullwidth dot, an e-mail at one) still reached the PDF under the business's logo.
+    const { stripLinks } = await import('./form-group')
+    for (const bad of ['evil.ru/pay', 'goo.gl/x', 'is.gd/x', 'rb.gy/x', 'evil.tk', 'evil.dev', 'evil.ai', 'a@evil.ru', 'пример.com', 'evil．com', 'pay.evil.co.in/x']) {
+      expect(stripLinks(`go ${bad} now`), bad).toBe('go now')
+    }
+    for (const ok of ['Dr. Ravi', '10.30 am', 'Rs.500', 'K.R.Nair', 'B.Sc', 'M.Tech', 'കെ.ആർ. നായർ', 'e.g.', 'Ph.D', 'St.Mary']) {
+      expect(stripLinks(ok), ok).toBe(ok)
+    }
+  })
+
   it('taking links out of a long answer stays fast', async () => {
     const { stripLinks } = await import('./form-group')
     for (const s of ['a'.repeat(20_000), `${'x'.repeat(20_000)} https://e.example`, 'w.'.repeat(10_000)]) {
