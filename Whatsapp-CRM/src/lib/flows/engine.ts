@@ -63,7 +63,7 @@ import { markdownToWhatsApp, WHATSAPP_REPLY_STYLE } from "@/lib/whatsapp/markdow
 import { selectRelevantContext, formatKnowledgeBlock } from "@/lib/ai/knowledge";
 import { loadKnowledge } from "@/lib/ai/knowledge-store";
 import { buildReplyMeta, recordReplyMeta } from "@/lib/ai/reply-sources";
-import { GROUNDING_RULES, enforceGroundedList } from "@/lib/ai/list-grounding";
+import { GROUNDING_RULES, LONG_LIST_RULES, enforceGroundedList } from "@/lib/ai/list-grounding";
 import { historyTurns, type HistoryTurn } from "@/lib/ai/history";
 import { recordAiUsage } from "@/lib/ai/usage";
 import { aiBudgetState, BUDGET_HANDOVER_NOTE } from "@/lib/ai/budget";
@@ -2114,6 +2114,9 @@ async function advanceFromNodeKey(
         // Its own earlier replies are not a source; the reply's list is
         // also checked in code after generation.
         promptParts.push(GROUNDING_RULES);
+        // Names first, then "the timings, or more about one?" — same rule
+        // as the assistant's own prompt (list-grounding.ts).
+        if (knowledgeBlock) promptParts.push(LONG_LIST_RULES);
         // The business's own accuracy rules — checked again in code below.
         const accuracyRules = await accuracyRulesFor(run.account_id).catch(() => DEFAULT_ACCURACY_RULES);
         promptParts.push(accuracyPromptBlock(accuracyRules));
