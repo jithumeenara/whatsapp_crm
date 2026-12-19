@@ -10,6 +10,7 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import { Brain, RefreshCw } from "lucide-react"
 import { apiFetch, errorText } from "@/lib/api-fetch"
+import { StageReading, type StageReadingData } from "@/components/leads/stage-reading"
 
 type Memory = {
   want: string | null
@@ -20,7 +21,13 @@ type Memory = {
   open_action: string | null
   summary: string | null
 }
-type Payload = { mode: "off" | "observe" | "act"; memory: Memory | null; updated_at: string | null }
+type Payload = {
+  mode: "off" | "observe" | "act"
+  memory: Memory | null
+  updated_at: string | null
+  temperature?: "off" | "observe" | "act"
+  stage?: StageReadingData | null
+}
 
 export function ConversationMemoryCard({ conversationId }: { conversationId: string }) {
   const [data, setData] = useState<Payload | null>(null)
@@ -33,9 +40,19 @@ export function ConversationMemoryCard({ conversationId }: { conversationId: str
     setLoading(true)
     setError(null)
     try {
-      const res = await apiFetch(`/api/conversations/${encodeURIComponent(conversationId)}/memory`, { cache: "no-store" })
+      const base = `/api/conversations/${encodeURIComponent(conversationId)}`
+      // The lead-temperature reading (S5) is extra: if it fails, the notes still show.
+      const [res, stage] = await Promise.all([
+        apiFetch(`${base}/memory`, { cache: "no-store" }),
+        apiFetch(`${base}/stage`, { cache: "no-store" })
+          .then((r) => r.json() as Promise<{ mode: Payload["temperature"]; reading: StageReadingData | null }>)
+          .catch((err) => {
+            console.error("[conversation-memory-card] temperature not loaded:", err)
+            return null
+          }),
+      ])
       const body = (await res.json()) as Payload
-      if (seq === loadSeq.current) setData(body)
+      if (seq === loadSeq.current) setData({ ...body, temperature: stage?.mode, stage: stage?.reading ?? null })
     } catch (err) {
       console.error("[conversation-memory-card] load failed:", err)
       if (seq === loadSeq.current) setError(errorText(err, "Could not load the AI notes."))
@@ -75,6 +92,11 @@ export function ConversationMemoryCard({ conversationId }: { conversationId: str
         </button>
       </div>
 
+      {!error && data?.stage && (
+        <div className="mb-2">
+          <StageReading reading={data.stage} observe={data.temperature === "observe"} />
+        </div>
+      )}
       {error ? (
         <p className="text-[12px] text-rose-600" role="alert">{error}</p>
       ) : empty ? (

@@ -127,6 +127,12 @@ function saidByCustomer(evidence: string, customer: string): boolean {
   return e.length >= 2 && customer.includes(e)
 }
 
+/** True when `evidence` appears in the customer's own messages (case,
+ *  punctuation and spacing ignored). Shared with lead temperature (S5). */
+export function customerSaid(evidence: string, customerTexts: readonly string[]): boolean {
+  return saidByCustomer(evidence, ` ${customerTexts.map(squash).join(' | ')} `)
+}
+
 /**
  * The model's proposal, made safe. `customerTexts` are the customer's own
  * messages the model was shown; `previous` the memory kept so far.

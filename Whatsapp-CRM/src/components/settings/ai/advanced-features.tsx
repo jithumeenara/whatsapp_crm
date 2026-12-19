@@ -22,6 +22,7 @@ import { RerankSetting } from './rerank-setting';
 import { MemorySetting } from './memory-setting';
 import { StyleChecksSetting } from './style-setting';
 import { PlaybookSetting } from './playbook-setting';
+import { TemperatureSetting } from './temperature-setting';
 import { TelegramAlertSetting } from './telegram-alert-setting';
 import { HandoffAlertStatus } from './handoff-alert-status';
 import { AlertTemplateFields } from '@/components/settings/alert-template-fields';
@@ -547,6 +548,9 @@ export function AdvancedFeatures(props: AdvancedFeaturesProps) {
 
               {/* What the customer already said, so it is never asked twice. */}
               <MemorySetting />
+
+              {/* How far along each customer is, with their words as proof (S5). */}
+              <TemperatureSetting />
 
               {/* One question, the customer's script, no hello mid-chat. */}
               <StyleChecksSetting />

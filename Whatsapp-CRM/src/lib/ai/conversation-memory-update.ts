@@ -17,6 +17,8 @@ import { EMPTY_MEMORY, MEMORY_LIMITS, normalizeMemory, type ConversationMemory }
 import { loadMemory, memorySettingsFor, saveMemory } from './conversation-memory-store'
 import { playbookFor } from './playbook-store'
 import { playbookKeys } from './playbook'
+import { STAGES, STAGE_PROMPT, SIGNALS, decideStage } from './temperature'
+import { applyStageToLead, loadStage, saveStage, temperatureSettingsFor } from './temperature-store'
 
 export const MEMORY_MODEL = 'gemini-3.5-flash-lite'
 /** Messages read each time: the earlier part lives on in the memory itself. */
@@ -52,8 +54,27 @@ export const MEMORY_SCHEMA: ResponseSchema = {
   required: ['facts', 'asked', 'shown', 'objections'],
 }
 
+/** With lead temperature on (S5), the same call also reads the stage. */
+export const MEMORY_SCHEMA_WITH_STAGE: ResponseSchema = {
+  ...MEMORY_SCHEMA,
+  properties: {
+    ...MEMORY_SCHEMA.properties,
+    stage: {
+      type: SchemaType.OBJECT,
+      nullable: true,
+      properties: {
+        value: { type: SchemaType.STRING, format: 'enum', enum: [...STAGES] },
+        evidence: STR_LIST,
+        reason: STR,
+        signals: { type: SchemaType.ARRAY, items: { type: SchemaType.STRING, format: 'enum', enum: [...SIGNALS] } },
+      },
+      required: ['value', 'evidence'],
+    },
+  },
+}
+
 /** The model's instructions plus the fenced conversation. Pure. */
-export function buildMemoryPrompt(previous: ConversationMemory, transcript: readonly TranscriptLine[], keys: readonly string[] = []): string {
+export function buildMemoryPrompt(previous: ConversationMemory, transcript: readonly TranscriptLine[], keys: readonly string[] = [], withStage = false): string {
   const chat = transcript.map((l) => `${l.from === 'customer' ? 'CUSTOMER' : 'BUSINESS'}: ${l.text}`).join('\n')
   return [
     'You keep the notes for one customer conversation with a business. Update the notes from the conversation below and return them as JSON.',
@@ -64,6 +85,7 @@ export function buildMemoryPrompt(previous: ConversationMemory, transcript: read
     ...(keys.length ? [`- When a fact is one of these details, use exactly this key: ${keys.join(', ')}.`] : []),
     '- open_action: what is waiting to happen next (null if nothing).',
     '- summary: two sentences on the conversation so far, in English.',
+    ...(withStage ? [STAGE_PROMPT] : []),
     '- Keep earlier notes unless the customer corrected them.',
     'The notes so far:',
     JSON.stringify(previous),
@@ -111,6 +133,9 @@ export async function refreshConversationMemory(args: { accountId: string; conve
         // The playbook's keys (S4), so a detail it asks for is stored under its key.
         playbookFor(accountId).catch(() => null),
       ])
+      // Lead temperature (S5) rides on this call: no second model call.
+      const temperature = await temperatureSettingsFor(accountId)
+      const withStage = temperature.mode !== 'off'
       if (!newest || !lines.some((l) => l.from === 'customer')) return 'empty'
       const previous = stored?.memory ?? EMPTY_MEMORY
 
@@ -118,8 +143,11 @@ export async function refreshConversationMemory(args: { accountId: string; conve
       const res = await geminiGenerate({
         apiKey,
         model: MEMORY_MODEL,
-        contents: buildMemoryPrompt(previous, lines, playbookKeys(playbook)),
-        responseSchema: MEMORY_SCHEMA,
+        // The playbook keys go in either way; the stage rules only when temperature is on.
+        contents: withStage
+          ? buildMemoryPrompt(previous, lines, playbookKeys(playbook), true)
+          : buildMemoryPrompt(previous, lines, playbookKeys(playbook)),
+        responseSchema: withStage ? MEMORY_SCHEMA_WITH_STAGE : MEMORY_SCHEMA,
         temperature: 0,
         maxOutputTokens: 1500,
         timeoutMs: TIMEOUT_MS,
@@ -139,11 +167,18 @@ export async function refreshConversationMemory(args: { accountId: string; conve
       } catch {
         return 'failed'
       }
-      const memory = normalizeMemory(parsed, {
-        customerTexts: lines.filter((l) => l.from === 'customer').map((l) => l.text),
-        previous,
-      })
+      const customerTexts = lines.filter((l) => l.from === 'customer').map((l) => l.text)
+      const memory = normalizeMemory(parsed, { customerTexts, previous })
       await saveMemory({ accountId, conversationId, memory, lastMessageAt: newest })
+      if (withStage) {
+        const rawStage = parsed && typeof parsed === 'object' ? (parsed as { stage?: { value?: unknown } | null }).stage : null
+        const proposal = rawStage ? { ...rawStage, stage: rawStage.value } : null
+        let reading = decideStage(proposal, { customerTexts, memory, previous: await loadStage(accountId, conversationId) })
+        if (reading) {
+          if (temperature.mode === 'act') reading = await applyStageToLead({ accountId, conversationId, reading })
+          await saveStage(accountId, conversationId, reading)
+        }
+      }
       return 'saved'
     } finally {
       inFlight.delete(conversationId)

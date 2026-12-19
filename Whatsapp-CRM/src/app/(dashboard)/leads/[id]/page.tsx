@@ -42,6 +42,7 @@ import type { MessageTemplate, Contact } from "@/types"
 import dynamic from "next/dynamic"
 import Link from "next/link"
 import { SamePersonHint } from "@/components/contacts/same-person-hint"
+import { LeadAiReadingCard } from "@/components/leads/lead-ai-reading-card"
 
 // Admins only (the component checks, the API enforces); loaded on demand.
 const RecordHistoryButton = dynamic(() => import("@/components/audit/record-history").then((m) => m.RecordHistoryButton))
@@ -995,6 +996,9 @@ export default function LeadDetailPage() {
 
           {/* What the Lead AI agent recommends or did, and drafts to approve. */}
           <LeadAgentCard leadId={id} />
+
+          {/* How far along the customer is, and why (lead temperature, S5). */}
+          <LeadAiReadingCard leadId={id} refreshKey={lead.score} />
 
           {/* Scheduled calls, and Done / Reschedule / Couldn't reach on each. */}
           {/* A typed number that is another contact's number (1b item 2). */}
