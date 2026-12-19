@@ -22,6 +22,7 @@ import { Textarea } from "@/components/ui/textarea"
 import { Input } from "@/components/ui/input"
 import { EmptyState } from "@/components/ui/empty-state"
 import { ErrorBanner } from "@/components/ui/error-banner"
+import { ValidityCard } from "./validity-card"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 
 interface Gap {
@@ -112,6 +113,7 @@ export function KnowledgeSections({ days }: { days: number }) {
     <>
       <GapInbox gaps={data.gaps} onChanged={load} />
       <Suggestions onChanged={load} />
+      <ValidityCard onChanged={load} />
       <TopicHealth health={data.health} flags={data.wrong_answer_flags} />
       <EntryHealth data={data} />
       <Disagreements items={data.disagreements} />

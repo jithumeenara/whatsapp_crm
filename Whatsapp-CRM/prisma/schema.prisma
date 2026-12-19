@@ -113,6 +113,8 @@ model User {
   call_transfer_fallback        CallConfig[]                 @relation("CallTransferFallback")
   conversation_offers           ConversationOffer[]
 
+  knowledge_validity_decisions KnowledgeValiditySuggestion[] @relation("KnowledgeValidityDecidedBy")
+
   @@map("users")
 }
 
@@ -242,6 +244,7 @@ model Account {
   whatsapp_configs              WhatsAppConfig[]
   ai_config                     AiConfig?
   ai_knowledge_items            AiKnowledgeItem[]
+  knowledge_validity_suggestions KnowledgeValiditySuggestion[]
   ai_knowledge_sheet_rows       AiKnowledgeSheetRows[]
   ai_usage_events               AiUsageEvent[]
   whatsapp_message_costs        WhatsAppMessageCost[]
@@ -1883,10 +1886,39 @@ model AiKnowledgeItem {
   ai_config  AiConfig               @relation(fields: [ai_config_id], references: [id], onDelete: Cascade)
   account    Account                @relation(fields: [account_id], references: [id], onDelete: Cascade)
   sheet_rows AiKnowledgeSheetRows?
+  validity_suggestions KnowledgeValiditySuggestion[]
 
   @@index([ai_config_id, status, audience])
   @@index([account_id, kind])
   @@map("ai_knowledge_items")
+}
+
+/// An end date found in the text of a knowledge entry that has none, waiting
+/// for the owner to accept or dismiss it (migration 227). Never applied on
+/// its own. The scan and the routes use plain SQL, so a server that has not
+/// run 227 yet keeps working; this model documents the table.
+model KnowledgeValiditySuggestion {
+  id              String    @id @default(uuid()) @db.Uuid
+  account_id      String    @db.Uuid
+  item_id         String    @db.Uuid
+  suggested_until DateTime  @db.Timestamptz(6)
+  /// The sentence the date came from, at most 300 characters.
+  evidence        String
+  /// Hash of the entry text that was read, so an edited entry is read afresh.
+  content_hash    String
+  /// 'pending' | 'accepted' | 'dismissed'
+  status          String    @default("pending")
+  decided_by      String?   @db.Uuid
+  decided_at      DateTime? @db.Timestamptz(6)
+  created_at      DateTime  @default(now()) @db.Timestamptz(6)
+
+  account Account         @relation(fields: [account_id], references: [id], onDelete: Cascade)
+  item    AiKnowledgeItem @relation(fields: [item_id], references: [id], onDelete: Cascade)
+  decider User?           @relation("KnowledgeValidityDecidedBy", fields: [decided_by], references: [id], onDelete: Restrict)
+
+  @@unique([item_id, content_hash, suggested_until])
+  @@index([account_id, status])
+  @@map("knowledge_validity_suggestions")
 }
 
 /// The parsed rows of a Google Sheet knowledge entry (headers + rows,

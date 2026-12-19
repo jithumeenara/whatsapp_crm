@@ -294,7 +294,15 @@ app.prepare().then(() => {
   // then run (src/lib/automations/time-based-sweep.ts). Loaded on demand.
   // Knowledge entries ending within 7 days: one push to owners/admins per
   // entry and end date (src/lib/ai/knowledge-insights/expiry.ts). Loaded on demand.
-  const knowledgeExpiryOnce = singleFlight(() => import("./src/lib/ai/knowledge-insights/expiry").then((m) => m.runKnowledgeExpiryNotices()));
+  // Then, at most once a day, end dates written inside old entries are noted for the owner to review
+  // (validity-scan.ts); a failure there never stops the expiry notice.
+  const knowledgeExpiryOnce = singleFlight(async () => {
+    const notified = await import("./src/lib/ai/knowledge-insights/expiry").then((m) => m.runKnowledgeExpiryNotices());
+    await import("./src/lib/ai/knowledge-insights/validity-scan")
+      .then((m) => m.runValidityScanDaily())
+      .catch((err) => console.error("[knowledge-validity] daily scan failed:", err));
+    return notified;
+  });
   every(() => {
     knowledgeExpiryOnce().catch((err) => {
       console.error("[knowledge-expiry] sweep failed:", err);
