@@ -50,6 +50,51 @@ export async function recordFailure(tableId: string, publicRef: string): Promise
   }
 }
 
+export interface LockedRef {
+  publicRef: string
+  failures: number
+  /** When the 24-hour lock ends (ISO). */
+  lockedUntil: string
+}
+
+/** References of this table that are locked right now, newest lock first, at most 200. */
+export async function listLockedRefs(tableId: string): Promise<LockedRef[]> {
+  try {
+    const rows = await prisma.$queryRaw<Array<{ public_ref: string; failures: number; locked_until: Date }>>(Prisma.sql`
+      SELECT public_ref, failures::int AS failures, (window_start + interval '24 hours') AS locked_until
+      FROM form_lookup_failures
+      WHERE table_id = ${tableId}::uuid
+        AND failures >= ${MAX_FAILURES}::int
+        AND window_start > now() - interval '24 hours'
+      ORDER BY window_start DESC
+      LIMIT ${200}::int`)
+    return rows.map((r) => ({
+      publicRef: r.public_ref,
+      failures: Number(r.failures),
+      lockedUntil: new Date(r.locked_until).toISOString(),
+    }))
+  } catch (err) {
+    if (!missing(err)) console.error('[form-lookup] listing locks failed:', err instanceof Error ? err.message : err)
+    return []
+  }
+}
+
+/**
+ * Lift the lock on one reference. The row only holds the wrong-try count,
+ * so removing it is the whole job. Atomic; true if a row was removed.
+ */
+export async function unlockRef(tableId: string, publicRef: string): Promise<boolean> {
+  try {
+    const n = await prisma.$executeRaw(Prisma.sql`
+      DELETE FROM form_lookup_failures
+      WHERE table_id = ${tableId}::uuid AND public_ref = ${publicRef}`)
+    return n > 0
+  } catch (err) {
+    if (!missing(err)) console.error('[form-lookup] unlock failed:', err instanceof Error ? err.message : err)
+    return false
+  }
+}
+
 /** Remove rows untouched for 7 days (the lock window is 24 hours, so nothing that still counts is removed). Returns how many went. */
 export async function purgeOldLookupFailures(): Promise<number> {
   try {

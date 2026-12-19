@@ -30,6 +30,7 @@ import type { FormSource } from "@/lib/data-store/form-logic"
 import { FormBrandEditor, type LogoPreview } from "./form-brand-editor"
 import { FormRuleEditor, type EarlierQuestion } from "./form-rule-editor"
 import { SortableList, DragHandle } from "./sortable-list"
+import { LockedRefs } from "./form-locked-refs"
 import { ConfirmPageSettings, ConfirmSettings, GroupSettings, useApprovedTemplates, type QuestionLite } from "./form-group-settings"
 
 const DISPLAY_OPTIONS: [ChoiceDisplay | "auto", string][] = [
@@ -648,6 +649,7 @@ export function PublicFormPanel({
               findUrl={url ? `${url}/find` : null}
               onChange={(confirm_page) => patch({ confirm_page })}
             />
+            <LockedRefs tableId={tableId} />
           </PanelSection>
 
           <PanelSection title="WhatsApp confirmation" hint="Optional — sent with your approved template once the form is saved.">
