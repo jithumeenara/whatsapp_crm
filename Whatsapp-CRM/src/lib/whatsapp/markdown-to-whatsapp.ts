@@ -37,6 +37,9 @@ export function markdownToWhatsApp(text: string): string {
   // two adjacent WhatsApp bold markers.
   out = out.replace(/\*\*(\S(?:[^*]*\S)?)\*\*/g, '*$1*')
   out = out.replace(/__(\S(?:[^_]*\S)?)__/g, '*$1*')
+  // Whatever "**" is left was never closed ("**Would you like to book?",
+  // Hospital 2026-12-19) and would reach the phone as two stars.
+  out = out.replace(/\*{2,}/g, '')
 
   // "`code`" -> "code" — WhatsApp only has ```block``` monospace, no
   // inline marker; a stray backtick reads as more broken than just

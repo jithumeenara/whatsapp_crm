@@ -20,6 +20,7 @@ import { HandoverConsentSetting } from './handover-consent-setting';
 import { ImageReadingSetting } from './image-reading-setting';
 import { RerankSetting } from './rerank-setting';
 import { MemorySetting } from './memory-setting';
+import { StyleChecksSetting } from './style-setting';
 import { TelegramAlertSetting } from './telegram-alert-setting';
 import { HandoffAlertStatus } from './handoff-alert-status';
 import { AlertTemplateFields } from '@/components/settings/alert-template-fields';
@@ -545,6 +546,9 @@ export function AdvancedFeatures(props: AdvancedFeaturesProps) {
 
               {/* What the customer already said, so it is never asked twice. */}
               <MemorySetting />
+
+              {/* One question, the customer's script, no hello mid-chat. */}
+              <StyleChecksSetting />
 
               <div className="flex items-start justify-between gap-4 rounded-2xl bg-[#F7F8FC] p-3.5 ring-1 ring-slate-200/70">
                 <div className="min-w-0">

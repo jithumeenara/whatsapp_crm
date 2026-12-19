@@ -529,15 +529,24 @@ async function runAutoReply(args: AutoReplyArgs): Promise<AutoReplyOutcome> {
 
   // What this chat already established — given to the reply only when the
   // account's memory is "act" (conversation-memory-store.ts).
-  const memory = await import('./conversation-memory-store')
-    .then((m) => m.memoryForReply(args.accountId, args.conversationId))
-    .catch(() => null)
+  // …and whether this message starts a conversation or a business day
+  // (greet once), plus the account's style checks (reply-style.ts).
+  const [memory, style] = await Promise.all([
+    import('./conversation-memory-store')
+      .then((m) => m.memoryForReply(args.accountId, args.conversationId))
+      .catch(() => null),
+    import('./reply-style-store')
+      .then((m) => m.replyStyleFor(args.accountId, args.conversationId))
+      .catch(() => null),
+  ])
 
   const startedAt = Date.now()
   let turn: Awaited<ReturnType<typeof runCustomerTurn>>
   try {
     turn = await runCustomerTurn({
       memory,
+      newSession: style?.newSession,
+      styleChecks: style?.checks,
       stepInstruction: waitingFor
         ? `A registration from the customer's own photo is already under way and is waiting for ${waitingFor}. Answer what they asked in a sentence or two. Do not take, submit or change a registration yourself. Then ask them to carry on with the options or the summary already sent to them.`
         : null,

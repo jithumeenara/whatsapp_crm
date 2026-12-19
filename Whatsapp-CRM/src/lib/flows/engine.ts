@@ -66,7 +66,8 @@ import { buildReplyMeta, recordReplyMeta } from "@/lib/ai/reply-sources";
 import { GROUNDING_RULES, LONG_LIST_RULES, enforceGroundedList } from "@/lib/ai/list-grounding";
 import { historyTurns, TEAM_MEMBER_RULE, type HistoryTurn } from "@/lib/ai/history";
 import { fenceCustomerContext } from "@/lib/ai/prompt-fence";
-import { AWAITING_HUMAN_RULES, UNASKED_PROMISE_RULE, UPCOMING_RULES, businessNowBlock } from "@/lib/ai/reply-rules";
+import { ANSWER_FIRST_RULE, AWAITING_HUMAN_RULES, UNASKED_PROMISE_RULE, UPCOMING_RULES, businessNowBlock } from "@/lib/ai/reply-rules";
+import { greetingBlock, partOfDay, styleCorrection, styleIssues } from "@/lib/ai/reply-style";
 import { askAgainCorrection, asksForKnown, memoryPromptBlock } from "@/lib/ai/conversation-memory";
 import { recordAiUsage } from "@/lib/ai/usage";
 import { aiBudgetState, BUDGET_HANDOVER_NOTE } from "@/lib/ai/budget";
@@ -2108,7 +2109,7 @@ async function advanceFromNodeKey(
         // the same "already passed to a colleague" rule as the assistant's
         // own replies (auto-reply.ts, awaitingHuman). Plus the persona of
         // this WhatsApp number and the language the customer chose.
-        const [awaitingHuman, numberPersona, chosenLanguage, memory] = await Promise.all([
+        const [awaitingHuman, numberPersona, chosenLanguage, memory, style] = await Promise.all([
           replyConversation?.status === "pending" && run.conversation_id
             ? prisma.message
                 .findFirst({
@@ -2130,6 +2131,10 @@ async function advanceFromNodeKey(
           // What this chat already established (memory "act" only).
           import("@/lib/ai/conversation-memory-store")
             .then((m) => m.memoryForReply(run.account_id, run.conversation_id))
+            .catch(() => null),
+          // Greet once per conversation or business day; the style checks.
+          import("@/lib/ai/reply-style-store")
+            .then((m) => m.replyStyleFor(run.account_id, run.conversation_id))
             .catch(() => null),
         ]);
         const nowBlock = businessNowBlock(companyProfile?.timezone?.trim() || "Asia/Kolkata");
@@ -2227,6 +2232,10 @@ async function advanceFromNodeKey(
         // prompt (history.ts, reply-rules.ts).
         promptParts.push(TEAM_MEMBER_RULE);
         promptParts.push(UNASKED_PROMISE_RULE);
+        // Answer first, then one question; greet only when a conversation or
+        // a business day begins (reply-rules.ts, reply-style.ts).
+        promptParts.push(ANSWER_FIRST_RULE);
+        if (style) promptParts.push(greetingBlock({ newSession: style.newSession, part: partOfDay(new Date(), companyProfile?.timezone?.trim() || "Asia/Kolkata") }));
         // Appended last so it is the most recent instruction the model
         // reads, and applies regardless of what the account wrote above.
         promptParts.push(WHATSAPP_REPLY_STYLE);
@@ -2395,6 +2404,30 @@ async function advanceFromNodeKey(
               }
             } catch (err) {
               console.error("[flow-engine] ask-again retry failed:", err instanceof Error ? err.message : err);
+            }
+          }
+          // Several questions, another script, or hello again mid-chat
+          // (reply-style.ts): "observe" logs, "act" redoes once and keeps the
+          // second only if it has fewer such problems and passes the checks.
+          const styleCtx = { customerMessage: lastUserMessage, newSession: style?.newSession ?? true, fixedLanguage: Boolean(aiConfig.reply_language) };
+          const styleFound = style && style.checks !== "off" && reply && !aiResult.handedToChatbot ? styleIssues(reply, styleCtx) : [];
+          if (styleFound.length > 0 && style?.checks === "observe") {
+            console.log(`[reply-style] would redo (${styleFound.join(",")}) account=${run.account_id}`);
+          } else if (styleFound.length > 0) {
+            try {
+              const second = await regenerateReply(styleCorrection(styleFound));
+              const secondCheck = second.trim() ? checkReply(second) : null;
+              if (
+                second.trim() &&
+                styleIssues(second, styleCtx).length < styleFound.length &&
+                (!secondCheck || secondCheck.ok) &&
+                (!memory || asksForKnown(second, memory).length === 0)
+              ) {
+                reply = second;
+                validation = secondCheck;
+              }
+            } catch (err) {
+              console.error("[flow-engine] style retry failed:", err instanceof Error ? err.message : err);
             }
           }
           if (validation && !validation.ok) {

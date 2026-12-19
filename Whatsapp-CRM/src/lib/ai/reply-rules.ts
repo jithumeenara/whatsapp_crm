@@ -38,6 +38,18 @@ export const AWAITING_HUMAN_RULES = [
 ].join(' ')
 
 /**
+ * Answer first, then at most one question (plan S3). Hospital, 2026-12-19:
+ * "I have a bad headache, what should I do?" took three replies of
+ * questions before the customer heard which doctor to see.
+ */
+export const ANSWER_FIRST_RULE = [
+  'ANSWER FIRST:',
+  '- If the customer asked something, your first sentence answers it — or says plainly that you will find out. Do not open by repeating what they said.',
+  '- Anything you need to ask comes after the answer: one question, the one that matters most for the next step.',
+  '- If something they said could be urgent or unsafe, ask about that first.',
+].join('\n')
+
+/**
  * No "a representative will contact you" tacked onto an answer.
  *
  * Hospital, 2026-12-19: "which orthopaedic doctors are there?" got the list

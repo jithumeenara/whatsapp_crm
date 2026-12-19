@@ -36,6 +36,10 @@ const PATTERNS: RegExp[] = [
   // "വിളിക്കുന്നതാണ്" (Hospital reply, 2026-12-19). "ബന്ധപ്പെടാം" /
   // "വിളിക്കാവുന്നതാണ്" (you can contact us) are not promises.
   /(?:ബന്ധപ്പെടു|വിളിക്കു|മറുപടി നൽകു)ന്നതാ(?:യിരിക്കും|ണ്)/,
+  // Details "passed to the team" (Hospital, 2026-12-19): "Team-ലേക്ക്
+  // വിവരങ്ങൾ കൈമാറാം", "ടീമിന് കൈമാറിയിട്ടുണ്ട്", "ടീമിനെ അറിയിക്കാം",
+  // "team-nu kaimaaram". The team now owes a follow-up.
+  /(?:ടീ[മം]|team)[^.!?\n]{0,40}?(?:കൈമാറ(?:ാം|ും|ുന്നതാണ്|ിയിട്ടുണ്ട്|ി)|അറിയിക്ക(?:ാം|ും|ുന്നതാണ്)|kaimaa?r(?:aa?m|um|ittund)|ariyikk(?:aa?m|um))/i,
   // Manglish: "bandhappedum", "vilikkum", "contact cheyyum", "call cheyyum".
   /\b(?:bandhappedum|bandhapedum|vilikkum|(?:contact|call)\s+cheyyum)\b/i,
 ]

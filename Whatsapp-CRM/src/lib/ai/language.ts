@@ -55,6 +55,13 @@ const MANGLISH_MARKERS = [
   'sheriyaano', 'kittumo', 'kittum', 'thanks', 'chetta', 'chechi',
 ]
 
+/** The first non-Latin script found in the text, with its letter test;
+ *  null for Latin-only or empty text (reply-style.ts). */
+export function scriptOf(text: string): { name: string; test: RegExp } | null {
+  const s = SCRIPTS.find((x) => x.test.test(text || ''))
+  return s ? { name: s.name, test: s.test } : null
+}
+
 export type LanguageSignal = {
   /** Script detected from Unicode ranges, when the text has one. */
   script: string | null

@@ -17,7 +17,8 @@
 import { personaForConversation } from '@/lib/whatsapp/number-settings'
 import { teamHoursNow, teamHoursPromptBlock } from './team-hours'
 import { loadCompanyProfile, formatCompanyBlock } from './company-profile'
-import { AWAITING_HUMAN_RULES, UNASKED_PROMISE_RULE, UPCOMING_RULES, businessNowBlock } from './reply-rules'
+import { ANSWER_FIRST_RULE, AWAITING_HUMAN_RULES, UNASKED_PROMISE_RULE, UPCOMING_RULES, businessNowBlock } from './reply-rules'
+import { greetingBlock, partOfDay, styleCorrection, styleIssues, type StyleMode } from './reply-style'
 import { askAgainCorrection, asksForKnown, memoryPromptBlock, type ConversationMemory } from './conversation-memory'
 import { buildCustomerContext } from './customer-context'
 import { loadKnowledge } from './knowledge-store'
@@ -251,6 +252,9 @@ export async function buildCustomerSystemPrompt(args: {
   numberPersona?: string | null
   /** What this conversation already established, when memory is "act". */
   memory?: ConversationMemory | null
+  /** True when this message starts a conversation or a business day
+   *  (reply-style.ts isNewSession); undefined leaves greetings alone. */
+  newSession?: boolean
   /** Already in flight, or already resolved, from `loadPromptSources`.
    *  Omit and this loads them itself, which is what every caller that
    *  isn't racing a customer's patience should do. */
@@ -427,6 +431,10 @@ ${args.numberPersona.trim().slice(0, 1000)}` : ''
   stable.push(TEAM_MEMBER_RULE)
   // No "a colleague will contact you" tacked onto an answer (reply-rules.ts).
   stable.push(UNASKED_PROMISE_RULE)
+  // Answer first, then one question (reply-rules.ts, plan S3).
+  stable.push(ANSWER_FIRST_RULE)
+  // Greet only when a conversation or a business day begins (reply-style.ts).
+  if (typeof args.newSession === 'boolean') parts.push(greetingBlock({ newSession: args.newSession, part: partOfDay(new Date(), timezone) }))
 
   stable.push(WHATSAPP_REPLY_STYLE)
 
@@ -730,6 +738,10 @@ export async function runCustomerTurn(args: {
   /** What this conversation already established (memory "act" only):
    *  given to the model, and a draft asking for it again is redone once. */
   memory?: ConversationMemory | null
+  /** This message starts a conversation or a business day (greet once). */
+  newSession?: boolean
+  /** The account's style checks (reply-style.ts): off, observe (log) or act (redo once). */
+  styleChecks?: StyleMode
 }): Promise<CustomerTurnResult> {
   const startedAt = Date.now()
   const history = args.conversationHistory ?? []
@@ -935,6 +947,7 @@ export async function runCustomerTurn(args: {
     stepInstruction: args.stepInstruction ?? null,
     numberPersona: args.conversationId ? await personaForConversation(args.accountId, args.conversationId) : null,
     memory: args.memory ?? null,
+    newSession: args.newSession,
   })
 
   // A provider refusal is a handoff, not an exception for the caller to
@@ -1096,6 +1109,36 @@ export async function runCustomerTurn(args: {
       console.error('[customer-pipeline] ask-again retry failed:', err instanceof Error ? err.message : err)
     }
     timings.generation += Date.now() - againStartedAt
+  }
+
+  // Several questions at once, another script, or hello again mid-chat
+  // (reply-style.ts). "observe" logs it; "act" writes the reply once more and
+  // keeps the second only if it has fewer such problems and passes every
+  // other check.
+  const styleCtx = { customerMessage: args.customerMessage, newSession: args.newSession ?? true, fixedLanguage: Boolean(args.aiConfig.reply_language) }
+  const styleFound = args.styleChecks && args.styleChecks !== 'off' && reply && !generated.handedToChatbot && !args.formSubmission && !args.image
+    ? styleIssues(reply, styleCtx)
+    : []
+  if (styleFound.length > 0 && args.styleChecks === 'observe') {
+    console.log(`[reply-style] would redo (${styleFound.join(',')}) account=${args.accountId}`)
+  } else if (styleFound.length > 0) {
+    const styleStartedAt = Date.now()
+    try {
+      const second = await regenerateReply(styleCorrection(styleFound))
+      const secondCheck = second.trim() ? checkReply(second) : null
+      if (
+        second.trim() &&
+        styleIssues(second, styleCtx).length < styleFound.length &&
+        (!secondCheck || secondCheck.ok) &&
+        (!args.memory || asksForKnown(second, args.memory).length === 0)
+      ) {
+        reply = second
+        validation = secondCheck
+      }
+    } catch (err) {
+      console.error('[customer-pipeline] style retry failed:', err instanceof Error ? err.message : err)
+    }
+    timings.generation += Date.now() - styleStartedAt
   }
 
   return {
