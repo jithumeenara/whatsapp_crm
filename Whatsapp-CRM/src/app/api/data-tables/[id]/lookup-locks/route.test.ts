@@ -94,8 +94,17 @@ describe('locked references of the find-your-confirmation page', () => {
     expect(h.executed).toHaveLength(1)
     const { text, values } = sqlOf(h.executed[0] as unknown[])
     expect(text).toMatch(/DELETE FROM form_lookup_failures\s+WHERE table_id = [\s\S]*AND public_ref = /)
-    expect(values).toEqual([T, 'AAAA-BBBB-CCCC'])
+    // Only a reference locked right now is removed: an unlock never hands out fresh tries.
+    expect(text).toMatch(/AND failures >= [\s\S]*AND window_start > now\(\) - interval '24 hours'/)
+    expect(values).toEqual([T, 'AAAA-BBBB-CCCC', 10])
     expect(h.audits).toHaveLength(1)
+  })
+
+  it('accepts a loosely typed reference and unlocks the stored form', async () => {
+    const res = await post({ ref: 'aaaa bbbb cccc' })
+    expect(res.status).toBe(200)
+    const { values } = sqlOf(h.executed[0] as unknown[])
+    expect(values).toEqual([T, 'AAAA-BBBB-CCCC', 10])
   })
 
   it('does not audit when nothing was locked', async () => {

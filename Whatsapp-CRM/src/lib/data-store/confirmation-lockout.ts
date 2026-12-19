@@ -82,12 +82,16 @@ export async function listLockedRefs(tableId: string): Promise<LockedRef[]> {
 /**
  * Lift the lock on one reference. The row only holds the wrong-try count,
  * so removing it is the whole job. Atomic; true if a row was removed.
+ * Only a reference that is locked right now is touched: a count still
+ * below the limit is left alone, so an unlock never hands out fresh tries.
  */
 export async function unlockRef(tableId: string, publicRef: string): Promise<boolean> {
   try {
     const n = await prisma.$executeRaw(Prisma.sql`
       DELETE FROM form_lookup_failures
-      WHERE table_id = ${tableId}::uuid AND public_ref = ${publicRef}`)
+      WHERE table_id = ${tableId}::uuid AND public_ref = ${publicRef}
+        AND failures >= ${MAX_FAILURES}::int
+        AND window_start > now() - interval '24 hours'`)
     return n > 0
   } catch (err) {
     if (!missing(err)) console.error('[form-lookup] unlock failed:', err instanceof Error ? err.message : err)

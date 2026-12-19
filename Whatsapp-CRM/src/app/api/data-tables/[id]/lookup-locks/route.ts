@@ -3,6 +3,7 @@ import { prisma } from '@/lib/db'
 import { requireRole, toErrorResponse } from '@/lib/auth/account'
 import { audit, auditCtx } from '@/lib/audit'
 import { listLockedRefs, unlockRef } from '@/lib/data-store/confirmation-lockout'
+import { refFromInput } from '@/lib/data-store/confirmation-lookup'
 
 /**
  * References locked out of the public "find your confirmation" page after
@@ -40,10 +41,12 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     if (!table) return NextResponse.json({ error: 'Table not found.' }, { status: 404 })
 
     const body = (await req.json().catch(() => null)) as { ref?: unknown } | null
-    const ref = body && typeof body === 'object' && typeof body.ref === 'string' ? body.ref.trim() : ''
-    if (ref.length < 1 || ref.length > 40) {
+    const typed = body && typeof body === 'object' && typeof body.ref === 'string' ? body.ref.trim() : ''
+    if (typed.length < 1 || typed.length > 40) {
       return NextResponse.json({ error: 'Send the reference to unlock (up to 40 characters).' }, { status: 400 })
     }
+    // The stored form ("XXXX-XXXX-XXXX") when it was typed loosely, as the public page forgives; else exactly as sent.
+    const ref = refFromInput(typed) ?? typed
 
     const removed = await unlockRef(table.id, ref)
     if (removed) {
