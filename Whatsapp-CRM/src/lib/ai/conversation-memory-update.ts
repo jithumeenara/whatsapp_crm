@@ -19,6 +19,7 @@ import { playbookFor } from './playbook-store'
 import { playbookKeys } from './playbook'
 import { STAGES, STAGE_PROMPT, SIGNALS, decideStage } from './temperature'
 import { applyStageToLead, loadStage, saveStage, temperatureSettingsFor } from './temperature-store'
+import { NEXT_ACTIONS, NEXT_STEP_PROMPT, decideNextStep } from './next-step'
 
 export const MEMORY_MODEL = 'gemini-3.5-flash-lite'
 /** Messages read each time: the earlier part lives on in the memory itself. */
@@ -73,8 +74,26 @@ export const MEMORY_SCHEMA_WITH_STAGE: ResponseSchema = {
   },
 }
 
+/** With the next-step suggestion on (S6), the same call also proposes it. */
+export function memorySchemaFor(withStage: boolean, withNextStep: boolean): ResponseSchema {
+  const base = withStage ? MEMORY_SCHEMA_WITH_STAGE : MEMORY_SCHEMA
+  if (!withNextStep) return base
+  return {
+    ...base,
+    properties: {
+      ...base.properties,
+      next_step: {
+        type: SchemaType.OBJECT,
+        nullable: true,
+        properties: { action: { type: SchemaType.STRING, format: 'enum', enum: [...NEXT_ACTIONS] }, reason: STR },
+        required: ['action'],
+      },
+    },
+  }
+}
+
 /** The model's instructions plus the fenced conversation. Pure. */
-export function buildMemoryPrompt(previous: ConversationMemory, transcript: readonly TranscriptLine[], keys: readonly string[] = [], withStage = false): string {
+export function buildMemoryPrompt(previous: ConversationMemory, transcript: readonly TranscriptLine[], keys: readonly string[] = [], withStage = false, withNextStep = false): string {
   const chat = transcript.map((l) => `${l.from === 'customer' ? 'CUSTOMER' : 'BUSINESS'}: ${l.text}`).join('\n')
   return [
     'You keep the notes for one customer conversation with a business. Update the notes from the conversation below and return them as JSON.',
@@ -86,6 +105,7 @@ export function buildMemoryPrompt(previous: ConversationMemory, transcript: read
     '- open_action: what is waiting to happen next (null if nothing).',
     '- summary: two sentences on the conversation so far, in English.',
     ...(withStage ? [STAGE_PROMPT] : []),
+    ...(withNextStep ? [NEXT_STEP_PROMPT] : []),
     '- Keep earlier notes unless the customer corrected them.',
     'The notes so far:',
     JSON.stringify(previous),
@@ -93,7 +113,7 @@ export function buildMemoryPrompt(previous: ConversationMemory, transcript: read
   ].join('\n')
 }
 
-async function transcriptFor(conversationId: string): Promise<{ lines: TranscriptLine[]; newest: Date | null }> {
+async function transcriptFor(conversationId: string): Promise<{ lines: TranscriptLine[]; newest: Date | null; lastCustomerAt: Date | null }> {
   const rows = await prisma.message.findMany({
     where: { conversation_id: conversationId, sender_type: { in: ['customer', 'agent', 'bot'] }, content_text: { not: null } },
     orderBy: { created_at: 'desc' },
@@ -107,7 +127,8 @@ async function transcriptFor(conversationId: string): Promise<{ lines: Transcrip
       text: maskSensitiveNumbers((r.content_text ?? '').replace(/\s+/g, ' ').trim()).slice(0, MAX_CHARS),
     }))
     .filter((l) => l.text)
-  return { lines, newest: rows.length ? rows[rows.length - 1].created_at : null }
+  const lastCustomer = rows.filter((r) => r.sender_type === 'customer').pop()
+  return { lines, newest: rows.length ? rows[rows.length - 1].created_at : null, lastCustomerAt: lastCustomer?.created_at ?? null }
 }
 
 const inFlight = new Set<string>()
@@ -127,7 +148,7 @@ export async function refreshConversationMemory(args: { accountId: string; conve
       const { apiKey } = geminiCredentials({ provider_keys: cfg?.provider_keys ?? null })
       if (!apiKey) return 'no_key'
 
-      const [{ lines, newest }, stored, playbook] = await Promise.all([
+      const [{ lines, newest, lastCustomerAt }, stored, playbook] = await Promise.all([
         transcriptFor(conversationId),
         loadMemory(accountId, conversationId),
         // The playbook's keys (S4), so a detail it asks for is stored under its key.
@@ -136,6 +157,10 @@ export async function refreshConversationMemory(args: { accountId: string; conve
       // Lead temperature (S5) rides on this call: no second model call.
       const temperature = await temperatureSettingsFor(accountId)
       const withStage = temperature.mode !== 'off'
+      // The next-step suggestion (S6) rides on it too.
+      // Loaded only when needed, like the rest of this background job.
+      const nextStepStore = await import('./next-step-store').catch(() => null)
+      const withNextStep = nextStepStore ? (await nextStepStore.nextStepSettingsFor(accountId)).mode !== 'off' : false
       if (!newest || !lines.some((l) => l.from === 'customer')) return 'empty'
       const previous = stored?.memory ?? EMPTY_MEMORY
 
@@ -144,10 +169,10 @@ export async function refreshConversationMemory(args: { accountId: string; conve
         apiKey,
         model: MEMORY_MODEL,
         // The playbook keys go in either way; the stage rules only when temperature is on.
-        contents: withStage
-          ? buildMemoryPrompt(previous, lines, playbookKeys(playbook), true)
+        contents: withStage || withNextStep
+          ? buildMemoryPrompt(previous, lines, playbookKeys(playbook), withStage, withNextStep)
           : buildMemoryPrompt(previous, lines, playbookKeys(playbook)),
-        responseSchema: withStage ? MEMORY_SCHEMA_WITH_STAGE : MEMORY_SCHEMA,
+        responseSchema: memorySchemaFor(withStage, withNextStep),
         temperature: 0,
         maxOutputTokens: 1500,
         timeoutMs: TIMEOUT_MS,
@@ -170,14 +195,29 @@ export async function refreshConversationMemory(args: { accountId: string; conve
       const customerTexts = lines.filter((l) => l.from === 'customer').map((l) => l.text)
       const memory = normalizeMemory(parsed, { customerTexts, previous })
       await saveMemory({ accountId, conversationId, memory, lastMessageAt: newest })
+      const storedStage = withStage || withNextStep ? await loadStage(accountId, conversationId) : null
+      let reading = storedStage
       if (withStage) {
         const rawStage = parsed && typeof parsed === 'object' ? (parsed as { stage?: { value?: unknown } | null }).stage : null
         const proposal = rawStage ? { ...rawStage, stage: rawStage.value } : null
-        let reading = decideStage(proposal, { customerTexts, memory, previous: await loadStage(accountId, conversationId) })
-        if (reading) {
-          if (temperature.mode === 'act') reading = await applyStageToLead({ accountId, conversationId, reading })
+        const fresh = decideStage(proposal, { customerTexts, memory, previous: storedStage })
+        if (fresh) {
+          reading = temperature.mode === 'act' ? await applyStageToLead({ accountId, conversationId, reading: fresh }) : fresh
           await saveStage(accountId, conversationId, reading)
         }
+      }
+      if (withNextStep && nextStepStore) {
+        // Checked in code against memory, the playbook, the stage and the hours.
+        const [{ customerHoursState }, { customerHoursFor }] = await Promise.all([import('./customer-hours'), import('./customer-hours-store')])
+        const hours = customerHoursState(await customerHoursFor(accountId).catch(() => null))
+        const step = decideNextStep(parsed && typeof parsed === 'object' ? (parsed as { next_step?: unknown }).next_step : null, {
+          memory,
+          playbook,
+          stage: reading,
+          closedUntil: hours?.closedRestOfToday ? hours.next ?? 'the next working day' : null,
+          lastCustomerAt,
+        })
+        if (step) await nextStepStore.saveNextStep(accountId, conversationId, step)
       }
       return 'saved'
     } finally {

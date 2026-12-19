@@ -73,7 +73,21 @@ export function greetingBlock(args: { newSession: boolean; part: PartOfDay }): s
 
 // ── Checks on the written reply ───────────────────────────────────────
 
-export type StyleIssue = 'many_questions' | 'wrong_script' | 'greeted_again'
+export type StyleIssue = 'many_questions' | 'wrong_script' | 'greeted_again' | 'today_when_closed'
+
+// "today" and agreeing to come or book, in English, Manglish and Malayalam;
+// and the words of a reply that already says it is closed or offers later.
+const TODAY = /\b(?:today|tonight|innu|innuthanne|innu\s*thanne)\b|ഇന്ന്|ഇന്നു/iu
+const AGREE =
+  /\b(?:come|visit|book(?:ed|ing)?|appointment|see\s+you|welcome|consult(?:ation)?|varaam|varoo|vannolu|vannolum|consult\s+cheyyaam|kaanaam)\b|വരാം|വരൂ|വന്നോളൂ|വന്നോളു|ബുക്ക്|അപ്പോയിന്റ്|കാണാൻ|കാണാം/iu
+const NOT_TODAY =
+  /\b(?:closed?|not\s+today|tomorrow|naale|nale|opens?\s+(?:again|at|on|tomorrow)|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b|നാളെ|അടച്ചു|അടച്ചിരിക്കും|ഇന്ന്\s*(?:ഇല്ല|പറ്റില്ല|സാധിക്കില്ല)|തിങ്കൾ|ചൊവ്വ|ബുധൻ|വ്യാഴം|വെള്ളി|ശനി|ഞായർ/iu
+
+/** A reply that agrees to a visit or appointment "today" while the business
+ *  is closed for the rest of the day (customer-hours.ts). */
+function agreesToToday(reply: string): boolean {
+  return TODAY.test(reply) && AGREE.test(reply) && !NOT_TODAY.test(reply)
+}
 
 function questionCount(text: string): number {
   return text
@@ -94,7 +108,10 @@ function scriptShare(text: string, test: RegExp): number {
   return own + latin === 0 ? 1 : own / (own + latin)
 }
 
-export function styleIssues(reply: string, ctx: { customerMessage: string; newSession: boolean; fixedLanguage?: boolean }): StyleIssue[] {
+export function styleIssues(
+  reply: string,
+  ctx: { customerMessage: string; newSession: boolean; fixedLanguage?: boolean; closedUntil?: string | null },
+): StyleIssue[] {
   const issues: StyleIssue[] = []
   if (!reply.trim()) return issues
   if (questionCount(reply) > 1) issues.push('many_questions')
@@ -103,13 +120,18 @@ export function styleIssues(reply: string, ctx: { customerMessage: string; newSe
     if (script && script.name !== 'Latin' && scriptShare(reply, script.test) < 0.3) issues.push('wrong_script')
   }
   if (!ctx.newSession && GREETING_START.test(reply)) issues.push('greeted_again')
+  // Closed for the rest of today (S6): never agree to today.
+  if (ctx.closedUntil && agreesToToday(reply)) issues.push('today_when_closed')
   return issues
 }
 
-export function styleCorrection(issues: readonly StyleIssue[]): string {
+export function styleCorrection(issues: readonly StyleIssue[], ctx: { closedUntil?: string | null } = {}): string {
   const lines = ['CORRECTION — write the reply again, same content, fixing:']
   if (issues.includes('many_questions')) lines.push('- It asked more than one question. Answer first, then ask only the one most important question.')
   if (issues.includes('wrong_script')) lines.push("- It was not in the customer's language and script. Reply in the language and script of their latest message.")
   if (issues.includes('greeted_again')) lines.push('- It greeted them again in the middle of the conversation. Do not greet; start with the answer.')
+  if (issues.includes('today_when_closed')) {
+    lines.push(`- It agreed to today, but the business is closed for the rest of today (opens again ${ctx.closedUntil ?? 'on the next working day'}). Say it is closed today and offer that time instead.`)
+  }
   return lines.join('\n')
 }

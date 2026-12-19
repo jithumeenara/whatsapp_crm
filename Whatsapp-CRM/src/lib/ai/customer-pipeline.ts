@@ -22,6 +22,9 @@ import { greetingBlock, partOfDay, styleCorrection, styleIssues, type StyleMode 
 import { askAgainCorrection, asksForKnown, memoryPromptBlock, type ConversationMemory } from './conversation-memory'
 import { playbookPromptBlock, playbookTurnBlock, type Playbook } from './playbook'
 import { playbookFor } from './playbook-store'
+import { customerHoursBlock, customerHoursState } from './customer-hours'
+import { customerHoursFor } from './customer-hours-store'
+import { nextStepBlock, type NextStep } from './next-step'
 import { buildCustomerContext } from './customer-context'
 import { loadKnowledge } from './knowledge-store'
 import { selectRelevantContext, formatKnowledgeBlock, type SelectedContext } from './knowledge'
@@ -89,6 +92,8 @@ export interface CustomerAiConfig {
 
 export interface PromptAssembly {
   systemPrompt: string
+  /** Closed for the rest of today: when it opens next (customer-hours.ts, S6); null otherwise. */
+  closedUntil?: string | null
   knowledgeBlock: string
   companyBlock: string
   /** Today's date and the business's zone, so the model can resolve
@@ -123,6 +128,8 @@ export interface PromptSources {
   preferredLanguage?: string | null
   /** The account's industry playbook when switched on (playbook.ts, S4). */
   playbook?: Playbook | null
+  /** Closed for the rest of today: when it opens next (S6); null when open or no hours set. */
+  closedUntil?: string | null
 }
 
 /**
@@ -155,7 +162,7 @@ export async function loadPromptSources(args: {
    *  told to take their name and number before registering anybody. */
   anonymousVisitor?: boolean
 }): Promise<PromptSources> {
-  const [companyProfile, customerContext, toolInstruction, accuracyRules, chosen, team, playbook] = await Promise.all([
+  const [companyProfile, customerContext, toolInstruction, accuracyRules, chosen, team, playbook, customerHours] = await Promise.all([
     loadCompanyProfile(args.accountId).catch(() => null),
     args.aiConfig.customer_context_enabled && args.contactId
       ? buildCustomerContext({
@@ -180,6 +187,8 @@ export async function loadPromptSources(args: {
     teamHoursNow(args.accountId).catch(() => null),
     // How this business wants an enquiry moved forward (S4); null when off.
     playbookFor(args.accountId).catch(() => null),
+    // When the business sees customers (OP, showroom, classes) — S6.
+    customerHoursFor(args.accountId).catch(() => null),
   ])
   // Instagram/Messenger customer with no number: a link to continue on the
   // business's WhatsApp (cached per account, so usually no Meta call). It
@@ -207,12 +216,15 @@ export async function loadPromptSources(args: {
   const timezone = companyProfile?.timezone?.trim() || 'Asia/Kolkata'
   const nowBlock = businessNowBlock(timezone)
   const teamBlock = team ? teamHoursPromptBlock(team) : ''
+  const hoursState = customerHoursState(customerHours)
+  const hoursBlock = hoursState ? customerHoursBlock(hoursState) : ''
 
   return {
     companyBlock: formatCompanyBlock(companyProfile, 'customer') || '',
     customerContext,
     toolInstruction: args.anonymousVisitor && toolInstruction ? `${toolInstruction}\n\n${anonymousInstruction(args.currentChannel, whatsappLink)}` : toolInstruction,
-    nowBlock: [nowBlock, teamBlock].filter(Boolean).join('\n\n'),
+    nowBlock: [nowBlock, teamBlock, hoursBlock].filter(Boolean).join('\n\n'),
+    closedUntil: hoursState?.closedRestOfToday ? hoursState.next ?? 'the next working day' : null,
     timezone,
     accuracyRules,
     preferredLanguage: chosen?.preferred_language?.trim() || null,
@@ -259,6 +271,8 @@ export async function buildCustomerSystemPrompt(args: {
   numberPersona?: string | null
   /** What this conversation already established, when memory is "act". */
   memory?: ConversationMemory | null
+  /** The checked next step for this chat (next-step.ts, "act" only). */
+  nextStep?: NextStep | null
   /** True when this message starts a conversation or a business day
    *  (reply-style.ts isNewSession); undefined leaves greetings alone. */
   newSession?: boolean
@@ -270,7 +284,7 @@ export async function buildCustomerSystemPrompt(args: {
   const { aiConfig } = args
   const knowledgeBlock = formatKnowledgeBlock(args.selected)
 
-  const { companyBlock, customerContext, toolInstruction, nowBlock, timezone, accuracyRules, preferredLanguage, playbook } = await (args.sources ??
+  const { companyBlock, customerContext, toolInstruction, nowBlock, timezone, accuracyRules, preferredLanguage, playbook, closedUntil } = await (args.sources ??
     loadPromptSources({
       aiConfig,
       accountId: args.accountId,
@@ -303,7 +317,9 @@ ${args.numberPersona.trim().slice(0, 1000)}` : ''
   // "act" only) — after who the customer is, before the knowledge.
   const memoryBlock = args.memory ? memoryPromptBlock(args.memory) : ''
   const playbookTurn = playbook ? playbookTurnBlock(playbook, args.memory) : ''
-  const parts: string[] = [personaBlock, nowBlock, fenceCustomerContext(customerContext), memoryBlock, playbookTurn, knowledgeBlock].filter((p) => Boolean(p && p.trim()))
+  // The next step checked in code (S6, "act" only) — after what is still to find out.
+  const nextStepTurn = args.nextStep ? nextStepBlock(args.nextStep) : ''
+  const parts: string[] = [personaBlock, nowBlock, fenceCustomerContext(customerContext), memoryBlock, playbookTurn, nextStepTurn, knowledgeBlock].filter((p) => Boolean(p && p.trim()))
 
   // ── "What is coming up" is not "what do you offer" ────────────────
   //
@@ -455,6 +471,7 @@ ${args.numberPersona.trim().slice(0, 1000)}` : ''
     companyBlock,
     nowBlock,
     timezone,
+    closedUntil: closedUntil ?? null,
     customerContext,
     accuracyRules: accuracyRules ?? DEFAULT_ACCURACY_RULES,
     // The account's own prompt counts as source material.
@@ -749,6 +766,8 @@ export async function runCustomerTurn(args: {
   /** What this conversation already established (memory "act" only):
    *  given to the model, and a draft asking for it again is redone once. */
   memory?: ConversationMemory | null
+  /** The checked next step for this chat (next-step.ts, "act" only). */
+  nextStep?: NextStep | null
   /** This message starts a conversation or a business day (greet once). */
   newSession?: boolean
   /** The account's style checks (reply-style.ts): off, observe (log) or act (redo once). */
@@ -958,6 +977,7 @@ export async function runCustomerTurn(args: {
     stepInstruction: args.stepInstruction ?? null,
     numberPersona: args.conversationId ? await personaForConversation(args.accountId, args.conversationId) : null,
     memory: args.memory ?? null,
+    nextStep: args.nextStep ?? null,
     newSession: args.newSession,
   })
 
@@ -1126,7 +1146,13 @@ export async function runCustomerTurn(args: {
   // (reply-style.ts). "observe" logs it; "act" writes the reply once more and
   // keeps the second only if it has fewer such problems and passes every
   // other check.
-  const styleCtx = { customerMessage: args.customerMessage, newSession: args.newSession ?? true, fixedLanguage: Boolean(args.aiConfig.reply_language) }
+  const styleCtx = {
+    customerMessage: args.customerMessage,
+    newSession: args.newSession ?? true,
+    fixedLanguage: Boolean(args.aiConfig.reply_language),
+    // Closed for the rest of today: a reply agreeing to today is redone (S6).
+    closedUntil: assembly.closedUntil ?? null,
+  }
   const styleFound = args.styleChecks && args.styleChecks !== 'off' && reply && !generated.handedToChatbot && !args.formSubmission && !args.image
     ? styleIssues(reply, styleCtx)
     : []
@@ -1135,7 +1161,7 @@ export async function runCustomerTurn(args: {
   } else if (styleFound.length > 0) {
     const styleStartedAt = Date.now()
     try {
-      const second = await regenerateReply(styleCorrection(styleFound))
+      const second = await regenerateReply(styleCorrection(styleFound, styleCtx))
       const secondCheck = second.trim() ? checkReply(second) : null
       if (
         second.trim() &&

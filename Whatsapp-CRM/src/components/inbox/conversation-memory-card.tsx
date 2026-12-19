@@ -11,6 +11,7 @@ import { useCallback, useEffect, useRef, useState } from "react"
 import { Brain, RefreshCw } from "lucide-react"
 import { apiFetch, errorText } from "@/lib/api-fetch"
 import { StageReading, type StageReadingData } from "@/components/leads/stage-reading"
+import { NextStepLine, type NextStepData } from "@/components/leads/next-step-line"
 
 type Memory = {
   want: string | null
@@ -27,6 +28,8 @@ type Payload = {
   updated_at: string | null
   temperature?: "off" | "observe" | "act"
   stage?: StageReadingData | null
+  nextStepMode?: "off" | "observe" | "act"
+  nextStep?: NextStepData | null
 }
 
 export function ConversationMemoryCard({ conversationId }: { conversationId: string }) {
@@ -42,7 +45,8 @@ export function ConversationMemoryCard({ conversationId }: { conversationId: str
     try {
       const base = `/api/conversations/${encodeURIComponent(conversationId)}`
       // The lead-temperature reading (S5) is extra: if it fails, the notes still show.
-      const [res, stage] = await Promise.all([
+      // So is the suggested next step (S6).
+      const [res, stage, next] = await Promise.all([
         apiFetch(`${base}/memory`, { cache: "no-store" }),
         apiFetch(`${base}/stage`, { cache: "no-store" })
           .then((r) => r.json() as Promise<{ mode: Payload["temperature"]; reading: StageReadingData | null }>)
@@ -50,9 +54,15 @@ export function ConversationMemoryCard({ conversationId }: { conversationId: str
             console.error("[conversation-memory-card] temperature not loaded:", err)
             return null
           }),
+        apiFetch(`${base}/next-step`, { cache: "no-store" })
+          .then((r) => r.json() as Promise<{ mode: Payload["nextStepMode"]; step: NextStepData | null }>)
+          .catch((err) => {
+            console.error("[conversation-memory-card] next step not loaded:", err)
+            return null
+          }),
       ])
       const body = (await res.json()) as Payload
-      if (seq === loadSeq.current) setData({ ...body, temperature: stage?.mode, stage: stage?.reading ?? null })
+      if (seq === loadSeq.current) setData({ ...body, temperature: stage?.mode, stage: stage?.reading ?? null, nextStepMode: next?.mode, nextStep: next?.step ?? null })
     } catch (err) {
       console.error("[conversation-memory-card] load failed:", err)
       if (seq === loadSeq.current) setError(errorText(err, "Could not load the AI notes."))
@@ -95,6 +105,11 @@ export function ConversationMemoryCard({ conversationId }: { conversationId: str
       {!error && data?.stage && (
         <div className="mb-2">
           <StageReading reading={data.stage} observe={data.temperature === "observe"} />
+        </div>
+      )}
+      {!error && data?.nextStep && (
+        <div className="mb-2">
+          <NextStepLine step={data.nextStep} observe={data.nextStepMode === "observe"} />
         </div>
       )}
       {error ? (

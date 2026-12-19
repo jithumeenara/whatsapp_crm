@@ -531,9 +531,13 @@ async function runAutoReply(args: AutoReplyArgs): Promise<AutoReplyOutcome> {
   // account's memory is "act" (conversation-memory-store.ts).
   // …and whether this message starts a conversation or a business day
   // (greet once), plus the account's style checks (reply-style.ts).
-  const [memory, style] = await Promise.all([
+  const [memory, nextStep, style] = await Promise.all([
     import('./conversation-memory-store')
       .then((m) => m.memoryForReply(args.accountId, args.conversationId))
+      .catch(() => null),
+    // The checked next step (S6), only when it is "act" and fresh.
+    import('./next-step-store')
+      .then((m) => m.nextStepForReply(args.accountId, args.conversationId))
       .catch(() => null),
     import('./reply-style-store')
       .then((m) => m.replyStyleFor(args.accountId, args.conversationId))
@@ -545,6 +549,7 @@ async function runAutoReply(args: AutoReplyArgs): Promise<AutoReplyOutcome> {
   try {
     turn = await runCustomerTurn({
       memory,
+      nextStep,
       newSession: style?.newSession,
       styleChecks: style?.checks,
       stepInstruction: waitingFor

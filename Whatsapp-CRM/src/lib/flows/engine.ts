@@ -69,6 +69,8 @@ import { fenceCustomerContext } from "@/lib/ai/prompt-fence";
 import { ANSWER_FIRST_RULE, AWAITING_HUMAN_RULES, UNASKED_PROMISE_RULE, UPCOMING_RULES, businessNowBlock } from "@/lib/ai/reply-rules";
 import { greetingBlock, partOfDay, styleCorrection, styleIssues } from "@/lib/ai/reply-style";
 import { playbookPromptBlock, playbookTurnBlock } from "@/lib/ai/playbook";
+import { customerHoursBlock, customerHoursState } from "@/lib/ai/customer-hours";
+import { nextStepBlock } from "@/lib/ai/next-step";
 import { askAgainCorrection, asksForKnown, memoryPromptBlock } from "@/lib/ai/conversation-memory";
 import { recordAiUsage } from "@/lib/ai/usage";
 import { aiBudgetState, BUDGET_HANDOVER_NOTE } from "@/lib/ai/budget";
@@ -2110,7 +2112,7 @@ async function advanceFromNodeKey(
         // the same "already passed to a colleague" rule as the assistant's
         // own replies (auto-reply.ts, awaitingHuman). Plus the persona of
         // this WhatsApp number and the language the customer chose.
-        const [awaitingHuman, numberPersona, chosenLanguage, memory, style, playbook] = await Promise.all([
+        const [awaitingHuman, numberPersona, chosenLanguage, memory, style, playbook, customerHours, nextStep] = await Promise.all([
           replyConversation?.status === "pending" && run.conversation_id
             ? prisma.message
                 .findFirst({
@@ -2141,8 +2143,18 @@ async function advanceFromNodeKey(
           import("@/lib/ai/playbook-store")
             .then((m) => m.playbookFor(run.account_id))
             .catch(() => null),
+          // When the business sees customers (OP, showroom, classes) — S6.
+          import("@/lib/ai/customer-hours-store")
+            .then((m) => m.customerHoursFor(run.account_id))
+            .catch(() => null),
+          // The checked next step (S6), only when it is "act" and fresh.
+          import("@/lib/ai/next-step-store")
+            .then((m) => m.nextStepForReply(run.account_id, run.conversation_id))
+            .catch(() => null),
         ]);
         const nowBlock = businessNowBlock(companyProfile?.timezone?.trim() || "Asia/Kolkata");
+        const hoursState = customerHoursState(customerHours);
+        const closedUntil = hoursState?.closedRestOfToday ? hoursState.next ?? "the next working day" : null;
 
         const promptParts = [
           // Order matters: who the business is, then who this customer
@@ -2157,12 +2169,16 @@ async function advanceFromNodeKey(
           // Today's date in the business's zone — without it "upcoming"
           // and "tomorrow" mean nothing (reply-rules.ts).
           nowBlock || undefined,
+          // Open now? Opens when? Same block as the assistant's (customer-hours.ts).
+          hoursState ? customerHoursBlock(hoursState) : undefined,
           // Words the customer set themselves (a profile name) are data,
           // fenced like knowledge (prompt-fence.ts).
           customerContext ? fenceCustomerContext(customerContext) : undefined,
           memory ? memoryPromptBlock(memory) || undefined : undefined,
           // What is still to find out, decided in code from memory.
           playbook ? playbookTurnBlock(playbook, memory) || undefined : undefined,
+          // The next step checked in code, same block as the assistant's (next-step.ts).
+          nextStep ? nextStepBlock(nextStep) || undefined : undefined,
           knowledgeBlock || undefined,
         ].filter((p): p is string => Boolean(p));
         if (knowledgeBlock) promptParts.push(UPCOMING_RULES);
@@ -2418,13 +2434,13 @@ async function advanceFromNodeKey(
           // Several questions, another script, or hello again mid-chat
           // (reply-style.ts): "observe" logs, "act" redoes once and keeps the
           // second only if it has fewer such problems and passes the checks.
-          const styleCtx = { customerMessage: lastUserMessage, newSession: style?.newSession ?? true, fixedLanguage: Boolean(aiConfig.reply_language) };
+          const styleCtx = { customerMessage: lastUserMessage, newSession: style?.newSession ?? true, fixedLanguage: Boolean(aiConfig.reply_language), closedUntil };
           const styleFound = style && style.checks !== "off" && reply && !aiResult.handedToChatbot ? styleIssues(reply, styleCtx) : [];
           if (styleFound.length > 0 && style?.checks === "observe") {
             console.log(`[reply-style] would redo (${styleFound.join(",")}) account=${run.account_id}`);
           } else if (styleFound.length > 0) {
             try {
-              const second = await regenerateReply(styleCorrection(styleFound));
+              const second = await regenerateReply(styleCorrection(styleFound, styleCtx));
               const secondCheck = second.trim() ? checkReply(second) : null;
               if (
                 second.trim() &&
