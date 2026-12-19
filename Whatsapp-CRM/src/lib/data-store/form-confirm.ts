@@ -17,7 +17,7 @@ import { prisma } from '@/lib/db'
 import { sendStaffAlert } from '@/lib/whatsapp/staff-alert'
 import { COUNTRY_CODES, DEFAULT_COUNTRY_ISO, splitE164 } from '@/lib/country-codes'
 import { uploadMediaToMeta } from '@/lib/whatsapp/meta-api'
-import { confirmParams, confirmTemplate, whatsappNumber, type FormConfirm } from './form-group'
+import { confirmParams, confirmTemplate, stripLinks, whatsappNumber, type FormConfirm } from './form-group'
 import { buildConfirmationPdf, PDF_MAX_BYTES, PDF_TIMEOUT_MS, type PdfLogo } from './confirmation-pdf'
 import { langFor, loadLogo, pdfModelFor, type SavedRow } from './confirmation-server'
 import type { PublicForm } from './public-form-server'
@@ -157,9 +157,22 @@ export async function sendFormConfirmations(args: {
     let logo: Promise<PdfLogo | null> | null = null
     for (const s of sends.filter((x) => ok.has(x.to))) {
       const wanted = confirmTemplate(s.spec, args.lang)
-      // Built at most once for this recipient, however many templates are tried.
-      let document: Promise<{ mediaId: string; filename: string }> | null = null
-      const documentHeader = args.pdf ? (cred: { phoneNumberId: string; accessToken: string }) => (document ??= confirmationDocument(args.pdf!, args, s.rowIndex, cred, (logo ??= loadLogo(args.pdf!.form).catch(() => null)))) : undefined
+      // The PDF is built at most once for this recipient, however many templates
+      // are tried; it is uploaded once per business number it goes out from,
+      // because a media id only works on the number it was uploaded to.
+      let pdfBytes: Promise<Buffer> | null = null
+      const uploads = new Map<string, Promise<{ mediaId: string; filename: string }>>()
+      const documentHeader = args.pdf
+        ? (cred: { phoneNumberId: string; accessToken: string }) => {
+            let up = uploads.get(cred.phoneNumberId)
+            if (!up) {
+              pdfBytes ??= confirmationPdfBytes(args.pdf!, args, s.rowIndex, (logo ??= loadLogo(args.pdf!.form).catch(() => null)))
+              up = uploadConfirmation(pdfBytes, args.reference, cred)
+              uploads.set(cred.phoneNumberId, up)
+            }
+            return up
+          }
+        : undefined
       const attempt = (template: string, language: string | null | undefined) =>
         sendStaffAlert({ accountId: args.accountId, numbers: [s.to], template, templateParams: s.params, text: '', label: 'form-confirm', language, documentHeader })
       let failed: Array<{ to: string; error: string }>
@@ -195,29 +208,58 @@ export async function sendFormConfirmations(args: {
  * Masked, because the number was typed into a public form and nobody has
  * shown it is theirs: ID numbers and bank details are left out, phones,
  * emails, addresses and birth dates are masked. The submitter's PDF holds
- * every row; a person's holds only their own. Throws, with a plain reason,
- * when it cannot be made — the template cannot go out without it.
+ * every row; a person's holds only their own. Links and bare domains typed
+ * into answers are taken out: the business's name and logo on a stranger's
+ * link, sent to any number, would be a phishing kit. Throws, with a plain
+ * reason, when it cannot be made — the template cannot go out without it.
  */
-async function confirmationDocument(
+async function confirmationPdfBytes(
   pdf: ConfirmPdfSource,
-  args: { lang?: string | null; reference: string },
+  args: { lang?: string | null },
   rowIndex: number | null,
-  cred: { phoneNumberId: string; accessToken: string },
   logo: Promise<PdfLogo | null>,
-): Promise<{ mediaId: string; filename: string }> {
+): Promise<Buffer> {
   try {
-    const rows = rowIndex === null ? pdf.saved : pdf.saved.slice(rowIndex, rowIndex + 1)
-    if (rows.length === 0) throw new Error('no saved rows')
+    const picked = rowIndex === null ? pdf.saved : pdf.saved.slice(rowIndex, rowIndex + 1)
+    if (picked.length === 0) throw new Error('no saved rows')
+    const rows = picked.map((r) => ({ ...r, data: withoutLinks(r.data) }))
     const model = await pdfModelFor(pdf.form, rows, pdf.publicRef, langFor(pdf.form, args.lang), true)
     const bytes = await buildConfirmationPdf(model, await logo, { timeoutMs: PDF_TIMEOUT_MS })
     if (bytes.length > PDF_MAX_BYTES) throw new Error('the PDF is too large')
-    const filename = pdfFileName(args.reference)
+    return bytes
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err)
+    console.warn('[form-confirm] confirmation PDF not made, message skipped:', reason)
+    throw new Error(`Confirmation PDF not attached: ${reason}`)
+  }
+}
+
+/** Every text answer (and every text in a list answer) without links. */
+function withoutLinks(data: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(data)) {
+    if (typeof v === 'string') out[k] = stripLinks(v)
+    else if (Array.isArray(v)) out[k] = v.map((x) => (typeof x === 'string' ? stripLinks(x) : x)).filter((x) => x !== '')
+    else out[k] = v
+  }
+  return out
+}
+
+/** The built PDF, uploaded to one business number. */
+async function uploadConfirmation(
+  bytesP: Promise<Buffer>,
+  reference: string,
+  cred: { phoneNumberId: string; accessToken: string },
+): Promise<{ mediaId: string; filename: string }> {
+  const bytes = await bytesP
+  try {
+    const filename = pdfFileName(reference)
     const mediaId = await uploadMediaToMeta({ ...cred, fileBuffer: bytes, mimeType: 'application/pdf', filename })
     if (!mediaId) throw new Error('Meta gave no media id')
     return { mediaId, filename }
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err)
-    console.warn('[form-confirm] confirmation PDF not made, message skipped:', reason)
+    console.warn('[form-confirm] confirmation PDF not uploaded, message skipped:', reason)
     throw new Error(`Confirmation PDF not attached: ${reason}`)
   }
 }

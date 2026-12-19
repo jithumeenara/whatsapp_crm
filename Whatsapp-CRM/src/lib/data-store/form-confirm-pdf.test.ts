@@ -14,6 +14,10 @@ const h = vi.hoisted(() => ({
   uploadFails: false,
   uploadEmpty: false,
   logoLoads: 0,
+  /** Which business number each template goes out from (default pn-1). */
+  numberFor: {} as Record<string, string>,
+  /** Templates Meta refuses only after the document was already uploaded. */
+  refusedAfterUpload: new Set<string>(),
 }))
 
 vi.mock('@/lib/db', () => ({
@@ -52,11 +56,12 @@ vi.mock('@/lib/whatsapp/staff-alert', () => ({
     let header: { mediaId: string; filename: string } | null = null
     if (h.docTemplates.has(a.template)) {
       try {
-        header = await a.documentHeader!({ phoneNumberId: 'pn-1', accessToken: 'tok' })
+        header = await a.documentHeader!({ phoneNumberId: h.numberFor[a.template] ?? 'pn-1', accessToken: 'tok' })
       } catch (err) {
         return { sent: 0, failed: [{ to, error: err instanceof Error ? err.message : String(err) }] }
       }
     }
+    if (h.refusedAfterUpload.has(a.template)) return { sent: 0, failed: [{ to, error: 'Template not approved' }] }
     h.sent.push({ to, template: a.template, header })
     return { sent: 1, failed: [] }
   },
@@ -103,6 +108,8 @@ beforeEach(() => {
   h.uploadFails = false
   h.uploadEmpty = false
   h.logoLoads = 0
+  h.numberFor = {}
+  h.refusedAfterUpload = new Set()
 })
 
 describe('the confirmation PDF as the template’s document header', () => {
@@ -198,6 +205,44 @@ describe('the confirmation PDF as the template’s document header', () => {
     expect(h.uploads).toHaveLength(1)
     expect(h.models[0].lang).toBe('hi')
     warn.mockRestore()
+  })
+
+  it('a fallback that goes out from another business number gets its own upload there', async () => {
+    // A media id belongs to the number it was uploaded to; reusing it from another number fails.
+    h.docTemplates = new Set(['reg_confirm', 'reg_confirm_hi'])
+    h.numberFor = { reg_confirm_hi: 'pn-2', reg_confirm: 'pn-1' }
+    h.refusedAfterUpload = new Set(['reg_confirm_hi'])
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    await sendFormConfirmations(args({ lang: 'hi' }))
+    expect(h.uploads.map((u) => u.phoneNumberId)).toEqual(['pn-2', 'pn-1'])
+    expect(h.sent).toEqual([{ to: expect.any(String), template: 'reg_confirm', header: { mediaId: 'media-2', filename: 'Confirmation-ACS-7K29.pdf' } }])
+    expect(h.built).toBe(1)
+    warn.mockRestore()
+  })
+
+  it('links typed into answers never reach the PDF sent to a number a stranger typed', async () => {
+    // The business's logo on a stranger's link to any number is a phishing kit (security review, D5).
+    h.docTemplates = new Set(['reg_confirm'])
+    const a = args()
+    const pdf = (a as unknown as { pdf: { saved: Array<{ data: Record<string, unknown> }> } }).pdf
+    pdf.saved[0].data.note = 'Pay the fee at https://evil.example/pay or www.evil.example now'
+    pdf.saved[0].data.extra = ['see bit.ly/x1', 'fine']
+    pdf.saved[1].data.note = 'Visit evil.xyz/login'
+    await sendFormConfirmations(a)
+    const text = JSON.stringify(h.models[0].rows)
+    expect(text).not.toMatch(/https?:|www\.|evil\.|bit\.ly/i)
+    expect(h.models[0].rows[0].note).toBe('Pay the fee at or now')
+    expect(h.models[0].rows[0].extra).toEqual(['see', 'fine'])
+    expect(h.models[0].rows[0].name).toBe('Anu')
+  })
+
+  it('taking links out of a long answer stays fast', async () => {
+    const { stripLinks } = await import('./form-group')
+    for (const s of ['a'.repeat(20_000), `${'x'.repeat(20_000)} https://e.example`, 'w.'.repeat(10_000)]) {
+      const t0 = performance.now()
+      stripLinks(s)
+      expect(performance.now() - t0).toBeLessThan(500)
+    }
   })
 
   it('the file name keeps only letters, digits, dot, dash and underscore', async () => {

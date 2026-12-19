@@ -194,14 +194,22 @@ export function isSensitiveQuestion(f: { key: string; label: string; columnLabel
   return /aadha?a?r|\bpan\b|passport|bank|account|ifsc|card|password|otp|\bpin\b|voter|licen[cs]e/i.test(`${f.key.replace(/_/g, ' ')} ${f.label} ${f.columnLabel ?? ''}`)
 }
 
+/** A word that is, or holds, a link or a bare domain ("bit.ly/x", "evil.com)"). */
+const LINK_WORD = /https?:\/\/|www\.|[\w-]\.(?:com|in|net|org|ly|io|me|co|xyz|info|biz|link|app|site|online|top|click|shop|live)(?![\w-])/i
+
+/** A stranger's words with every link and bare domain taken out. Word by
+ *  word, so a long answer costs linear time (the old whole-text pattern
+ *  backtracked: 20,000 characters took most of a second). */
+export function stripLinks(text: string): string {
+  return text
+    .split(/\s+/)
+    .filter((word) => word && !LINK_WORD.test(word))
+    .join(' ')
+}
+
 /** A stranger's words in the business's message: no links, short. */
 export function cleanParam(text: string, max = 60): string {
-  return text
-    .replace(/\S*(?:https?:\/\/|www\.)\S*/gi, '')
-    .replace(/\b[\w-]+(?:\.[\w-]+)*\.(?:com|in|net|org|ly|io|me|co|xyz|info|biz|link|app|site|online|top|click|shop|live)\b\S*/gi, '')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, max)
+  return stripLinks(text).slice(0, max)
 }
 
 /** What a confirmation's {{1}}, {{2}}… say for one message. Answers typed
