@@ -55,5 +55,5 @@ describe('no control characters hidden in source files', () => {
       .filter((f) => fs.readFileSync(f).includes(0x08))
       .map((f) => path.relative(root, f).replace(/\\/g, '/'))
     expect(bad).toEqual([])
-  }, 60_000) // reads every source file; slow when the machine is busy
+  }, 180_000) // reads every source file (~2,600); 62–87 s seen under a full-suite load on Windows (owner OK'd 180 s, 2026-12-19)
 })
