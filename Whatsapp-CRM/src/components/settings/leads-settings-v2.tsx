@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useRef } from "react"
 import { toast } from "sonner"
+import { apiFetch, errorText } from "@/lib/api-fetch"
 import { Zap, BarChart3, PhoneOff, Phone, Plus, X, GripVertical, XCircle, Smile, Globe, Clock, MapPin } from "lucide-react"
 import { AiLeadSettings, type AiLeadValues } from "./ai-lead-settings"
 import { ServiceCategoriesPanel } from "./service-categories-panel"
@@ -60,13 +61,23 @@ function EmojiPicker({ value, onChange }: { value: string; onChange: (e: string)
   function handleFile(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0]
     if (!file) return
+    e.target.value = ""
+    if (!["image/png", "image/jpeg", "image/webp", "image/svg+xml"].includes(file.type)) {
+      toast.error("Choose a PNG, JPEG, WebP or SVG image.")
+      return
+    }
+    // The server refuses icon images over about 70 KB (api/leads/settings).
+    if (file.size > 70 * 1024) {
+      toast.error("This image is too big. Choose an image under 70 KB.")
+      return
+    }
     const reader = new FileReader()
     reader.onload = (ev) => {
       const result = ev.target?.result as string
       if (result) { onChange(result); setOpen(false) }
     }
+    reader.onerror = () => toast.error("Could not read this image. Try another one.")
     reader.readAsDataURL(file)
-    e.target.value = ""
   }
 
   return (
@@ -156,6 +167,7 @@ function EditableItemList({
   items,
   addLabel,
   onChange,
+  max = 50,
 }: {
   label: string
   sectionIcon: React.ReactNode
@@ -163,6 +175,8 @@ function EditableItemList({
   items: ListItem[]
   addLabel: string
   onChange: (items: ListItem[]) => void
+  /** The server keeps at most this many (api/leads/settings). */
+  max?: number
 }) {
   const colors = {
     rose: {
@@ -220,6 +234,8 @@ function EditableItemList({
               value={item.label}
               onChange={(e) => updateLabel(i, e.target.value)}
               placeholder="Label…"
+              maxLength={60}
+              aria-label={`${label} item ${i + 1}`}
               className={`flex-1 rounded-lg border px-3 py-1.5 text-[13px] text-slate-800 outline-none focus:ring-2 transition-colors ${colors.input}`}
             />
             <button
@@ -232,13 +248,17 @@ function EditableItemList({
             </button>
           </div>
         ))}
-        <button
-          type="button"
-          onClick={() => onChange([...items, { icon: "", label: "" }])}
-          className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[12px] font-medium transition-colors w-full ${colors.add}`}
-        >
-          <Plus className="h-3.5 w-3.5" /> {addLabel}
-        </button>
+        {items.length < max ? (
+          <button
+            type="button"
+            onClick={() => onChange([...items, { icon: "", label: "" }])}
+            className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[12px] font-medium transition-colors w-full ${colors.add}`}
+          >
+            <Plus className="h-3.5 w-3.5" /> {addLabel}
+          </button>
+        ) : (
+          <p className="px-3 py-1.5 text-[11.5px] text-slate-500">You have reached the limit of {max}.</p>
+        )}
       </div>
     </div>
   )
@@ -390,15 +410,29 @@ export function LeadsSettingsV2() {
   async function handleSave() {
     setSaving(true)
     try {
-      const res = await fetch("/api/leads/settings", {
+      const res = await apiFetch("/api/leads/settings", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(settings),
       })
-      if (!res.ok) throw new Error("Failed")
+      // The lists as the server kept them (an icon it does not allow is
+      // dropped there), so the screen shows what was really saved.
+      const d = await res.json().catch(() => null)
+      if (d) {
+        setSettings((s) => ({
+          ...s,
+          score_options: normalise(d.score_options, s.score_options),
+          call_not_connected_labels: normalise(d.call_not_connected_labels, s.call_not_connected_labels),
+          call_connected_labels: normalise(d.call_connected_labels, s.call_connected_labels),
+          close_enquiry_reasons: normalise(d.close_enquiry_reasons, s.close_enquiry_reasons),
+          lead_sources: normalise(d.lead_sources, s.lead_sources),
+          districts: normalise(d.districts, s.districts),
+        }))
+      }
       toast.success("Lead settings saved")
-    } catch {
-      toast.error("Failed to save settings")
+    } catch (err) {
+      console.error("[leads-settings] save failed:", err)
+      toast.error(errorText(err, "Failed to save settings"))
     } finally {
       setSaving(false)
     }
@@ -703,6 +737,7 @@ export function LeadsSettingsV2() {
           accent="indigo"
           items={settings.districts}
           addLabel="Add district"
+          max={200}
           onChange={(items) => setSettings((s) => ({ ...s, districts: items }))}
         />
       </div>

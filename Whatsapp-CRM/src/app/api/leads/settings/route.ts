@@ -27,6 +27,67 @@ const DEFAULT_LEAD_SOURCES: ListItem[] = [
   { icon: "📝", label: "Other" },
 ]
 
+// Limits on the label lists a supervisor saves (security rule 3). Districts
+// keep their own 200. An icon is an emoji or a small uploaded image (the
+// picker reads the file as a data: URL); anything else is dropped, so no
+// outside address is loaded on every Leads page.
+const MAX_LIST_ITEMS = 50
+const MAX_LABEL = 60
+const MAX_ICON_TEXT = 16 // code points: one emoji with its skin-tone / joiner parts
+const MAX_ICON_IMAGE = 100_000 // characters of a data: URL, about a 70 KB file
+const LIST_KEYS = ["score_options", "call_not_connected_labels", "call_connected_labels", "close_enquiry_reasons", "lead_sources"] as const
+const IMAGE_ICON = /^data:image\/(?:png|jpeg|webp|svg\+xml);base64,[A-Za-z0-9+/]+={0,2}$/
+
+function cutLabel(text: string): string {
+  // Cut before Array.from so a huge string is never expanded whole.
+  return Array.from(text.trim().slice(0, MAX_LABEL * 2)).slice(0, MAX_LABEL).join("").trim()
+}
+
+function cleanIcon(raw: unknown): string {
+  const s = typeof raw === "string" ? raw.trim() : ""
+  if (!s) return ""
+  if (s.startsWith("data:")) return s.length <= MAX_ICON_IMAGE && IMAGE_ICON.test(s) ? s : ""
+  if (s.length > MAX_ICON_TEXT * 2 || /[:/\\<>]/.test(s) || Array.from(s).length > MAX_ICON_TEXT) return ""
+  return s
+}
+
+const LIST_NAMES: Record<(typeof LIST_KEYS)[number], string> = {
+  score_options: "Score Levels",
+  call_not_connected_labels: "Call Not Connected",
+  call_connected_labels: "Call Connected",
+  close_enquiry_reasons: "Close Reasons",
+  lead_sources: "Sources",
+}
+
+/**
+ * What is over a limit in the lists, as a message, or null. Refused rather
+ * than cut: lists saved before these limits come back with every save, and
+ * a quietly shortened label would stop matching the leads that carry it
+ * (lead.score, lead.source).
+ */
+function listProblem(body: Record<string, unknown>): string | null {
+  for (const key of LIST_KEYS) {
+    const list = body[key]
+    if (!Array.isArray(list)) continue
+    const items = list.filter((v) =>
+      typeof v === "string" ? v.trim() !== "" : !!v && typeof v === "object" && String((v as { label?: unknown }).label ?? "").trim() !== "")
+    if (items.length > MAX_LIST_ITEMS) {
+      return `${LIST_NAMES[key]} has ${items.length} items; the most is ${MAX_LIST_ITEMS}. Remove some and save again.`
+    }
+    for (const v of items) {
+      const { icon, label } = (typeof v === "string" ? { label: v } : v) as { icon?: unknown; label?: unknown }
+      const text = String(label ?? "").trim()
+      if (text.length > MAX_LABEL && Array.from(text.slice(0, MAX_LABEL * 2 + 2)).length > MAX_LABEL) {
+        return `In ${LIST_NAMES[key]}, “${cutLabel(text)}…” is longer than ${MAX_LABEL} characters. Shorten it and save again.`
+      }
+      if (typeof icon === "string" && icon.startsWith("data:image/") && icon.length > MAX_ICON_IMAGE) {
+        return `The icon image for “${text}” is too big. Choose an image under 70 KB.`
+      }
+    }
+  }
+  return null
+}
+
 function normalise(raw: unknown, defaults: ListItem[]): ListItem[] {
   if (!Array.isArray(raw)) return defaults
   return raw.map((v) => {
@@ -287,6 +348,8 @@ export async function PATCH(req: NextRequest) {
     const ctx = await requireRole("supervisor")
     const body = await req.json().catch(() => null)
     if (!body) return NextResponse.json({ error: "Invalid JSON" }, { status: 400 })
+    const problem = listProblem(body)
+    if (problem) return NextResponse.json({ error: problem }, { status: 400 })
 
     await ensureColumns(ctx.accountId)
 
@@ -342,18 +405,20 @@ export async function PATCH(req: NextRequest) {
     })
 
     // ── JSON columns via raw SQL ────────────────────────────────────────────────
-    function toListItems(raw: unknown[]): ListItem[] {
+    function toListItems(raw: unknown[], max = MAX_LIST_ITEMS): ListItem[] {
       return raw
+        .slice(0, max * 4)
         .map((v) => {
-          if (typeof v === "string" && v.trim()) return { icon: "", label: v.trim() }
+          if (typeof v === "string" && v.trim()) return { icon: "", label: cutLabel(v) }
           if (v && typeof v === "object" && "label" in v) {
-            const label = String((v as { label: unknown }).label).trim()
+            const label = cutLabel(String((v as { label: unknown }).label))
             if (!label) return null
-            return { icon: String((v as { icon?: unknown }).icon ?? ""), label }
+            return { icon: cleanIcon((v as { icon?: unknown }).icon), label }
           }
           return null
         })
         .filter((v): v is ListItem => v !== null)
+        .slice(0, max)
     }
 
     if (Array.isArray(body.score_options)) {
@@ -410,8 +475,8 @@ export async function PATCH(req: NextRequest) {
     if (Array.isArray(body.districts)) {
       // Short names, at most 200 of them: a list somebody picks from.
       const seen = new Set<string>()
-      const districts = toListItems(body.districts as unknown[])
-        .map((d) => ({ icon: "", label: d.label.slice(0, 60) }))
+      const districts = toListItems(body.districts as unknown[], 2000)
+        .map((d) => ({ icon: "", label: d.label }))
         .filter((d) => {
           const k = d.label.toLowerCase()
           if (seen.has(k)) return false

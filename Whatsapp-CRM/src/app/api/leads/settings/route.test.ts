@@ -9,6 +9,7 @@ const h = vi.hoisted(() => ({
   upsertError: null as null | Error,
   upserts: 0,
   clashAfterFirst: false,
+  writes: [] as Array<{ sql: string; values: unknown[] }>,
 }))
 
 vi.mock('@/lib/auth/account', () => ({
@@ -19,7 +20,10 @@ vi.mock('@/lib/audit', () => ({ auditCtx: () => ({}) }))
 vi.mock('@/lib/audit/config-change', () => ({ auditConfigChange: async () => {} }))
 vi.mock('@/lib/db', () => ({
   prisma: {
-    $executeRaw: async () => 0,
+    $executeRaw: async (strings: TemplateStringsArray, ...values: unknown[]) => {
+      h.writes.push({ sql: strings.join('?'), values })
+      return 0
+    },
     $queryRaw: async () => [{ auto_lead_creation: true, scoring_mode: 'quality' }],
     leadSettings: {
       upsert: async () => {
@@ -32,7 +36,17 @@ vi.mock('@/lib/db', () => ({
   },
 }))
 
-import { GET } from './route'
+import { NextRequest } from 'next/server'
+import { GET, PATCH } from './route'
+
+const patch = (body: unknown) =>
+  PATCH(new NextRequest('http://x/api/leads/settings', { method: 'PATCH', body: JSON.stringify(body) }))
+
+/** The list a PATCH stored for one column, read from the UPDATE it ran. */
+function stored(column: string): Array<{ icon: string; label: string }> | undefined {
+  const w = h.writes.find((x) => x.sql.includes(`SET    ${column} =`))
+  return w ? JSON.parse(w.values[0] as string) : undefined
+}
 
 function uniqueClash(): Error {
   return Object.assign(new Error('Unique constraint failed on the fields: (`account_id`)'), { code: 'P2002' })
@@ -42,6 +56,7 @@ beforeEach(() => {
   h.upsertError = null
   h.upserts = 0
   h.clashAfterFirst = false
+  h.writes = []
 })
 
 describe('GET /api/leads/settings on a new account', () => {
@@ -65,5 +80,80 @@ describe('GET /api/leads/settings on a new account', () => {
     const [a, b] = await Promise.all([GET(), GET()])
     expect(h.upserts).toBe(2)
     expect([a.status, b.status]).toEqual([200, 200])
+  })
+})
+
+const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
+
+describe('PATCH /api/leads/settings list limits', () => {
+  it('stores nothing from an oversized crafted list (300 items of 500-character labels)', async () => {
+    const many = Array.from({ length: 300 }, (_, i) => ({ icon: '', label: `Source ${i} ` + 'x'.repeat(500) }))
+    const res = await patch({ lead_sources: many, call_connected_labels: many })
+    expect(res.status).toBe(400)
+    expect(h.writes.some((w) => w.sql.includes('UPDATE lead_settings'))).toBe(false)
+  })
+
+  it('saves a list of exactly 50 labels of exactly 60 characters unchanged', async () => {
+    const full = Array.from({ length: 50 }, (_, i) => ({ icon: '', label: `${String(i).padStart(2, '0')} ` + 'm'.repeat(57) }))
+    const res = await patch({ call_connected_labels: full })
+    expect(res.status).toBe(200)
+    expect(stored('call_connected_labels')).toEqual(full)
+  })
+
+  it('keeps an emoji or a small uploaded image as the icon, and drops links, scripts and long text', async () => {
+    const res = await patch({
+      score_options: [
+        { icon: '🔥', label: 'Hot' },
+        { icon: PNG, label: 'Image' },
+        { icon: 'https://tracker.example/pixel.png', label: 'Link' },
+        { icon: '/uploads/x.png', label: 'Path' },
+        { icon: 'javascript:alert(1)', label: 'Script' },
+        { icon: 'data:text/html;base64,PHNjcmlwdD4=', label: 'Html' },
+        { icon: 'y'.repeat(2000), label: 'Long' },
+      ],
+    })
+    expect(res.status).toBe(200)
+    expect(stored('score_options')!.map((x) => x.icon)).toEqual(['🔥', PNG, '', '', '', '', ''])
+  })
+
+  it('refuses an icon image that is too big, with a clear message, and saves nothing', async () => {
+    const big = 'data:image/png;base64,' + 'A'.repeat(200_000)
+    const res = await patch({ auto_lead_creation: true, lead_sources: [{ icon: big, label: 'Big' }] })
+    expect(res.status).toBe(400)
+    expect((await res.json()).error).toMatch(/icon image for “Big” is too big/i)
+    expect(h.upserts).toBe(0) // refused before the database is touched
+    expect(h.writes.some((w) => w.sql.includes('UPDATE lead_settings'))).toBe(false)
+  })
+
+  it('districts keep their own limit of 200', async () => {
+    const many = Array.from({ length: 250 }, (_, i) => `District ${i}`)
+    await patch({ districts: many })
+    expect(stored('districts')!.length).toBe(200)
+  })
+})
+
+describe('PATCH /api/leads/settings never cuts saved labels quietly', () => {
+  it('refuses a label over 60 characters, naming it, and saves nothing', async () => {
+    const long = 'Visited the campus with parents and asked about hostel fees too'
+    expect(Array.from(long).length).toBeGreaterThan(60)
+    const res = await patch({ score_options: [{ icon: '', label: long }] })
+    expect(res.status).toBe(400)
+    expect((await res.json()).error).toMatch(/Score Levels.*longer than 60/)
+    expect(h.upserts).toBe(0)
+    expect(h.writes.some((w) => w.sql.includes('UPDATE lead_settings'))).toBe(false)
+  })
+
+  it('refuses a list of more than 50 items instead of dropping the rest', async () => {
+    const many = Array.from({ length: 51 }, (_, i) => ({ icon: '', label: `Source ${i}` }))
+    const res = await patch({ lead_sources: many })
+    expect(res.status).toBe(400)
+    expect((await res.json()).error).toMatch(/Sources has 51 items; the most is 50/)
+    expect(h.upserts).toBe(0)
+  })
+
+  it('keeps emoji with a variation selector or joiners', async () => {
+    const icons = ['🌡️', '❄️', '👨‍👩‍👧‍👦', '🏴󠁧󠁢󠁳󠁣󠁴󠁿']
+    await patch({ score_options: icons.map((icon, i) => ({ icon, label: `L${i}` })) })
+    expect(stored('score_options')!.map((x) => x.icon)).toEqual(icons)
   })
 })
