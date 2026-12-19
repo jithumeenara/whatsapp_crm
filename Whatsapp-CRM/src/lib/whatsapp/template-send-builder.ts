@@ -50,6 +50,8 @@ export interface SendTimeParams {
   headerMediaUrl?: string;
   /** Alternative: send the media by Meta media id (from prior upload). */
   headerMediaId?: string;
+  /** Document headers only: the file name the recipient sees. Letters, digits, dot, dash, underscore. */
+  headerFilename?: string;
   /**
    * Per-button overrides keyed by the button's index in the
    * template's `buttons` array. Used for URL buttons with a {{1}}
@@ -76,7 +78,7 @@ type MetaSendParameter =
   | { type: 'text'; text: string; parameter_name?: string }
   | { type: 'image'; image: { link?: string; id?: string } }
   | { type: 'video'; video: { link?: string; id?: string } }
-  | { type: 'document'; document: { link?: string; id?: string } }
+  | { type: 'document'; document: { link?: string; id?: string; filename?: string } }
   | { type: 'coupon_code'; coupon_code: string }
   | { type: 'payload'; payload: string }
   | { type: 'action'; action: { flow_token: string } };
@@ -136,7 +138,7 @@ function buildHeaderComponent(
         ? { type: 'image', image: mediaPayload }
         : headerType === 'video'
           ? { type: 'video', video: mediaPayload }
-          : { type: 'document', document: mediaPayload },
+          : { type: 'document', document: params.headerFilename ? { ...mediaPayload, filename: params.headerFilename } : mediaPayload },
     ],
   };
 }

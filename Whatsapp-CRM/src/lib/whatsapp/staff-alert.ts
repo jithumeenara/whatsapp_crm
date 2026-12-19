@@ -57,6 +57,11 @@ export interface StaffAlertInput {
   language?: string | null
   /** Prefixes the log lines, so two callers are distinguishable. */
   label: string
+  /** Called only when the template that is about to go out has a DOCUMENT
+   *  header, with the credentials of the number it goes from. Returns the
+   *  uploaded file's media id and name. A throw fails that number's send:
+   *  the template cannot go without its document. */
+  documentHeader?: (cred: { phoneNumberId: string; accessToken: string }) => Promise<{ mediaId: string; filename: string }>
 }
 
 /** Digits only, and long enough to be a real number. These become
@@ -179,6 +184,10 @@ export async function sendStaffAlert(input: StaffAlertInput): Promise<StaffAlert
         if (!isMessageTemplate(template)) {
           throw new Error(`Template "${template.name}" is stored incomplete — re-sync from Meta.`)
         }
+        const header =
+          input.documentHeader && String(template.header_type ?? '').toLowerCase() === 'document'
+            ? await input.documentHeader({ phoneNumberId, accessToken })
+            : null
         await sendTemplateMessage({
           phoneNumberId,
           accessToken,
@@ -186,7 +195,10 @@ export async function sendStaffAlert(input: StaffAlertInput): Promise<StaffAlert
           templateName: template.name,
           language: template.language ?? 'en_US',
           template,
-          messageParams: paramsFor(input, template.body_text, (template as { variable_fields?: unknown }).variable_fields),
+          messageParams: {
+            ...paramsFor(input, template.body_text, (template as { variable_fields?: unknown }).variable_fields),
+            ...(header ? { headerMediaId: header.mediaId, headerFilename: header.filename } : {}),
+          },
           accountId: input.accountId,
         })
       } else {

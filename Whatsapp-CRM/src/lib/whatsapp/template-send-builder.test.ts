@@ -310,3 +310,27 @@ describe('buildSendComponents — end-to-end mix', () => {
     expect((components[2] as { index: string }).index).toBe('1');
   });
 });
+
+describe('buildSendComponents — document header file name', () => {
+  it('carries the file name beside the media id, so the recipient sees a real file name', () => {
+    const components = buildSendComponents(
+      row({ header_type: 'document' }),
+      { headerMediaId: 'media-9', headerFilename: 'Confirmation-ACS-1.pdf' },
+    );
+    expect(components[0]).toEqual({
+      type: 'header',
+      parameters: [{ type: 'document', document: { id: 'media-9', filename: 'Confirmation-ACS-1.pdf' } }],
+    });
+  });
+
+  it('leaves the file name out when none is given, and for image headers', () => {
+    expect(buildSendComponents(row({ header_type: 'document' }), { headerMediaId: 'm' })[0]).toEqual({
+      type: 'header',
+      parameters: [{ type: 'document', document: { id: 'm' } }],
+    });
+    expect(buildSendComponents(row({ header_type: 'image' }), { headerMediaId: 'm', headerFilename: 'x.pdf' })[0]).toEqual({
+      type: 'header',
+      parameters: [{ type: 'image', image: { id: 'm' } }],
+    });
+  });
+});

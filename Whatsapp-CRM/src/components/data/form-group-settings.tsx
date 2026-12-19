@@ -189,6 +189,7 @@ interface TemplateLite {
   language?: string | null
   body_text?: string | null
   category?: string | null
+  header_type?: string | null
 }
 
 /** {{1}}, {{2}}… in a template's body, highest first counted. Named
@@ -299,6 +300,12 @@ export function ConfirmSettings({
           {!value.template && templates !== null && (
             <p className="rounded-lg bg-amber-50 px-2.5 py-2 text-[11.5px] text-amber-900">Choose a template — until then no message is sent, and this switch turns itself off when you save.</p>
           )}
+          {template && (() => {
+            const kind = (template.header_type ?? "").toLowerCase()
+            if (kind === "document") return <p className="rounded-lg bg-emerald-50/60 px-2.5 py-2 text-[11.5px] leading-relaxed text-slate-700">The confirmation PDF is attached to this message.</p>
+            if (kind === "image" || kind === "video") return <p className="rounded-lg bg-amber-50 px-2.5 py-2 text-[11.5px] leading-relaxed text-amber-900">This template&apos;s header is not a document, so the PDF is not attached.</p>
+            return null
+          })()}
           {template?.body_text && (
             <p className="whitespace-pre-line rounded-lg bg-emerald-50/60 px-2.5 py-2 text-[11.5px] leading-relaxed text-slate-700">{template.body_text}</p>
           )}

@@ -16,7 +16,11 @@
 import { prisma } from '@/lib/db'
 import { sendStaffAlert } from '@/lib/whatsapp/staff-alert'
 import { COUNTRY_CODES, DEFAULT_COUNTRY_ISO, splitE164 } from '@/lib/country-codes'
+import { uploadMediaToMeta } from '@/lib/whatsapp/meta-api'
 import { confirmParams, confirmTemplate, whatsappNumber, type FormConfirm } from './form-group'
+import { buildConfirmationPdf, PDF_MAX_BYTES, PDF_TIMEOUT_MS, type PdfLogo } from './confirmation-pdf'
+import { langFor, loadLogo, pdfModelFor, type SavedRow } from './confirmation-server'
+import type { PublicForm } from './public-form-server'
 
 /** Past these the rows are still saved; only the messages stop.
  *  Per form: 20 in 10 minutes. Per address that sent the form: 5 an hour.
@@ -67,6 +71,20 @@ export async function businessDial(accountId: string): Promise<string> {
   }
 }
 
+/** The file name the recipient sees: letters, digits, dot, dash, underscore only. */
+export function pdfFileName(reference: string): string {
+  const ref = reference.replace(/[^A-Za-z0-9._-]/g, '').replace(/^\.+/, '').slice(0, 40)
+  return ref ? `Confirmation-${ref}.pdf` : 'Confirmation.pdf'
+}
+
+/** What the confirmation PDF is made from: the saved rows, in the order they were sent. */
+export interface ConfirmPdfSource {
+  form: PublicForm
+  saved: SavedRow[]
+  /** The stored reference (not the shown one). */
+  publicRef: string
+}
+
 export interface ConfirmRow {
   data: Record<string, unknown>
 }
@@ -100,12 +118,15 @@ export async function sendFormConfirmations(args: {
   mainLang?: string | null
   /** The business's translations in that language (live copy, never stale ones). */
   copy?: Readonly<Record<string, string>>
+  /** When given, a template with a document header gets the confirmation PDF as that header. */
+  pdf?: ConfirmPdfSource
 }): Promise<void> {
   try {
     if (args.rows.length === 0 || (!args.submitter && !args.person)) return
     const dial = await businessDial(args.accountId)
     const names = args.rows.map((r) => String(r.data[args.nameKey ?? ''] ?? '').trim()).filter(Boolean)
-    const sends: Array<{ to: string; spec: FormConfirm; params: string[] }> = []
+    // rowIndex: the one row a person's PDF holds; null = every row (the submitter's).
+    const sends: Array<{ to: string; spec: FormConfirm; params: string[]; rowIndex: number | null }> = []
     const used = new Set<string>()
 
     if (args.submitter) {
@@ -115,27 +136,32 @@ export async function sendFormConfirmations(args: {
         : s.phone_key ? whatsappNumber(args.rows[0].data[s.phone_key], dial) : null
       if (to) {
         used.add(to)
-        sends.push({ to, spec: s, params: confirmParams(s, { data: args.rows[0].data, names, count: args.rows.length, reference: args.reference, business: args.business, sensitive: args.sensitive, copy: args.copy }) })
+        sends.push({ to, spec: s, rowIndex: null, params: confirmParams(s, { data: args.rows[0].data, names, count: args.rows.length, reference: args.reference, business: args.business, sensitive: args.sensitive, copy: args.copy }) })
       }
     }
     if (args.person && args.person.phone_key) {
       const p = args.person
-      for (const row of args.rows) {
+      for (const [rowIndex, row] of args.rows.entries()) {
         const to = whatsappNumber(row.data[p.phone_key], dial)
         // One message per number: the person who filled the form already has theirs.
         if (!to || used.has(to)) continue
         used.add(to)
         const personName = String(row.data[args.nameKey ?? ''] ?? '').trim()
-        sends.push({ to, spec: p, params: confirmParams(p, { data: row.data, names, count: args.rows.length, reference: args.reference, business: args.business, personName, sensitive: args.sensitive, copy: args.copy }) })
+        sends.push({ to, spec: p, rowIndex, params: confirmParams(p, { data: row.data, names, count: args.rows.length, reference: args.reference, business: args.business, personName, sensitive: args.sensitive, copy: args.copy }) })
       }
     }
 
     const ok = allowed(args.tableId, args.sender, sends.map((s) => s.to))
     if (ok.size < sends.length) console.warn(`[form-confirm] ${args.tableId}: ${sends.length - ok.size} confirmation(s) held back by the limits — rows saved`)
+    // The business's logo is read once, and only if a PDF is needed.
+    let logo: Promise<PdfLogo | null> | null = null
     for (const s of sends.filter((x) => ok.has(x.to))) {
       const wanted = confirmTemplate(s.spec, args.lang)
+      // Built at most once for this recipient, however many templates are tried.
+      let document: Promise<{ mediaId: string; filename: string }> | null = null
+      const documentHeader = args.pdf ? (cred: { phoneNumberId: string; accessToken: string }) => (document ??= confirmationDocument(args.pdf!, args, s.rowIndex, cred, (logo ??= loadLogo(args.pdf!.form).catch(() => null)))) : undefined
       const attempt = (template: string, language: string | null | undefined) =>
-        sendStaffAlert({ accountId: args.accountId, numbers: [s.to], template, templateParams: s.params, text: '', label: 'form-confirm', language })
+        sendStaffAlert({ accountId: args.accountId, numbers: [s.to], template, templateParams: s.params, text: '', label: 'form-confirm', language, documentHeader })
       let failed: Array<{ to: string; error: string }>
       // sendStaffAlert catches every per-number send, so a throw means it
       // stopped before anything went to Meta.
@@ -161,5 +187,37 @@ export async function sendFormConfirmations(args: {
     }
   } catch (err) {
     console.error('[form-confirm] failed:', err instanceof Error ? err.message : err)
+  }
+}
+
+/**
+ * The confirmation PDF for one recipient, uploaded to the sending number.
+ * Masked, because the number was typed into a public form and nobody has
+ * shown it is theirs: ID numbers and bank details are left out, phones,
+ * emails, addresses and birth dates are masked. The submitter's PDF holds
+ * every row; a person's holds only their own. Throws, with a plain reason,
+ * when it cannot be made — the template cannot go out without it.
+ */
+async function confirmationDocument(
+  pdf: ConfirmPdfSource,
+  args: { lang?: string | null; reference: string },
+  rowIndex: number | null,
+  cred: { phoneNumberId: string; accessToken: string },
+  logo: Promise<PdfLogo | null>,
+): Promise<{ mediaId: string; filename: string }> {
+  try {
+    const rows = rowIndex === null ? pdf.saved : pdf.saved.slice(rowIndex, rowIndex + 1)
+    if (rows.length === 0) throw new Error('no saved rows')
+    const model = await pdfModelFor(pdf.form, rows, pdf.publicRef, langFor(pdf.form, args.lang), true)
+    const bytes = await buildConfirmationPdf(model, await logo, { timeoutMs: PDF_TIMEOUT_MS })
+    if (bytes.length > PDF_MAX_BYTES) throw new Error('the PDF is too large')
+    const filename = pdfFileName(args.reference)
+    const mediaId = await uploadMediaToMeta({ ...cred, fileBuffer: bytes, mimeType: 'application/pdf', filename })
+    if (!mediaId) throw new Error('Meta gave no media id')
+    return { mediaId, filename }
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err)
+    console.warn('[form-confirm] confirmation PDF not made, message skipped:', reason)
+    throw new Error(`Confirmation PDF not attached: ${reason}`)
   }
 }

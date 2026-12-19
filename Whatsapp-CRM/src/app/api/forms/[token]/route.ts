@@ -275,6 +275,8 @@ export async function POST(req: Request, { params }: { params: Promise<{ token: 
       sensitive: new Set(form.fields.filter(isSensitiveQuestion).map((f) => f.key)),
       lang,
       mainLang: offered.main,
+      // So a template with a document header can carry the confirmation PDF (masked, built only for sends that pass the limits).
+      pdf: { form, saved: created.map((c, i) => ({ id: c.id, created_at: c.created_at, data: rows[i] })), publicRef },
       // The business's own words in that language; stale ones are left out.
       copy: lang === offered.main ? {} : liveCopy(form.config.copy ?? {}, lang, publicFormSources(form), offered.main),
     })

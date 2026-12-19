@@ -723,6 +723,7 @@ export async function sendTemplateMessage(
       headerText: messageParams?.headerText,
       headerMediaUrl,
       headerMediaId,
+      headerFilename: messageParams?.headerFilename,
       buttonParams: messageParams?.buttonParams,
       recipient: to,
     })

@@ -74,3 +74,31 @@ describe('which language of a template is sent', () => {
     expect(h.wheres[0]).toEqual({ account_id: 'acc', name: 'reg_confirm', status: 'APPROVED' })
   })
 })
+
+describe('a document header filled at send time (the confirmation PDF)', () => {
+  const docRow = { ...row('en_US'), header_type: 'document' }
+  const cred = { phoneNumberId: 'p', accessToken: 'tok' }
+
+  it('asks the caller for the file only when the template has a document header, and sends its media id and name', async () => {
+    h.templates = [docRow]
+    const documentHeader = vi.fn().mockResolvedValue({ mediaId: 'm-1', filename: 'Confirmation-R.pdf' })
+    await sendStaffAlert({ ...base, documentHeader })
+    expect(documentHeader).toHaveBeenCalledWith(cred)
+    expect((h.sent[0].messageParams as Record<string, unknown>)).toMatchObject({ headerMediaId: 'm-1', headerFilename: 'Confirmation-R.pdf' })
+  })
+
+  it('never builds the file for a template with a text header', async () => {
+    h.templates = [{ ...row('en_US'), header_type: 'text' }]
+    const documentHeader = vi.fn()
+    await sendStaffAlert({ ...base, documentHeader })
+    expect(documentHeader).not.toHaveBeenCalled()
+    expect((h.sent[0].messageParams as Record<string, unknown>).headerMediaId).toBeUndefined()
+  })
+
+  it('does not send when the file could not be made: the template needs its header', async () => {
+    h.templates = [docRow]
+    const r = await sendStaffAlert({ ...base, documentHeader: () => Promise.reject(new Error('Confirmation PDF not attached: timeout')) })
+    expect(h.sent).toHaveLength(0)
+    expect(r.failed[0].error).toMatch(/not attached/)
+  })
+})
