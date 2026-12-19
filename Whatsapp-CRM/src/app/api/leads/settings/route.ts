@@ -103,11 +103,18 @@ async function ensureColumns(accountId: string) {
   // this account has a settings row to read. It is one upsert, not
   // seventeen statements, and it cannot be cached because a new account
   // can appear at any time.
-  await prisma.leadSettings.upsert({
-    where:  { account_id: accountId },
-    update: {},
-    create: { account_id: accountId },
-  })
+  try {
+    await prisma.leadSettings.upsert({
+      where:  { account_id: accountId },
+      update: {},
+      create: { account_id: accountId },
+    })
+  } catch (err) {
+    // Two first reads on a new account race to create the row; the loser
+    // hits the unique account_id. The row exists either way, which is all
+    // this needed (route.test.ts).
+    if ((err as { code?: string })?.code !== "P2002") throw err
+  }
 }
 
 async function runMigrations() {
