@@ -10,6 +10,7 @@ const h = vi.hoisted(() => ({
   upserts: 0,
   clashAfterFirst: false,
   writes: [] as Array<{ sql: string; values: unknown[] }>,
+  rows: null as null | Array<Record<string, unknown>>,
 }))
 
 vi.mock('@/lib/auth/account', () => ({
@@ -24,7 +25,7 @@ vi.mock('@/lib/db', () => ({
       h.writes.push({ sql: strings.join('?'), values })
       return 0
     },
-    $queryRaw: async () => [{ auto_lead_creation: true, scoring_mode: 'quality' }],
+    $queryRaw: async () => h.rows ?? [{ auto_lead_creation: true, scoring_mode: 'quality' }],
     leadSettings: {
       upsert: async () => {
         h.upserts++
@@ -57,6 +58,7 @@ beforeEach(() => {
   h.upserts = 0
   h.clashAfterFirst = false
   h.writes = []
+  h.rows = null
 })
 
 describe('GET /api/leads/settings on a new account', () => {
@@ -155,5 +157,18 @@ describe('PATCH /api/leads/settings never cuts saved labels quietly', () => {
     const icons = ['🌡️', '❄️', '👨‍👩‍👧‍👦', '🏴󠁧󠁢󠁳󠁣󠁴󠁿']
     await patch({ score_options: icons.map((icon, i) => ({ icon, label: `L${i}` })) })
     expect(stored('score_options')!.map((x) => x.icon)).toEqual(icons)
+  })
+})
+
+describe('GET /api/leads/settings cleans icons saved before the limits', () => {
+  it('an old link icon is not handed to the screen; emoji and images stay', async () => {
+    h.rows = [{
+      auto_lead_creation: false, scoring_mode: 'score',
+      score_options: [{ icon: 'https://tracker.example/p.png', label: 'Hot' }, { icon: '🌡️', label: 'Warm' }, { icon: PNG, label: 'Cold' }],
+      lead_sources: [{ icon: '/x.png', label: 'Web' }],
+    }]
+    const body = await (await GET()).json()
+    expect(body.score_options.map((x: { icon: string }) => x.icon)).toEqual(['', '🌡️', PNG])
+    expect(body.lead_sources[0].icon).toBe('')
   })
 })

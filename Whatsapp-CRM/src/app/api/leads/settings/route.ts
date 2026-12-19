@@ -93,7 +93,9 @@ function normalise(raw: unknown, defaults: ListItem[]): ListItem[] {
   return raw.map((v) => {
     if (typeof v === "string") return { icon: "", label: v }
     if (v && typeof v === "object" && "label" in v) {
-      return { icon: (v as { icon?: string }).icon ?? "", label: String((v as { label: unknown }).label) }
+      // cleanIcon on read too: a link icon saved before the limits is never
+      // handed to a screen that would load it (route.test.ts).
+      return { icon: cleanIcon((v as { icon?: unknown }).icon), label: String((v as { label: unknown }).label) }
     }
     return { icon: "", label: String(v) }
   })

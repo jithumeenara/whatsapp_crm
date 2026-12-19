@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Loader2, Trophy, ThumbsDown, Sparkles } from 'lucide-react'
+import { optionText } from '@/lib/leads/label-icon'
 
 function cn(...c: (string | boolean | undefined | null)[]) { return c.filter(Boolean).join(' ') }
 
@@ -223,7 +224,7 @@ export function CloseLeadDialog({ open, onOpenChange, onConfirm, leadTitle, cont
               <select value={reason} onChange={(e) => selectReason(e.target.value)}
                 className="w-full h-10 rounded-xl border border-slate-200 bg-slate-50 px-3 text-[13px] text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-100 focus:border-indigo-400">
                 <option value="">Select a reason…</option>
-                {reasons.map((r) => <option key={r.label} value={r.label}>{r.icon ? `${r.icon} ` : ""}{r.label}</option>)}
+                {reasons.map((r) => <option key={r.label} value={r.label}>{optionText(r)}</option>)}
               </select>
             </div>
           )}

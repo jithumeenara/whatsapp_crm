@@ -27,6 +27,7 @@ import { ConversionFunnel } from "@/components/leads/conversion-funnel"
 import { SuggestedLeads } from "@/components/leads/suggested-leads"
 import { ToReview } from "@/components/leads/to-review"
 import { decayScore, describeDecay } from "@/lib/leads/score-decay"
+import { optionText } from "@/lib/leads/label-icon"
 import { DuplicateLeadDialog, type DuplicateInfo } from "@/components/leads/duplicate-lead-dialog"
 import { NewFollowUpDialog } from "@/components/leads/new-follow-up-dialog"
 import { ContactPicker, type PickedContact } from "@/components/leads/contact-picker"
@@ -574,7 +575,7 @@ function CreateLeadDialog({
                 value={form.source}
                 onChange={(e) => setForm((f) => ({ ...f, source: e.target.value }))}
               >
-                {sourceOptions.map(({ icon, label }) => <option key={label} value={label}>{icon ? icon + " " : ""}{label}</option>)}
+                {sourceOptions.map((o) => <option key={o.label} value={o.label}>{optionText(o)}</option>)}
               </select>
             </div>
             {(scoringMode === "score" || scoringMode === "both") && (
@@ -585,7 +586,7 @@ function CreateLeadDialog({
                   value={form.score}
                   onChange={(e) => setForm((f) => ({ ...f, score: e.target.value }))}
                 >
-                  {scoreOptions.map(({ icon, label }) => <option key={label} value={label}>{icon ? icon + " " : ""}{label}</option>)}
+                  {scoreOptions.map((o) => <option key={o.label} value={o.label}>{optionText(o)}</option>)}
                 </select>
               </div>
             )}
@@ -1836,7 +1837,7 @@ function LeadsV2() {
             >
               <option value="">Any score</option>
               {scoreOptions.map((o) => (
-                <option key={o.label} value={o.label}>{o.icon} {o.label}</option>
+                <option key={o.label} value={o.label}>{optionText(o)}</option>
               ))}
             </select>
 

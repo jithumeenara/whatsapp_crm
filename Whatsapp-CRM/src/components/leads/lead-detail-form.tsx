@@ -3,6 +3,7 @@
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import type { Lead } from '@/types'
+import { optionText } from '@/lib/leads/label-icon'
 
 const KERALA_DISTRICTS = [
   'Thiruvananthapuram', 'Kollam', 'Pathanamthitta', 'Alappuzha',
@@ -76,8 +77,8 @@ export function LeadDetailForm({ lead, scoringMode, sources = DEFAULT_SOURCES, o
           value={lead.source}
           onChange={(e) => onChange({ source: e.target.value as Lead['source'] })}
         >
-          {sources.map(({ icon, label }) => (
-            <option key={label} value={label}>{icon ? icon + ' ' : ''}{label}</option>
+          {sources.map((s) => (
+            <option key={s.label} value={s.label}>{optionText(s)}</option>
           ))}
         </select>
       </div>

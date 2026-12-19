@@ -333,6 +333,9 @@ function SettingsContent() {
               autoCapitalize="off"
               spellCheck={false}
               name={searchFieldId}
+              // The server's random id/name stays in the page on purpose
+              // (still new on every load); React would only warn about it.
+              suppressHydrationWarning
               aria-autocomplete="none"
               data-lpignore="true"
               data-1p-ignore="true"
@@ -421,6 +424,7 @@ function SettingsContent() {
               autoCapitalize="off"
               spellCheck={false}
               name={`${searchFieldId}-mobile`}
+              suppressHydrationWarning
               aria-autocomplete="none"
               data-lpignore="true"
               data-1p-ignore="true"

@@ -18,6 +18,7 @@ import type { Lead, LeadActivity, Message, ContactNote } from "@/types"
 import { outcomeOf, OUTCOME_COLOR, OUTCOME_LABEL } from "@/lib/leads/outcome"
 import { CloseLeadDialog, type CloseLeadResult } from "@/components/leads/close-lead-dialog"
 import { LeadStageCard } from "@/components/leads/lead-stage-card"
+import { LabelIcon } from "@/components/leads/label-icon"
 import { LeadAdCard } from "@/components/leads/lead-ad-card"
 import { LeadBranch } from "@/components/leads/lead-branch"
 import { ScheduleFollowupDialog } from "@/components/leads/schedule-followup-dialog"
@@ -867,7 +868,9 @@ export default function LeadDetailPage() {
                     className={cn("absolute -right-2 -top-2 flex h-6 min-w-6 items-center justify-center rounded-full px-1 text-[11px] font-bold text-slate-700 shadow-sm ring-2 ring-white",
                       SCORE_BADGE[scoreTone(scoreIndex, scoreOptions.length)])}
                   >
-                    <span aria-hidden="true">{scoreOptions[scoreIndex].icon || scoreOptions[scoreIndex].label.slice(0, 1).toUpperCase()}</span>
+                    {scoreOptions[scoreIndex].icon
+                      ? <LabelIcon icon={scoreOptions[scoreIndex].icon} />
+                      : <span aria-hidden="true">{scoreOptions[scoreIndex].label.slice(0, 1).toUpperCase()}</span>}
                     <span className="sr-only">{scoreOptions[scoreIndex].label} lead</span>
                   </span>
                 )}
@@ -1061,7 +1064,7 @@ export default function LeadDetailPage() {
                     style={{ gridTemplateColumns: `repeat(${Math.min(scoreOptions.length, 4)}, minmax(0, 1fr))` }}>
                     {scoreOptions.map((o, i) => ({ o, tone: scoreTone(i, scoreOptions.length) })).reverse().map(({ o, tone }) => {
                       const on = sameScore(lead.score, o.label)
-                      let mark: React.ReactNode = o.icon ? <span aria-hidden="true">{o.icon}</span> : null
+                      let mark: React.ReactNode = o.icon ? <LabelIcon icon={o.icon} /> : null
                       if (on) mark = <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                       if (savingScore === o.label) mark = <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
                       return (
