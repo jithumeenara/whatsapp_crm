@@ -8,7 +8,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const RANK: Record<string, number> = { viewer: 1, agent: 2, supervisor: 3, admin: 4, owner: 5 }
 
 type Sug = { id: string; account_id: string; item_id: string; status: string; suggested_until: Date; evidence: string; created_at: number }
-type Item = { id: string; account_id: string; name: string; ai_config_id: string; effective_until: Date | null; status: string }
+type Item = { id: string; account_id: string; name: string; ai_config_id: string; effective_until: Date | null; status: string; kind: string; content: string }
 
 const h = vi.hoisted(() => ({
   role: 'admin' as string,
@@ -45,7 +45,8 @@ vi.mock('@/lib/rate-limit', () => ({
 }))
 vi.mock('@/lib/ai/knowledge-store', () => ({ invalidateKnowledge: (id: string) => { h.invalidated.push(id) } }))
 vi.mock('@/lib/ai/human-date', () => ({ businessTimezone: async () => 'Asia/Kolkata' }))
-vi.mock('@/lib/ai/knowledge-insights/validity-scan', () => ({
+vi.mock('@/lib/ai/knowledge-insights/validity-scan', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/ai/knowledge-insights/validity-scan')>()),
   isMissingTable: () => false,
   scanAccountValidity: async (acc: string) => { h.scanCalls.push(acc); return { scanned: 3, created: 1 } },
 }))
@@ -57,6 +58,12 @@ vi.mock('@/lib/db', () => {
         return [...sugs.values()]
           .filter((s) => s.account_id === acc && s.status === 'pending' && items.get(s.item_id)?.effective_until == null)
           .map((s) => ({ ...s, item_name: items.get(s.item_id)!.name }))
+      }
+      if (q.sql.includes('LEFT(content')) {
+        // The entry as it is now (re-read inside the accept transaction): [cap, item id, account id].
+        const [, itemId, acc] = q.values as [number, string, string]
+        const i = items.get(itemId)
+        return i && i.account_id === acc ? [{ kind: i.kind, question: null, answer: null, content: i.content, status: i.status }] : []
       }
       const [id, acc] = q.values as [string, string]
       const s = sugs.get(id)
@@ -127,7 +134,10 @@ const SOTHER = '44444444-4444-4444-8444-444444444444'
 const I1 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 const I2 = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
 const IOTHER = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
-const NEXT_YEAR = new Date(Date.now() + 200 * 86_400_000)
+// 31 March next year: the end of that day in Kolkata, which is what the detector reads from the entry text below.
+const NEXT_YEAR_NUM = new Date().getFullYear() + 1
+const NEXT_YEAR = new Date(Date.UTC(NEXT_YEAR_NUM, 2, 31, 18, 29, 59, 999))
+const TEXT = `The offer is valid till 31 March ${NEXT_YEAR_NUM}.`
 
 const decide = (id: string, body: unknown) =>
   decidePost(new Request('http://x/v', { method: 'POST', body: JSON.stringify(body) }), { params: Promise.resolve({ id }) })
@@ -136,9 +146,9 @@ const scan = () => scanPost(new Request('http://x/scan', { method: 'POST' }))
 beforeEach(() => {
   h.role = 'admin'; h.limited = false; h.invalidated = []; h.scanCalls = []; h.audits = []
   sugs.clear(); items.clear()
-  items.set(I1, { id: I1, account_id: 'acc', name: 'Fee list', ai_config_id: 'cfg', effective_until: null, status: 'trained' })
-  items.set(I2, { id: I2, account_id: 'acc', name: 'Hostel offer', ai_config_id: 'cfg', effective_until: null, status: 'trained' })
-  items.set(IOTHER, { id: IOTHER, account_id: 'other', name: 'Secret', ai_config_id: 'cfg2', effective_until: null, status: 'trained' })
+  items.set(I1, { id: I1, account_id: 'acc', name: 'Fee list', ai_config_id: 'cfg', effective_until: null, status: 'trained', kind: 'text', content: TEXT })
+  items.set(I2, { id: I2, account_id: 'acc', name: 'Hostel offer', ai_config_id: 'cfg', effective_until: null, status: 'trained', kind: 'text', content: TEXT })
+  items.set(IOTHER, { id: IOTHER, account_id: 'other', name: 'Secret', ai_config_id: 'cfg2', effective_until: null, status: 'trained', kind: 'text', content: TEXT })
   const mk = (id: string, account_id: string, item_id: string): Sug => ({ id, account_id, item_id, status: 'pending', suggested_until: NEXT_YEAR, evidence: 'valid till soon', created_at: 1 })
   sugs.set(S1, mk(S1, 'acc', I1))
   sugs.set(S2, mk(S2, 'acc', I1)) // a second date for the same entry
@@ -248,6 +258,32 @@ describe('decide', () => {
     expect(sugs.get(S1)!.status).toBe('dismissed')
     expect((await decide(S1, { action: 'accept' })).status).toBe(409)
     expect(items.get(I1)!.effective_until).toBeNull()
+  })
+
+  it('accept after the entry text was edited so the date is gone: 409, nothing set, the suggestion leaves the list', async () => {
+    items.get(I1)!.content = 'We no longer run this offer.'
+    const res = await decide(S1, { action: 'accept' })
+    expect(res.status).toBe(409)
+    expect(((await res.json()) as { error: string }).error).toBe('This entry has changed; scan again')
+    expect(items.get(I1)!.effective_until).toBeNull()
+    expect(sugs.get(S1)!.status).toBe('dismissed')
+    expect(h.invalidated).toEqual([])
+  })
+
+  it('accept after the entry text now says a different date: 409 and nothing set', async () => {
+    items.get(I1)!.content = `The offer is valid till 30 June ${NEXT_YEAR_NUM}.`
+    expect((await decide(S1, { action: 'accept' })).status).toBe(409)
+    expect(items.get(I1)!.effective_until).toBeNull()
+    expect(sugs.get(S1)!.status).toBe('dismissed')
+  })
+
+  it('accept after the entry was switched off: 409 and nothing set', async () => {
+    items.get(I1)!.status = 'disabled'
+    const res = await decide(S1, { action: 'accept' })
+    expect(res.status).toBe(409)
+    expect(((await res.json()) as { error: string }).error).toBe('This entry has changed; scan again')
+    expect(items.get(I1)!.effective_until).toBeNull()
+    expect(sugs.get(S1)!.status).toBe('dismissed')
   })
 
   it('accept never overwrites an end date the entry already has', async () => {

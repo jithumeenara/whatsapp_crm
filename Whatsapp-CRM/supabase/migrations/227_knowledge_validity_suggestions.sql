@@ -10,8 +10,9 @@
 -- it is still empty.
 --
 -- One row per (entry, text it was read from, date). content_hash is a hash of
--- the scanned text, so a rerun adds nothing, a dismissed date stays dismissed
--- until the entry's text changes, and an edited entry is read afresh.
+-- the scanned text, kept for information. The scan itself skips any date that
+-- already has a row for the entry, so a dismissed date stays dismissed even
+-- after the text is edited or a website entry is re-synced.
 --
 -- Account and entry links cascade (the workspace's own data). decided_by is
 -- ON DELETE RESTRICT like every link to users (migration 132): removing a
@@ -49,3 +50,13 @@ CREATE UNIQUE INDEX IF NOT EXISTS knowledge_validity_suggestions_uniq
 
 CREATE INDEX IF NOT EXISTS knowledge_validity_suggestions_account_status_idx
   ON knowledge_validity_suggestions (account_id, status);
+
+-- When the scan last read an entry. The scan reads at most 500 entries a run,
+-- the ones never read or edited since (validity_scanned_at < updated_at) first,
+-- so a knowledge base with more than 500 entries is covered over several runs.
+-- Only the scan writes this column; it is set to the moment the scan began, so an
+-- entry edited during the scan is read again next time. ai_knowledge_items has no
+-- trigger that touches updated_at, so setting this never makes an entry look edited.
+-- A date that already has a row (pending, accepted or dismissed) for an entry is
+-- never suggested again, whatever the text hash; content_hash is for information.
+ALTER TABLE ai_knowledge_items ADD COLUMN IF NOT EXISTS validity_scanned_at timestamptz;

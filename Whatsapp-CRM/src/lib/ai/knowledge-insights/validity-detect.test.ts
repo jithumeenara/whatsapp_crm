@@ -60,8 +60,8 @@ describe('markers', () => {
 describe('years', () => {
   it('a date with no year is the next time it comes round', () => {
     expect(untils('valid till 31 March')).toEqual([END_31_MAR_2027])
-    // 10 December has already gone by on 19 December 2026.
-    expect(untils('offer ends 10 December')).toEqual(['2027-12-10T18:29:59.999Z'])
+    // 10 September went by more than 60 days before 19 December 2026 (a day just gone is this year's: see below).
+    expect(untils('offer ends 10 September')).toEqual(['2027-09-10T18:29:59.999Z'])
   })
   it('today itself still counts when the date is today', () => {
     expect(untils('last date 19 December')).toEqual(['2026-12-19T18:29:59.999Z'])
@@ -156,5 +156,52 @@ describe('several dates', () => {
       END_31_MAR_2027,
       '2027-06-30T18:29:59.999Z',
     ])
+  })
+})
+
+describe('a date with no year that has just passed', () => {
+  // NOW is 19 December 2026. 20 October is exactly 60 days back, 19 October is 61.
+  it('within the last 60 days it is THIS year\'s date, already passed', () => {
+    expect(untils('offer ends 10 December')).toEqual(['2026-12-10T18:29:59.999Z'])
+    expect(untils('offer ends 20 October')).toEqual(['2026-10-20T18:29:59.999Z'])
+  })
+  it('61 days back or more it is the next occurrence', () => {
+    expect(untils('offer ends 19 October')).toEqual(['2027-10-19T18:29:59.999Z'])
+    expect(untils('offer ends 10 September')).toEqual(['2027-09-10T18:29:59.999Z'])
+  })
+  it('works across New Year: 28 December seen on 10 January is last year\'s', () => {
+    expect(untils('offer ends 28 December', KOLKATA, new Date('2027-01-10T04:30:00.000Z'))).toEqual(['2026-12-28T18:29:59.999Z'])
+  })
+  it('a date still to come is unchanged', () => {
+    expect(untils('valid till 31 March')).toEqual([END_31_MAR_2027])
+  })
+})
+
+describe('very long runs of spaces (ReDoS)', () => {
+  const N = 100_000
+  const cases: Array<[string, string]> = [
+    ['spaces after "March 5"', `valid till March 5${' '.repeat(N)}`],
+    ['newlines after "March 5"', `valid till March 5${'\n'.repeat(N)}`],
+    ['spaces and newlines mixed after "March 5"', `valid till March 5${' \n'.repeat(N / 2)}`],
+    ['spaces then a comma after "March 5"', `valid till March 5${' '.repeat(N)},${' '.repeat(N)}x`],
+    ['spaces after "5 March"', `valid till 5 March${' '.repeat(N)}`],
+    ['spaces between day and month', `valid till 5${' '.repeat(N)}x`],
+    ['spaces after a marker', `valid till${' '.repeat(N)}x`],
+    ['many "March 5 " in a row', 'valid till March 5 '.repeat(N / 20)],
+    ['many "5 -" in a row', 'valid till ' + '5 - '.repeat(N / 4)],
+    ['dashes after a day', `valid till 5${'-'.repeat(N)}x`],
+    ['a long run of digits', `valid till ${'1'.repeat(N)}`],
+    ['thousands of different dates', Array.from({ length: 3000 }, (_, i) => `valid till ${(i % 28) + 1}/${(i % 12) + 1}/${2026 + (i % 3)}`).join('\n')],
+    ['commas after "March 5"', `valid till March 5${','.repeat(N)}`],
+    ['spaces after a date and before a marker', `31/03/2027${' '.repeat(N)}x`],
+  ]
+  it.each(cases)('%s finishes in under 200 ms', (_name, text) => {
+    const t0 = performance.now()
+    find(text)
+    expect(performance.now() - t0).toBeLessThan(200)
+  })
+  it('still reads the date when the spaces are squeezed', () => {
+    expect(untils(`valid till March 31 ${' '.repeat(50)} 2027`)).toEqual([END_31_MAR_2027])
+    expect(untils('valid till   March 31   ,   2027')).toEqual([END_31_MAR_2027])
   })
 })

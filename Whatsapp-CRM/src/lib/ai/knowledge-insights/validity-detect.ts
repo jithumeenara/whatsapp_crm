@@ -8,7 +8,8 @@
  *
  * Day first for all-number dates, as in India: 04/05/2027 is 4 May. A date
  * with no year is its next occurrence on or after today in the business
- * zone. The end is the last millisecond of that day in that zone
+ * zone, except a day that went by in the last 60 days, which is that day
+ * this year (already passed). The end is the last millisecond of that day in that zone
  * (parseValidityInput), never the server clock's zone.
  */
 import { parseValidityInput } from '@/lib/ai/knowledge-validity'
@@ -21,9 +22,13 @@ export interface FoundValidityDate {
 }
 
 export const EVIDENCE_MAX = 300
+/** Reading stops after this many different dates (the scan skips an entry with more than a handful anyway). */
+export const MAX_FOUND = 50
 const YEARS_AHEAD_MAX = 3
 const YEARS_BACK_MAX = 2
 const DAY_MS = 86_400_000
+/** A year-less day that went by this many days ago or fewer is this year's date, already passed. */
+const RECENT_PAST_DAYS = 60
 
 const EN_MONTHS: Array<[string, number]> = [
   ['january', 1], ['jan', 1], ['february', 2], ['feb', 2], ['march', 3], ['mar', 3], ['april', 4], ['apr', 4],
@@ -43,6 +48,10 @@ const MONTH_ALT =
 /** Old-style Malayalam chillu (consonant + virama + ZWJ) to the single-letter form, so spellings match. */
 function normalize(text: string): string {
   return text
+    // Squeeze runs of white space (one space, or one newline for a line break) so a huge run cannot slow the patterns.
+    // Both patterns are single-pass: no overlapping repeats.
+    .replace(/[^\S\n]+/g, ' ')
+    .replace(/ ?\n[ \n]*/g, '\n')
     .replace(/ണ്‍/g, 'ൺ')
     .replace(/ന്‍/g, 'ൻ')
     .replace(/ര്‍/g, 'ർ')
@@ -74,7 +83,7 @@ const PATTERNS: Array<{ re: RegExp; read: (m: RegExpExecArray) => Omit<RawDate, 
   },
   {
     // March 31, 2027 / March 31st / മാർച്ച് 31
-    re: new RegExp(`(${MONTH_ALT})\\.?[\\s-]*(\\d{1,2})(?![\\d])${SUFFIX}(?:\\s*,?\\s*(\\d{4})(?![\\d]))?`, 'giu'),
+    re: new RegExp(`(${MONTH_ALT})\\.?[\\s-]*(\\d{1,2})(?!\\d)${SUFFIX}(?:\\s*(?:,\\s*)?(\\d{4})(?!\\d))?`, 'giu'),
     read: (m) => ({ day: Number(m[2]), month: MONTH_NUMBER.get(m[1].toLowerCase()) ?? 0, year: m[3] ? Number(m[3]) : null }),
   },
 ]
@@ -114,13 +123,16 @@ const pad = (n: number, w = 2) => String(n).padStart(w, '0')
 
 /** The sentence around [start, end), cut to EVIDENCE_MAX characters around the date if it is very long. */
 function sentenceAround(text: string, start: number, end: number): string {
-  let a = 0
-  const before = text.slice(0, start)
+  // Look only a little way each side: the cut below never keeps more than this, and a whole-text scan per
+  // date would be quadratic on a text with thousands of dates.
+  const reach = EVIDENCE_MAX * 2
+  let a = Math.max(0, start - reach)
+  const before = text.slice(a, start)
   const backRe = /[\n!?।]|\.(?=\s)/g
   let bm: RegExpExecArray | null
-  while ((bm = backRe.exec(before))) a = bm.index + 1
-  let b = text.length
-  const fwd = /[\n!?।]|\.(?=\s|$)/.exec(text.slice(end))
+  while ((bm = backRe.exec(before))) a = Math.max(0, start - reach) + bm.index + 1
+  let b = Math.min(text.length, end + reach)
+  const fwd = /[\n!?।]|\.(?=\s|$)/.exec(text.slice(end, b))
   if (fwd) b = end + fwd.index + 1
   if (b - a > EVIDENCE_MAX * 2) {
     // Collapse first so spaces do not eat the budget.
@@ -162,6 +174,7 @@ export function detectValidityDates(text: string, opts: { timeZone: string; now:
   }
 
   const found = new Map<number, FoundValidityDate>()
+  const untilByDay = new Map<string, Date | null>()
   for (const r of taken) {
     const head = src.slice(Math.max(0, r.start - 90), r.start).replace(/^[\s\S]*\n/, '')
     const tail = src.slice(r.end, r.end + 40)
@@ -170,20 +183,41 @@ export function detectValidityDates(text: string, opts: { timeZone: string; now:
 
     let year = r.year
     if (year === null) {
-      // The next time this day comes round, today included. 29 February waits for a leap year.
-      year = today.y
-      for (let i = 0; i < 9; i++, year++) {
-        if (!isRealDate(year, r.month, r.day)) continue
-        if (year > today.y || r.month > today.m || (r.month === today.m && r.day >= today.d)) break
+      // A day that went by in the last 60 days is this year's date, already passed ("offer ends 10 December",
+      // read on 19 December). Otherwise the next time this day comes round, today included. 29 February waits
+      // for a leap year.
+      const todayDay = Date.UTC(today.y, today.m - 1, today.d) / DAY_MS
+      let recent: number | null = null
+      for (const y of [today.y, today.y - 1]) {
+        if (!isRealDate(y, r.month, r.day)) continue
+        const back = todayDay - Date.UTC(y, r.month - 1, r.day) / DAY_MS
+        if (back >= 1 && back <= RECENT_PAST_DAYS) { recent = y; break }
+      }
+      if (recent !== null) {
+        year = recent
+      } else {
+        year = today.y
+        for (let i = 0; i < 9; i++, year++) {
+          if (!isRealDate(year, r.month, r.day)) continue
+          if (year > today.y || r.month > today.m || (r.month === today.m && r.day >= today.d)) break
+        }
       }
     }
     if (!isRealDate(year, r.month, r.day)) continue
-    const until = parseValidityInput(`${pad(year, 4)}-${pad(r.month)}-${pad(r.day)}`, 'until', opts.timeZone)
+    const key = `${pad(year, 4)}-${pad(r.month)}-${pad(r.day)}`
+    // The zone lookup is slow, and a long list repeats the same date: do it once per date.
+    let until = untilByDay.get(key)
+    if (until === undefined) {
+      until = parseValidityInput(key, 'until', opts.timeZone)
+      untilByDay.set(key, until)
+    }
     if (!until) continue
     const ms = until.getTime()
     if (ms > maxMs || ms < minMs) continue
     if (found.has(ms)) continue
     found.set(ms, { until, evidence: sentenceAround(src, r.start, r.end) })
+    // A list this long is a timetable; the caller skips it, so reading on only costs time.
+    if (found.size > MAX_FOUND) break
   }
   return [...found.values()]
 }

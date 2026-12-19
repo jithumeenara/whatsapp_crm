@@ -14,9 +14,12 @@
  */
 import { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/db'
-import { isMissingTable } from './validity-scan'
+import { businessTimezone } from '@/lib/ai/human-date'
+import { isMissingTable, itemText, SCAN_TEXT_CAP } from './validity-scan'
+import { detectValidityDates } from './validity-detect'
 
 export const LIST_CAP = 200
+const CHANGED = 'This entry has changed; scan again'
 
 export class ValidityNotFound extends Error {
   readonly status = 404 as const
@@ -99,8 +102,22 @@ export async function decideValidity(accountId: string, userId: string, id: stri
     return decided
   }
 
+  const zone = await businessTimezone(accountId)
+  const now = new Date()
   try {
     await prisma.$transaction(async (tx) => {
+      // The entry may have been edited or switched off since the scan: read it as it is now, and only go on
+      // if the text still says this end date.
+      const current = await tx.$queryRaw<Array<{ kind: string; question: string | null; answer: string | null; content: string | null; status: string }>>(Prisma.sql`
+        SELECT kind, question, answer, LEFT(content, ${SCAN_TEXT_CAP}::int) AS content, status
+        FROM ai_knowledge_items
+        WHERE id = ${row.item_id}::uuid AND account_id = ${accountId}::uuid
+        FOR UPDATE
+      `)
+      const entry = current[0]
+      const stillSays = !!entry && entry.status !== 'disabled' &&
+        detectValidityDates(itemText(entry), { timeZone: zone, now }).some((f) => f.until.getTime() === until.getTime())
+      if (!stillSays) throw new ValidityConflict(CHANGED)
       const claimed = await tx.$executeRaw(Prisma.sql`
         UPDATE knowledge_validity_suggestions
         SET status = 'accepted', decided_by = ${userId}::uuid, decided_at = now()
@@ -127,6 +144,14 @@ export async function decideValidity(accountId: string, userId: string, id: stri
         SET status = 'dismissed', decided_by = ${userId}::uuid, decided_at = now()
         WHERE item_id = ${row.item_id}::uuid AND account_id = ${accountId}::uuid AND status = 'pending'
       `).catch((e: unknown) => console.error('[knowledge-validity] could not close stale suggestions:', e instanceof Error ? e.message : e))
+    }
+    if (err instanceof ValidityConflict && err.message === CHANGED) {
+      // Nothing was saved. This date no longer matches the entry, so it leaves the list.
+      await prisma.$executeRaw(Prisma.sql`
+        UPDATE knowledge_validity_suggestions
+        SET status = 'dismissed', decided_by = ${userId}::uuid, decided_at = now()
+        WHERE id = ${id}::uuid AND account_id = ${accountId}::uuid AND status = 'pending'
+      `).catch((e: unknown) => console.error('[knowledge-validity] could not close changed suggestion:', e instanceof Error ? e.message : e))
     }
     throw err
   }

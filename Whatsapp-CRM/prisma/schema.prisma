@@ -1880,6 +1880,11 @@ model AiKnowledgeItem {
   /// has changed something.
   last_change Json?
 
+  /// When the end-date scan last read this entry (migration 227). Set by the
+  /// scan only, to the moment it began; an entry edited since has a later
+  /// updated_at and is read again.
+  validity_scanned_at DateTime? @db.Timestamptz(6)
+
   created_at DateTime @default(now()) @db.Timestamptz(6)
   updated_at DateTime @updatedAt @db.Timestamptz(6)
 
