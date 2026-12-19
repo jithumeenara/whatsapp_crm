@@ -17,7 +17,7 @@
 import { personaForConversation } from '@/lib/whatsapp/number-settings'
 import { teamHoursNow, teamHoursPromptBlock } from './team-hours'
 import { loadCompanyProfile, formatCompanyBlock } from './company-profile'
-import { localDate, localWeekday } from '@/lib/agents/zoned-time'
+import { AWAITING_HUMAN_RULES, UNASKED_PROMISE_RULE, UPCOMING_RULES, businessNowBlock } from './reply-rules'
 import { buildCustomerContext } from './customer-context'
 import { loadKnowledge } from './knowledge-store'
 import { selectRelevantContext, formatKnowledgeBlock, type SelectedContext } from './knowledge'
@@ -197,12 +197,7 @@ export async function loadPromptSources(args: {
   // different instants for a business in Kerala, one in Dubai and a
   // server in Frankfurt, and being wrong means ringing somebody at six.
   const timezone = companyProfile?.timezone?.trim() || 'Asia/Kolkata'
-  const today = localDate(timezone)
-  const weekday = localWeekday(timezone)
-  const nowBlock =
-    today && weekday
-      ? `Today is ${weekday}, ${today}. The business operates in the ${timezone} time zone — every date and time you are told, or that you record, is in that zone.`
-      : ''
+  const nowBlock = businessNowBlock(timezone)
   const teamBlock = team ? teamHoursPromptBlock(team) : ''
 
   return {
@@ -301,16 +296,7 @@ ${args.numberPersona.trim().slice(0, 1000)}` : ''
   // Anything without a date in the knowledge, or with one already past,
   // is still something the business does — it is just not upcoming, and
   // saying so is the honest answer.
-  if (knowledgeBlock) {
-    parts.push(
-      [
-        'UPCOMING AND SCHEDULED ITEMS:',
-        '- When asked what is upcoming, scheduled, next, or open for registration, list ONLY items the knowledge gives a specific date for, and only where that date is today or later.',
-        '- Something the knowledge describes without a date is offered generally but not scheduled. Do not list it as upcoming. If it is relevant, say it is offered and that dates have not been announced yet.',
-        '- Never invent or estimate a date.',
-      ].join('\n'),
-    )
-  }
+  if (knowledgeBlock) parts.push(UPCOMING_RULES)
 
   // Its own earlier replies are not a source (see list-grounding.ts,
   // which also checks the reply's list in code).
@@ -368,16 +354,7 @@ ${args.numberPersona.trim().slice(0, 1000)}` : ''
   // kept it on some, so the same question got an answer one time and a
   // brush-off the next. Answering what was asked, and offering nothing
   // more, is both the better reply and the rule it actually follows.
-  if (args.awaitingHuman) {
-    parts.push(
-      [
-        'IMPORTANT — this conversation has already been passed to a colleague, and the customer has been told somebody will contact them.',
-        'If they ask a question that the reference material answers, answer exactly that question, briefly, then add one short line that a colleague will be in touch.',
-        'Otherwise acknowledge what they said, briefly, and confirm that a colleague will be in touch. If they have given information — a phone number, a time, a detail about themselves — say it has been noted and passed on.',
-        'Do NOT ask a question. Do NOT introduce a new topic. Do NOT offer or suggest any service, product, course or programme they did not ask about, even if it seems relevant to what they wrote.',
-      ].join(' '),
-    )
-  }
+  if (args.awaitingHuman) parts.push(AWAITING_HUMAN_RULES)
 
   // ── A form was just submitted ─────────────────────────────────────
   //
@@ -442,6 +419,8 @@ ${args.numberPersona.trim().slice(0, 1000)}` : ''
   if (toolInstruction) parts.push(toolInstruction)
 
   stable.push(TEAM_MEMBER_RULE)
+  // No "a colleague will contact you" tacked onto an answer (reply-rules.ts).
+  stable.push(UNASKED_PROMISE_RULE)
 
   stable.push(WHATSAPP_REPLY_STYLE)
 

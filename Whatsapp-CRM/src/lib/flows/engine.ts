@@ -64,7 +64,9 @@ import { selectRelevantContext, formatKnowledgeBlock } from "@/lib/ai/knowledge"
 import { loadKnowledge } from "@/lib/ai/knowledge-store";
 import { buildReplyMeta, recordReplyMeta } from "@/lib/ai/reply-sources";
 import { GROUNDING_RULES, LONG_LIST_RULES, enforceGroundedList } from "@/lib/ai/list-grounding";
-import { historyTurns, type HistoryTurn } from "@/lib/ai/history";
+import { historyTurns, TEAM_MEMBER_RULE, type HistoryTurn } from "@/lib/ai/history";
+import { fenceCustomerContext } from "@/lib/ai/prompt-fence";
+import { AWAITING_HUMAN_RULES, UNASKED_PROMISE_RULE, UPCOMING_RULES, businessNowBlock } from "@/lib/ai/reply-rules";
 import { recordAiUsage } from "@/lib/ai/usage";
 import { aiBudgetState, BUDGET_HANDOVER_NOTE } from "@/lib/ai/budget";
 import { MOVED_CONVERSATION_REASON, runScopeFor } from "./run-scope";
@@ -1826,7 +1828,7 @@ async function advanceFromNodeKey(
         const [aiConfig, replyConversation] = await Promise.all([
           prisma.aiConfig.findUnique({ where: { account_id: run.account_id } }),
           run.conversation_id
-            ? prisma.conversation.findUnique({ where: { id: run.conversation_id }, select: { channel: true } }).catch(() => null)
+            ? prisma.conversation.findUnique({ where: { id: run.conversation_id }, select: { channel: true, status: true } }).catch(() => null)
             : Promise.resolve(null),
         ]);
         const replyChannel = replyConversation?.channel ?? "whatsapp";
@@ -2101,16 +2103,49 @@ async function advanceFromNodeKey(
             : Promise.resolve(""),
         ]);
 
+        // Handed to a person and no colleague has written in the last day:
+        // the same "already passed to a colleague" rule as the assistant's
+        // own replies (auto-reply.ts, awaitingHuman). Plus the persona of
+        // this WhatsApp number and the language the customer chose.
+        const [awaitingHuman, numberPersona, chosenLanguage] = await Promise.all([
+          replyConversation?.status === "pending" && run.conversation_id
+            ? prisma.message
+                .findFirst({
+                  where: { conversation_id: run.conversation_id, sender_type: "agent", created_at: { gt: new Date(Date.now() - 24 * 60 * 60 * 1000) } },
+                  select: { id: true },
+                })
+                .then((m) => !m)
+                .catch(() => false)
+            : Promise.resolve(false),
+          run.conversation_id
+            ? import("@/lib/whatsapp/number-settings").then((m) => m.personaForConversation(run.account_id, run.conversation_id!)).catch(() => null)
+            : Promise.resolve(null),
+          run.contact_id
+            ? prisma.contact
+                .findUnique({ where: { id: run.contact_id }, select: { preferred_language: true } })
+                .then((c) => c?.preferred_language?.trim() || null)
+                .catch(() => null)
+            : Promise.resolve(null),
+        ]);
+        const nowBlock = businessNowBlock(companyProfile?.timezone?.trim() || "Asia/Kolkata");
+
         const promptParts = [
           // Order matters: who the business is, then who this customer
           // is, then what the assistant was told to be, then the
           // knowledge retrieved for this specific question. The model
           // reads it as context narrowing down to the task.
           formatCompanyBlock(companyProfile, "customer") || undefined,
-          customerContext || undefined,
           aiConfig.system_prompt ?? undefined,
+          numberPersona?.trim() ? `ON THIS WHATSAPP NUMBER:\n${numberPersona.trim().slice(0, 1000)}` : undefined,
+          // Today's date in the business's zone — without it "upcoming"
+          // and "tomorrow" mean nothing (reply-rules.ts).
+          nowBlock || undefined,
+          // Words the customer set themselves (a profile name) are data,
+          // fenced like knowledge (prompt-fence.ts).
+          customerContext ? fenceCustomerContext(customerContext) : undefined,
           knowledgeBlock || undefined,
         ].filter((p): p is string => Boolean(p));
+        if (knowledgeBlock) promptParts.push(UPCOMING_RULES);
         // Its own earlier replies are not a source; the reply's list is
         // also checked in code after generation.
         promptParts.push(GROUNDING_RULES);
@@ -2147,6 +2182,7 @@ async function advanceFromNodeKey(
         if (cfg.system_prompt) {
           promptParts.push(`Additionally, for this step: ${cfg.system_prompt}`);
         }
+        if (awaitingHuman) promptParts.push(AWAITING_HUMAN_RULES);
         // Language is worked out from what the customer actually wrote,
         // per message, rather than pinned in settings. A language chosen
         // during setup is a guess made before anybody has written in, and
@@ -2162,7 +2198,7 @@ async function advanceFromNodeKey(
             `Always reply in ${aiConfig.reply_language}, regardless of which language the customer writes in.`,
           );
         } else {
-          promptParts.push(buildLanguageBlock(lastUserMessage));
+          promptParts.push(buildLanguageBlock(lastUserMessage, chosenLanguage));
         }
 
         // Lookups are only offered when there is a contact to scope them
@@ -2180,6 +2216,11 @@ async function advanceFromNodeKey(
         if (customerToolContext) {
           promptParts.push(await buildCustomerToolInstruction(run.account_id, { searchTables }));
         }
+        // Lines a colleague wrote in this chat, and no "a colleague will
+        // contact you" tacked onto an answer — same as the assistant's own
+        // prompt (history.ts, reply-rules.ts).
+        promptParts.push(TEAM_MEMBER_RULE);
+        promptParts.push(UNASKED_PROMISE_RULE);
         // Appended last so it is the most recent instruction the model
         // reads, and applies regardless of what the account wrote above.
         promptParts.push(WHATSAPP_REPLY_STYLE);
