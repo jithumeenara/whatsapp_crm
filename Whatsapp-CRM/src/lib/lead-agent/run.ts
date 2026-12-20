@@ -256,6 +256,11 @@ export async function runLead(mode: AgentMode, facts: LeadFacts, d: RunDeps): Pr
         if (needsCustomerStart(channel as AgentChannel) && b.customerStarted !== true) {
           return skip(id, 'draft_message', 'The customer has not written on this chat yet, so there is nothing to reply to. (customer_not_started)')
         }
+        // S8: nothing is written for a customer who said no, or a number WhatsApp has stopped — not even a draft.
+        const stop = checkAutoSend({ ...b, mode: 'autopilot', kind: b.windowOpen ? 'text' : 'template' })
+        if (!stop.allow && (stop.code === 'not_interested' || stop.code === 'meta_opted_out' || stop.code === 'meta_unreachable')) {
+          return skip(id, 'draft_message', `${stop.reason} (${stop.code})`)
+        }
         let payload: Record<string, unknown>
         if (b.windowOpen) {
           const a = await getAssessment()

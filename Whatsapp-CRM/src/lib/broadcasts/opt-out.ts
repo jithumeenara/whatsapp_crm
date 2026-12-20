@@ -9,6 +9,7 @@
  * own questions are not affected — this is about campaigns.
  */
 
+import { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/db'
 
 export type OptOutSource = 'meta_stop_button' | 'stop_keyword' | 'manual'
@@ -27,13 +28,32 @@ export async function setMarketingConsent(args: {
       where: { id: args.contactId, account_id: args.accountId, opt_in_status: { not: 'opted_out' } },
       data: { opt_in_status: 'opted_out', opted_out_at: at, opt_in_source: args.source },
     })
+    if (r.count > 0) await logConsent(args.accountId, args.contactId, 'opted_out', args.source, at)
     return r.count > 0
   }
   const r = await prisma.contact.updateMany({
     where: { id: args.contactId, account_id: args.accountId, opt_in_status: 'opted_out' },
     data: { opt_in_status: 'opted_in', opt_in_at: at, opted_out_at: null, opt_in_source: args.source },
   })
+  if (r.count > 0) await logConsent(args.accountId, args.contactId, 'opted_in', args.source, at)
   return r.count > 0
+}
+
+/**
+ * Consent history (S8, migration 240): the contact row keeps only the
+ * latest, so each change is also appended here — DPDP asks a business to
+ * show when and how a person agreed or withdrew. A server without the
+ * table still changes the consent; only the history is missing.
+ */
+async function logConsent(accountId: string, contactId: string, status: 'opted_in' | 'opted_out', source: string, at: Date): Promise<void> {
+  try {
+    await prisma.$executeRaw(
+      Prisma.sql`INSERT INTO contact_consent_events (account_id, contact_id, status, source, at)
+                 VALUES (${accountId}::uuid, ${contactId}::uuid, ${status}, ${source}, ${at})`,
+    )
+  } catch (err) {
+    console.error('[consent] history not written:', err instanceof Error ? err.message : err)
+  }
 }
 
 export const CONSENT_REPLY: Record<'stop' | 'start', string> = {

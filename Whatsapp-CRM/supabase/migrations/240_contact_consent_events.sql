@@ -1,0 +1,23 @@
+-- 240: marketing consent history (conversation-intelligence plan, S8).
+--
+-- contacts keeps only the latest consent (opt_in_status, opted_out_at,
+-- opt_in_source); a START after a STOP overwrites the record of the STOP.
+-- India's DPDP Act asks a business to show when and how a person agreed
+-- or withdrew, so every change is appended here (src/lib/broadcasts/
+-- opt-out.ts setMarketingConsent). Append-only: the app never updates or
+-- deletes a row. A contact or account removal takes its rows with it.
+--
+-- Safe to run twice.
+
+CREATE TABLE IF NOT EXISTS contact_consent_events (
+  id          UUID         PRIMARY KEY DEFAULT gen_random_uuid(),
+  account_id  UUID         NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  contact_id  UUID         NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,
+  status      TEXT         NOT NULL CHECK (status IN ('opted_in', 'opted_out')),
+  source      TEXT         NOT NULL CHECK (char_length(source) <= 40),
+  at          TIMESTAMPTZ  NOT NULL,
+  created_at  TIMESTAMPTZ  NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS contact_consent_events_contact ON contact_consent_events (contact_id, at DESC);
+CREATE INDEX IF NOT EXISTS contact_consent_events_account ON contact_consent_events (account_id, at DESC);

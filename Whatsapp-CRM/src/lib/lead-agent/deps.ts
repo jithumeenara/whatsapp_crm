@@ -22,6 +22,7 @@ import { profilePromptBlock } from '@/lib/ai-agents/profile'
 import { assessSystemPrompt, assessUserMessage, parseAssessment, type Assessment } from './assess'
 import { claimAction, finishAction } from './store'
 import { capabilitiesOf } from './modes'
+import { followUpGuardFacts } from './limits'
 import { looksLikeQuestion } from './decisions/text'
 import { AGENT_CHANNELS, channelLabel, hasReplyWindow, NO_TEMPLATE_REASON, normalizeChannel, outsideWindowReason, TEMPLATE_WHATSAPP_ONLY_REASON, type AgentChannel } from './channels'
 import { DOUBT_TEXT, leadRouting, routeDoubt, type AssignMethod } from './routing'
@@ -229,6 +230,49 @@ export async function buildDeps(args: {
   // When the customer last wrote in the chat we send on (older callers pass only lastCustomerAt).
   const customerAt = chat.sendLastCustomerAt !== undefined ? chat.sendLastCustomerAt : chat.lastCustomerAt
 
+  /**
+   * S8 (conversation-intelligence plan): the customer said no (S5 reading),
+   * Meta's verdict on earlier sends to this number, and the templates
+   * already sent since they last wrote. A read that fails adds nothing
+   * (the other limits still apply). Never throws.
+   */
+  const s8Guard = async () => {
+    try {
+      const [autoRows, errors, stage] = await Promise.all([
+        prisma.leadAgentAction.findMany({
+          where: { account_id: accountId, lead_id: lead.id, action: 'send_message', status: 'sent', created_at: { gte: new Date(now.getTime() - 30 * DAY) } },
+          select: { created_at: true, payload: true },
+          orderBy: { created_at: 'desc' },
+          take: 20,
+        }),
+        lead.contact_id
+          ? prisma.broadcastRecipient.findMany({
+              where: { contact_id: lead.contact_id, broadcast: { account_id: accountId }, error_message: { not: null }, created_at: { gte: new Date(now.getTime() - 90 * DAY) } },
+              select: { error_message: true, created_at: true, sent_at: true },
+              orderBy: { created_at: 'desc' },
+              take: 10,
+            })
+          : [],
+        chat.conversationId
+          ? import('@/lib/ai/temperature-store').then(async (m) => ((await m.temperatureSettingsFor(accountId)).mode === 'off' ? null : m.loadStage(accountId, chat.conversationId!)))
+          : null,
+      ])
+      return followUpGuardFacts({
+        now,
+        lastCustomerAt: customerAt,
+        autoSends: autoRows.map((r) => ({
+          at: r.created_at,
+          kind: r.payload && typeof r.payload === 'object' && (r.payload as { kind?: unknown }).kind === 'template' ? ('template' as const) : ('text' as const),
+        })),
+        broadcastErrors: errors.map((e) => ({ at: e.sent_at ?? e.created_at, message: e.error_message ?? '' })),
+        stage: stage ? { stage: stage.stage, at: stage.at } : null,
+      })
+    } catch (err) {
+      console.error('[lead-agent] follow-up guard not read:', err instanceof Error ? err.message : err)
+      return {}
+    }
+  }
+
   /** Tells the team. Waits for working hours like every staff-facing message, and never throws. */
   const alertTeam = async (a: AgentAlertRequest & { oncePerDay?: boolean }): Promise<void> => {
     let memo: string | null = null
@@ -416,7 +460,7 @@ export async function buildDeps(args: {
     },
 
     async sendFacts(kind) {
-      const [team, contact, dnd, sentRows, tmpl] = await Promise.all([
+      const [team, contact, dnd, sentRows, tmpl, guard] = await Promise.all([
         teamHoursNow(accountId, now),
         lead.contact_id ? prisma.contact.findFirst({ where: { id: lead.contact_id, account_id: accountId }, select: { opt_in_status: true, email: true } }) : null,
         lead.contact_id
@@ -430,6 +474,7 @@ export async function buildDeps(args: {
         settings.template && channel === 'whatsapp'
           ? prisma.messageTemplate.count({ where: { account_id: accountId, name: settings.template, status: 'APPROVED' } })
           : 0,
+        s8Guard(),
       ])
       const startIso = dayStartIso(today, tz)
       const dayStart = startIso ? new Date(startIso) : new Date(now.getTime() - DAY)
@@ -456,6 +501,7 @@ export async function buildDeps(args: {
         sentToLeadLast7d: mine.length,
         sentTodayInWorkspace: sentRows.filter((r) => r.created_at >= dayStart).length,
         dailyCap: settings.dailyCap,
+        ...guard,
       }
     },
 
