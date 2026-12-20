@@ -21,7 +21,8 @@ CREATE TABLE IF NOT EXISTS contact_consent_events (
   created_at  TIMESTAMPTZ  NOT NULL DEFAULT now()
 );
 
--- A database that ran an early draft of this file gets the column too.
+-- Only a local test database ran an early draft of this file (no server
+-- did); this adds its missing column and changes nothing else.
 ALTER TABLE contact_consent_events ADD COLUMN IF NOT EXISTS phone TEXT;
 
 CREATE INDEX IF NOT EXISTS contact_consent_events_contact ON contact_consent_events (contact_id, at DESC);

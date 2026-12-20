@@ -28,6 +28,17 @@ describe('emergency words in an ordinary enquiry are not an emergency', () => {
     ['kuttikku fits vannu, which doctor?', 'seizure'],
     ['chest pain, which doctor should I see?', 'chest pain'],
     ['I think it is a stroke, face drooping', 'stroke signs'],
+    // Re-review: how a family in trouble asks — must never be missed.
+    ['Uppakku stroke, neuro doctor undo?', 'stroke signs'],
+    ['Appachanu heart attack aanu, cardiology doctor available aano?', 'chest pain'],
+    ['heart attack aayi, ambulance undo?', 'chest pain'],
+    ['fits varunnu, doctor undo?', 'seizure'],
+    ['Ammoommakku stroke, doctor undo', 'stroke signs'],
+    ['Bharthavinu stroke, doctor undo', 'stroke signs'],
+    ['patient ku seizure, doctor undo', 'seizure'],
+    ['Grandmother had a stroke, which doctor?', 'stroke signs'],
+    ['brother poisoning, doctor available?', 'poisoning or snake bite'],
+    ['ഉപ്പാക്ക് stroke, doctor undo', 'stroke signs'],
   ])('still an emergency: %s', (text, kind) => {
     expect(detectEmergency(text)).toEqual({ kind })
   })
@@ -44,6 +55,15 @@ describe('a remembered fact needs evidence that supports it', () => {
     expect(norm({ key: 'patient_name', value: 'Ravi', evidence: 'please book it' }, ['please book it'])).toEqual([])
     expect(norm({ key: 'patient_name', value: 'Ravi', evidence: 'Ravi' }, ['Ravi'])).toEqual(['patient_name'])
     expect(norm({ key: 'patient_name', value: 'Shantha', evidence: 'പേര് ശാന്ത' }, ['പേര് ശാന്ത'])).toEqual(['patient_name'])
+  })
+  it('a yes/ok/thanks reply is never evidence, in any script', () => {
+    expect(norm({ key: 'patient_name', value: 'Ravi', evidence: 'ശരി' }, ['ശരി'])).toEqual([])
+    expect(norm({ key: 'allergy', value: 'none', evidence: 'thank you' }, ['thank you'])).toEqual([])
+    expect(norm({ key: 'patient', value: 'Ravi Kumar', evidence: 'yes please' }, ['yes please'])).toEqual([])
+  })
+  it('a few digits do not vouch for a whole number', () => {
+    expect(norm({ key: 'phone', value: '9812345678', evidence: 'room 1234' }, ['room 1234'])).toEqual([])
+    expect(norm({ key: 'phone', value: '+91 98470 12345', evidence: 'call 98470 12345' }, ['call 98470 12345'])).toEqual(['phone'])
   })
   it('numbers must appear in the evidence', () => {
     expect(norm({ key: 'phone', value: '9847012345', evidence: 'my number is' }, ['my number is'])).toEqual([])

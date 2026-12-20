@@ -43,12 +43,16 @@ interface Rule {
   topics?: RegExp[]
 }
 
-// A question about a service, not a person in trouble.
-const ENQUIRY = /\b(unit|clinic|specialist|doctors?|dr|department|dept|op|treatment|cost|fees?|charges?|rate|package|timings?|ward|centre|center|counsell?ing|surgery|available|undo)\b/i
-// About someone, or now.
+// A question about a service, not a person in trouble. Deliberately not
+// "doctor", "available" or "undo": a family in trouble asks exactly that
+// ("Uppakku stroke, doctor undo?"). A false alarm beats a missed emergency.
+const ENQUIRY = /\b(unit|clinic|specialist|department|dept|op|treatment|cost|fees?|charges?|rate|package|timings?|ward|centre|center|counsell?ing|surgery)\b/i
+// About someone, or now. Family words match inside Manglish forms
+// ("appachanu", "ammoommakku", "bharthavinu").
 const PERSONAL = [
-  /\b(my|our|he|she|him|her|father|mother|dad|mom|son|daughter|wife|husband|child|baby|kid|now|urgent|urgently|immediately|help|emergency|vannu|happened|having|ente|ippo|ippol|udane|achan\w*|amma\w*|kutti\w*)\b/i,
-  /(വന്നു|എന്റെ|അച്ഛ|അമ്മ|കുട്ടി|ഇപ്പോൾ|ഉടനെ|ഉടൻ)/,
+  /\b(my|our|he|she|him|her|his|father|mother|dad|mom|son|daughter|wife|husband|child|baby|kid|brother|sister|uncle|aunt|grand\w+|patient|now|urgent|urgently|immediately|help|emergency|ambulance|had|has|got|happened|having|vannu|varunnu|aayi|ente|ippo|ippol|udane|mon|mol|ikka)\b/i,
+  /(achan|amma|appa|uppa|umma|ammoomma|appooppan|chett|chechi|bharya|bhartha|makan|makal|aniyan|aniyath|kutti)/i,
+  /(വന്നു|വരുന്നു|ആയി|എന്റെ|അച്ഛ|അമ്മ|അപ്പ|ഉപ്പ|ഉമ്മ|ചേട്ട|ചേച്ചി|ഭാര്യ|ഭർത്താവ|മക|കുട്ടി|ഇപ്പോൾ|ഉടനെ|ഉടൻ)/,
 ]
 
 // \b does not work around Malayalam letters, so those patterns are plain.

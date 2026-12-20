@@ -127,7 +127,9 @@ function saidByCustomer(evidence: string, customer: string): boolean {
   return e.length >= 2 && customer.includes(e)
 }
 
-const NAME_KEY = /(^|_)(name|peru)($|_)/
+const NAME_KEY = /(^|_)(name|peru)($|_)|^patient$/
+// Replies that carry no detail, in English, Manglish and Malayalam.
+const EMPTY_REPLY = new Set(['ok', 'okay', 'k', 'yes', 'yeah', 'ya', 'no', 'ha', 'haa', 'hmm', 'sure', 'please', 'pls', 'thanks', 'thank', 'you', 'thankyou', 'sheri', 'seri', 'shari', 'athe', 'aa', 'mm', 'illa', 'venda', 'ശരി', 'ഓക്കെ', 'ഓക്കേ', 'അതെ', 'ഉം', 'ഉവ്വ്', 'ആ', 'ശരിയാണ്', 'നന്ദി', 'ഇല്ല', 'വേണ്ട'])
 // Letters outside Latin: a value may be a translation or transliteration.
 const OTHER_SCRIPT = /[^\u0000-\u024f\s\d]/
 
@@ -143,10 +145,12 @@ const OTHER_SCRIPT = /[^\u0000-\u024f\s\d]/
 function evidenceSupports(key: string, value: string, evidence: string): boolean {
   const e = squash(evidence)
   const v = squash(value)
+  if (e.split(' ').every((w) => EMPTY_REPLY.has(w))) return false
   const vDigits = v.replace(/\D+/g, '')
   if (vDigits) {
     const eDigits = e.replace(/\D+/g, '')
-    if (!eDigits || !(eDigits.includes(vDigits) || (vDigits.includes(eDigits) && eDigits.length >= Math.min(4, vDigits.length)))) return false
+    // A country code may be added; a few digits cannot stand for a number.
+    if (!eDigits || !(eDigits.includes(vDigits) || (vDigits.includes(eDigits) && eDigits.length >= vDigits.length - 3))) return false
   }
   const words = v.split(' ').filter((w) => w.length >= 3 || /\d/.test(w))
   const inQuote = words.some((w) => e.includes(w))
