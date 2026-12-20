@@ -43,10 +43,13 @@ interface Rule {
   topics?: RegExp[]
 }
 
-// A question about a service, not a person in trouble. Deliberately not
-// "doctor", "available" or "undo": a family in trouble asks exactly that
-// ("Uppakku stroke, doctor undo?"). A false alarm beats a missed emergency.
-const ENQUIRY = /\b(unit|clinic|specialist|department|dept|op|treatment|cost|fees?|charges?|rate|package|timings?|ward|centre|center|counsell?ing|surgery)\b/i
+// A question about a service, not a person in trouble: the condition is
+// the NAME of the service — "stroke unit", "poisoning treatment cost",
+// "seizure clinic". Only that exact shape counts (at most one word in
+// between); a service word anywhere else in the message does not ("Stroke
+// aanu, neuro department evide?" is an emergency). A false alarm beats a
+// missed emergency. Pre-push reviews, 2026-12-20.
+const SERVICE_NAME = /\b(stroke|paraly\w*|seizures?|fits|apasmaram|heart\s*attack|poison(ed|ing)|overdose)\s+(\w+\s+)?(unit|clinic|specialist|department|dept|op|treatment|cost|fees?|charges?|package|timings?|ward|centre|center|counsell?ing|surgery|rehab\w*|care)\b/i
 // About someone, or now. Family words match inside Manglish forms
 // ("appachanu", "ammoommakku", "bharthavinu").
 const PERSONAL = [
@@ -59,7 +62,7 @@ const PERSONAL = [
 const RULES: Rule[] = [
   {
     kind: 'chest pain',
-    patterns: [/\bchest\s*pain/i, /\bnenj(u|il|ilu)?\s*(vedana|vedhana)/i, /നെഞ്ച(ു|ിൽ)?\s*വേദന/],
+    patterns: [/\bchest\s*pain/i, /\bnenj(u|il|ilu)?\s*(vedana|vedhana)/i, /നെഞ്ച(ു|ിൽ)?\s*വേദന/, /\battack\s*(vannu|aayi|aanu|und)/i],
     topics: [/\bheart\s*attack/i, /ഹൃദയാഘാതം/, /അറ്റാക്ക്/],
   },
   {
@@ -105,7 +108,7 @@ const RULES: Rule[] = [
 export function detectEmergency(text: string): { kind: string } | null {
   const t = (text ?? '').slice(0, 2000)
   if (!t.trim()) return null
-  const enquiry = ENQUIRY.test(t) && !PERSONAL.some((p) => p.test(t))
+  const enquiry = SERVICE_NAME.test(t) && !PERSONAL.some((p) => p.test(t))
   for (const rule of RULES) {
     if (rule.patterns.some((p) => p.test(t))) return { kind: rule.kind }
     if (!enquiry && rule.topics?.some((p) => p.test(t))) return { kind: rule.kind }

@@ -129,7 +129,15 @@ function saidByCustomer(evidence: string, customer: string): boolean {
 
 const NAME_KEY = /(^|_)(name|peru)($|_)|^patient$/
 // Replies that carry no detail, in English, Manglish and Malayalam.
-const EMPTY_REPLY = new Set(['ok', 'okay', 'k', 'yes', 'yeah', 'ya', 'no', 'ha', 'haa', 'hmm', 'sure', 'please', 'pls', 'thanks', 'thank', 'you', 'thankyou', 'sheri', 'seri', 'shari', 'athe', 'aa', 'mm', 'illa', 'venda', 'ശരി', 'ഓക്കെ', 'ഓക്കേ', 'അതെ', 'ഉം', 'ഉവ്വ്', 'ആ', 'ശരിയാണ്', 'നന്ദി', 'ഇല്ല', 'വേണ്ട'])
+// A bare "no" is dropped too: a "none" fact is then asked again, which is
+// safer than remembering an answer the quote cannot show.
+const EMPTY_REPLY = new Set([
+  'ok', 'okk', 'okay', 'okey', 'ohk', 'k', 'yes', 'yeah', 'ya', 'no', 'ha', 'haa', 'hmm', 'sure', 'please', 'pls',
+  'thanks', 'thank', 'you', 'u', 'thankyou', 'a', 'lot', 'sir', 'madam', 'maam', 'mam', 'doctor', 'dr', 'chetta', 'chechi',
+  'sheri', 'seri', 'shari', 'athe', 'aa', 'mm', 'illa', 'venda',
+  'ശരി', 'ശെരി', 'ഓക്കെ', 'ഓക്കേ', 'ഓകെ', 'അതെ', 'ഉം', 'ഉവ്വ്', 'ആ', 'ശരിയാണ്', 'നന്ദി', 'ഇല്ല', 'വേണ്ട',
+  'സാർ', 'സർ', 'മാഡം', 'ഡോക്ടർ', 'ചേട്ടാ', 'ചേച്ചി',
+])
 // Letters outside Latin: a value may be a translation or transliteration.
 const OTHER_SCRIPT = /[^\u0000-\u024f\s\d]/
 
@@ -149,8 +157,9 @@ function evidenceSupports(key: string, value: string, evidence: string): boolean
   const vDigits = v.replace(/\D+/g, '')
   if (vDigits) {
     const eDigits = e.replace(/\D+/g, '')
-    // A country code may be added; a few digits cannot stand for a number.
-    if (!eDigits || !(eDigits.includes(vDigits) || (vDigits.includes(eDigits) && eDigits.length >= vDigits.length - 3))) return false
+    // Only a long number may differ, and only by a country code or a
+    // leading 0 in front; a few digits never stand for a number.
+    if (!eDigits || !(eDigits.includes(vDigits) || (vDigits.endsWith(eDigits) && eDigits.length >= 10 && vDigits.length - eDigits.length <= 3))) return false
   }
   const words = v.split(' ').filter((w) => w.length >= 3 || /\d/.test(w))
   const inQuote = words.some((w) => e.includes(w))

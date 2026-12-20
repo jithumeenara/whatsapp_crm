@@ -39,6 +39,20 @@ describe('emergency words in an ordinary enquiry are not an emergency', () => {
     ['Grandmother had a stroke, which doctor?', 'stroke signs'],
     ['brother poisoning, doctor available?', 'poisoning or snake bite'],
     ['ഉപ്പാക്ക് stroke, doctor undo', 'stroke signs'],
+    // Final review: a service word elsewhere in the message is not an enquiry.
+    ['Heart attack aanu, cardiology department evide?', 'chest pain'],
+    ['Stroke aanu, neuro department evideya?', 'stroke signs'],
+    ['fits aanu, which department?', 'seizure'],
+    ['stroke, which unit should we go to?', 'stroke signs'],
+    ['poisoning case, casualty ward evide?', 'poisoning or snake bite'],
+    ['seizure, which ward?', 'seizure'],
+    ['Overdose, which clinic is open?', 'poisoning or snake bite'],
+    ['heart attack symptoms, heart rate 150, which unit?', 'chest pain'],
+    ['Mummy ku stroke, which unit', 'stroke signs'],
+    ['Papa ko heart attack, which department', 'chest pain'],
+    ['സ്ട്രോക്ക് ആണ്, neuro department evide?', 'stroke signs'],
+    ['ഹൃദയാഘാതം, cardiology unit evide?', 'chest pain'],
+    ['Achanu attack vannu', 'chest pain'],
   ])('still an emergency: %s', (text, kind) => {
     expect(detectEmergency(text)).toEqual({ kind })
   })
@@ -60,9 +74,17 @@ describe('a remembered fact needs evidence that supports it', () => {
     expect(norm({ key: 'patient_name', value: 'Ravi', evidence: 'ശരി' }, ['ശരി'])).toEqual([])
     expect(norm({ key: 'allergy', value: 'none', evidence: 'thank you' }, ['thank you'])).toEqual([])
     expect(norm({ key: 'patient', value: 'Ravi Kumar', evidence: 'yes please' }, ['yes please'])).toEqual([])
+    expect(norm({ key: 'patient_name', value: 'Ravi', evidence: 'ശരി സാർ' }, ['ശരി സാർ'])).toEqual([])
+    expect(norm({ key: 'patient_name', value: 'Ravi', evidence: 'ശെരി' }, ['ശെരി'])).toEqual([])
+    expect(norm({ key: 'allergy', value: 'penicillin', evidence: 'thanks a lot' }, ['thanks a lot'])).toEqual([])
+    expect(norm({ key: 'allergy', value: 'none', evidence: 'okk thank u' }, ['okk thank u'])).toEqual([])
   })
   it('a few digits do not vouch for a whole number', () => {
     expect(norm({ key: 'phone', value: '9812345678', evidence: 'room 1234' }, ['room 1234'])).toEqual([])
+    expect(norm({ key: 'age', value: '65', evidence: 'room 5 please' }, ['room 5 please'])).toEqual([])
+    expect(norm({ key: 'budget', value: '50000', evidence: 'about 50 sir' }, ['about 50 sir'])).toEqual([])
+    expect(norm({ key: 'phone', value: '9847012345', evidence: 'number 47012345' }, ['number 47012345'])).toEqual([])
+    expect(norm({ key: 'phone', value: '09847012345', evidence: 'call 9847012345' }, ['call 9847012345'])).toEqual(['phone'])
     expect(norm({ key: 'phone', value: '+91 98470 12345', evidence: 'call 98470 12345' }, ['call 98470 12345'])).toEqual(['phone'])
   })
   it('numbers must appear in the evidence', () => {
