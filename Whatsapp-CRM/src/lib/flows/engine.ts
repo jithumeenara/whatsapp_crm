@@ -64,6 +64,7 @@ import { markdownToWhatsApp, WHATSAPP_REPLY_STYLE } from "@/lib/whatsapp/markdow
 import { selectRelevantContext, formatKnowledgeBlock } from "@/lib/ai/knowledge";
 import { loadKnowledge } from "@/lib/ai/knowledge-store";
 import { buildReplyMeta, recordReplyMeta } from "@/lib/ai/reply-sources";
+import { replyChecksFor, type ReplyChecks } from "@/lib/ai/reply-checks";
 import { GROUNDING_RULES, LONG_LIST_RULES, enforceGroundedList } from "@/lib/ai/list-grounding";
 import { historyTurns, TEAM_MEMBER_RULE, type HistoryTurn } from "@/lib/ai/history";
 import { fenceCustomerContext } from "@/lib/ai/prompt-fence";
@@ -2380,6 +2381,7 @@ async function advanceFromNodeKey(
         // the reply is checked against the material it was supposed to
         // come from; anything unsupported is a reason to fetch a person
         // rather than something to send and hope about.
+        let replyChecks: ReplyChecks | undefined;
         {
           const validationContext = [
               knowledgeBlock,
@@ -2464,6 +2466,13 @@ async function advanceFromNodeKey(
               console.error("[flow-engine] style retry failed:", err instanceof Error ? err.message : err);
             }
           }
+          replyChecks = replyChecksFor({
+            memoryUsed: Boolean(memory) && !aiResult.handedToChatbot,
+            askedAgain,
+            stillAsked: Boolean(memory && reply) && asksForKnown(reply, memory!).length > 0,
+            styleFound,
+            styleLeft: styleFound.length > 0 && Boolean(reply) && styleIssues(reply, styleCtx).length > 0,
+          });
           if (validation && !validation.ok) {
             await logEvent(run.id, "error", node.node_key, {
               node_type: "ai_reply",
@@ -2510,6 +2519,7 @@ async function advanceFromNodeKey(
           instructions: [aiConfig.system_prompt ?? "", cfg.system_prompt ?? ""].join("\n"),
           conversation: [lastUserMessage, customerContext ?? ""].join("\n"),
           corrected: groundingCaught,
+          checks: replyChecks,
         }).catch(() => null);
         const explain = (providerMessageId: string | undefined) =>
           void recordReplyMeta({ conversationId: run.conversation_id!, providerMessageId, meta: replyMeta });

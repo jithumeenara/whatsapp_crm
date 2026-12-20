@@ -14,6 +14,7 @@
  * its own private copy of the prompt.
  */
 
+import { replyChecksFor, type ReplyChecks } from './reply-checks'
 import { personaForConversation } from '@/lib/whatsapp/number-settings'
 import { teamHoursNow, teamHoursPromptBlock } from './team-hours'
 import { loadCompanyProfile, formatCompanyBlock } from './company-profile'
@@ -722,6 +723,8 @@ export interface CustomerTurnResult {
   /** List items the first draft named that no source had — rewritten
    *  or removed before sending. Empty when the draft was clean. */
   groundingCaught?: string[]
+  /** What the memory and style checks found (S9), stored in ai_meta. */
+  checks?: ReplyChecks
 }
 
 /**
@@ -1182,6 +1185,14 @@ export async function runCustomerTurn(args: {
     timings.generation += Date.now() - styleStartedAt
   }
 
+  const checks = replyChecksFor({
+    memoryUsed: Boolean(args.memory) && !generated.handedToChatbot,
+    askedAgain,
+    stillAsked: Boolean(args.memory && reply) && asksForKnown(reply, args.memory!).length > 0,
+    styleFound,
+    styleLeft: styleFound.length > 0 && Boolean(reply) && styleIssues(reply, styleCtx).length > 0,
+  })
+
   return {
     decision: decideTurn({ validation, modelAskedForHuman, reply }),
     reply,
@@ -1198,6 +1209,7 @@ export async function runCustomerTurn(args: {
     timings: finish(),
     usage,
     groundingCaught,
+    checks,
     sourceParts: {
       companyBlock: assembly.companyBlock,
       instructions: args.aiConfig.system_prompt ?? '',

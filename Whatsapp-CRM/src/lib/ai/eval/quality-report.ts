@@ -9,8 +9,10 @@
  * was asked with nothing to answer from.
  */
 
+import { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/db'
 import { REASON_HEADLINES_LIST } from '../handoff-context'
+import { conversationMeasures, type ConversationMeasures } from './conversation-measures'
 
 export interface QualityReport {
   days: number
@@ -21,6 +23,26 @@ export interface QualityReport {
   handovers: Array<{ reason: string; count: number }>
   caught_items: Array<{ text: string; count: number }>
   no_knowledge: Array<{ question: string; count: number }>
+  /** Repeated questions, style, hand-over completeness, stages (S9). */
+  conversation: ConversationMeasures
+}
+
+/** Stages of the conversations touched in the period. A server without
+ *  migration 229 (or a failed read) gives none rather than failing the
+ *  whole report. */
+async function stagesSince(accountId: string, since: Date): Promise<unknown[]> {
+  try {
+    const rows = await prisma.$queryRaw<Array<{ stage: unknown }>>(
+      Prisma.sql`SELECT stage FROM conversation_memory
+                 WHERE account_id = ${accountId}::uuid
+                   AND updated_at >= ${since}
+                   AND stage IS NOT NULL
+                 LIMIT ${SCAN}`,
+    )
+    return rows.map((r) => r.stage)
+  } catch {
+    return []
+  }
 }
 
 const SCAN = 3000
@@ -44,7 +66,7 @@ function top(values: string[], limit: number): Array<{ text: string; count: numb
 export async function qualityReport(accountId: string, days = 7): Promise<QualityReport> {
   const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000)
 
-  const [replies, notes] = await Promise.all([
+  const [replies, notes, stages] = await Promise.all([
     prisma.message.findMany({
       where: { sender_type: 'bot', created_at: { gte: since }, conversation: { account_id: accountId } },
       select: { ai_meta: true, conversation_id: true, created_at: true },
@@ -56,6 +78,7 @@ export async function qualityReport(accountId: string, days = 7): Promise<Qualit
       select: { content_text: true },
       take: SCAN,
     }),
+    stagesSince(accountId, since),
   ])
 
   const explained = replies.filter((r) => r.ai_meta && typeof r.ai_meta === 'object') as Array<{
@@ -99,5 +122,10 @@ export async function qualityReport(accountId: string, days = 7): Promise<Qualit
       asked.map((a) => (a?.content_text ?? '').trim()).filter((t) => t && t.length <= 300),
       10,
     ).map(({ text, count }) => ({ question: text, count })),
+    conversation: conversationMeasures({
+      metas: explained.map((r) => r.ai_meta),
+      notes: notes.map((n) => n.content_text),
+      stages,
+    }),
   }
 }

@@ -26,6 +26,7 @@
  * costs the explanation, never the answer.
  */
 
+import type { ReplyChecks } from './reply-checks'
 import { prisma } from '@/lib/db'
 import { onceSchemaPatch } from '@/lib/db/schema-patch'
 import type { SelectedContext } from './knowledge'
@@ -67,6 +68,8 @@ export interface AiReplyMeta {
   /** List items the first draft named that no source had, caught and
    *  taken out before sending (list-grounding.ts). */
   corrected?: string[]
+  /** Memory and style check results (S9, reply-checks.ts). */
+  checks?: ReplyChecks
   at: string
 }
 
@@ -164,6 +167,7 @@ export async function buildReplyMeta(args: {
   conversation?: string
   /** List items caught in the first draft and kept out of the reply. */
   corrected?: string[]
+  checks?: ReplyChecks
 }): Promise<AiReplyMeta> {
   const { selected } = args
   // Ranked: Q&A first (the most direct answers), then document passages.
@@ -266,6 +270,7 @@ export async function buildReplyMeta(args: {
     tools: Array.from(new Set(args.toolsUsed ?? [])),
     checked_lines: lines.length,
     unsupported: lines.filter((l) => l.source === null).slice(0, MAX_UNSUPPORTED).map((l) => clip(l.line, 200)),
+    ...(args.checks ? { checks: args.checks } : {}),
     ...(args.corrected?.length
       ? { corrected: args.corrected.slice(0, MAX_UNSUPPORTED).map((l) => clip(l.replace(/^[\s\-•–▪◦*\d.)]+/, ''), 200)) }
       : {}),

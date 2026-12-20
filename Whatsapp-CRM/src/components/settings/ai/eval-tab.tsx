@@ -44,6 +44,31 @@ type QualityReport = {
   handovers: Array<{ reason: string; count: number }>;
   caught_items: Array<{ text: string; count: number }>;
   no_knowledge: Array<{ question: string; count: number }>;
+  /** Missing on a server still running the old report. */
+  conversation?: ConversationMeasures;
+};
+
+type ConversationMeasures = {
+  memory_replies: number;
+  asked_again: number;
+  still_asked: number;
+  repeat_rate: number | null;
+  style_checked: number;
+  style_found: number;
+  style_left: number;
+  handover_notes: number;
+  handover_with_known: number;
+  handover_complete: number | null;
+  stages: Array<{ stage: string; count: number }>;
+  asked_again_items: Array<{ text: string; count: number }>;
+};
+
+const STAGE_NAMES: Record<string, string> = {
+  enquiry: 'Enquiry',
+  interested: 'Interested',
+  qualified: 'Qualified',
+  hot: 'Hot',
+  not_interested: 'Not interested',
 };
 
 type RealQuestion = { question: string; count: number; last_at: string };
@@ -320,6 +345,8 @@ export function EvalTab({ configured }: { configured: boolean }) {
                 {quality.handovers.map((h) => `${h.reason.toLowerCase()} (${h.count})`).join(' · ')}
               </p>
             )}
+
+            {quality.conversation && <ConversationBlock c={quality.conversation} />}
 
             {quality.no_knowledge.length > 0 && (
               <div className="mt-4">
@@ -790,6 +817,57 @@ export function EvalTab({ configured }: { configured: boolean }) {
   );
 }
 
+/** Repeated questions, style, hand-over notes and stages (S9). Hidden
+ *  until one of the conversation features has produced something. */
+function ConversationBlock({ c }: { c: ConversationMeasures }) {
+  const stageTotal = c.stages.reduce((n, s) => n + s.count, 0);
+  if (c.memory_replies === 0 && c.style_checked === 0 && c.handover_notes === 0 && stageTotal === 0) return null;
+  return (
+    <div className="mt-4">
+      <p className="text-[12.5px] font-semibold text-slate-800">Conversations</p>
+      <p className="mt-0.5 text-[11.5px] text-slate-500">
+        Counted from the checks on every reply. &ldquo;Asked again&rdquo; and &ldquo;Style problems left&rdquo; should stay near zero.
+      </p>
+      <div className="mt-2 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+        <QualityTile
+          icon={<UserCheck className="h-4 w-4" />}
+          label={c.repeat_rate === null ? 'Asked again (memory off)' : `Asked again · ${c.still_asked} of ${c.memory_replies}`}
+          value={c.repeat_rate === null ? '—' : `${c.repeat_rate}%`}
+          tone={c.still_asked > 0 ? 'amber' : 'slate'}
+        />
+        <QualityTile
+          icon={<ShieldCheck className="h-4 w-4" />}
+          label="Repeat questions caught"
+          value={c.asked_again}
+          tone={c.asked_again > 0 ? 'emerald' : 'slate'}
+        />
+        <QualityTile
+          icon={<Sparkles className="h-4 w-4" />}
+          label={`Style problems left · ${c.style_found} found`}
+          value={c.style_left}
+          tone={c.style_left > 0 ? 'amber' : 'slate'}
+        />
+        <QualityTile
+          icon={<MessagesSquare className="h-4 w-4" />}
+          label={c.handover_complete === null ? 'Hand-overs with known facts' : `Hand-overs with known facts · ${c.handover_with_known} of ${c.handover_notes}`}
+          value={c.handover_complete === null ? '—' : `${c.handover_complete}%`}
+        />
+      </div>
+      {stageTotal > 0 && (
+        <p className="mt-3 text-[12px] leading-relaxed text-slate-500">
+          Where chats stand:{' '}
+          {c.stages.filter((s) => s.count > 0).map((s) => `${STAGE_NAMES[s.stage] ?? s.stage} (${s.count})`).join(' · ')}
+        </p>
+      )}
+      {c.asked_again_items.length > 0 && (
+        <p className="mt-1 text-[12px] leading-relaxed text-slate-500">
+          Most re-asked: {c.asked_again_items.map((i) => `${i.text} (${i.count})`).join(' · ')}
+        </p>
+      )}
+    </div>
+  );
+}
+
 function QualityTile({
   icon,
   label,
@@ -798,7 +876,7 @@ function QualityTile({
 }: {
   icon: React.ReactNode;
   label: string;
-  value: number;
+  value: number | string;
   tone?: 'slate' | 'emerald' | 'amber';
 }) {
   const tint =
