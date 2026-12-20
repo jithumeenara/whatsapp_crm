@@ -4,13 +4,11 @@
  * (migration 230, shared with the reply-style checks in reply-style.ts;
  * each side writes only its own keys). Read with plain SQL, so a database
  * without the column behaves as before. With nothing set,
- * replyFormatBlock returns WHATSAPP_REPLY_STYLE unchanged, so existing
- * accounts see no difference.
+ * replyFormatBlock returns null and nothing is added to the prompt.
  */
 
 import { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/db'
-import { WHATSAPP_REPLY_STYLE } from '@/lib/whatsapp/markdown-to-whatsapp'
 
 export const REPLY_LENGTHS = ['short', 'normal', 'detailed'] as const
 export const REPLY_TONES = ['default', 'friendly', 'formal'] as const
@@ -37,14 +35,11 @@ export function parseReplyFormat(raw: unknown): ReplyFormat {
   }
 }
 
-const DEFAULT_LENGTH_LINE =
-  '- Keep it short. Two or three sentences is usually enough. This is a chat message, not an email.'
-
-const LENGTH_LINES: Record<ReplyFormat['length'], string> = {
-  short: '- Keep it very short: one or two sentences. Give only what was asked; offer more only if the customer asks.',
-  normal: DEFAULT_LENGTH_LINE,
+const LENGTH_LINES: Record<ReplyFormat['length'], string | null> = {
+  short: '- Length: very short, one or two sentences. Give only what was asked; offer more only if the customer asks.',
+  normal: null,
   detailed:
-    '- A fuller answer is welcome: up to about six short sentences or a short dashed list, with the key details the customer will need. Still a chat message, not an email.',
+    '- Length: a fuller answer is welcome, up to about six short sentences or a short dashed list, with the key details the customer will need. Still a chat message, not an email.',
 }
 
 const TONE_LINES: Record<ReplyFormat['tone'], string | null> = {
@@ -56,20 +51,21 @@ const TONE_LINES: Record<ReplyFormat['tone'], string | null> = {
 
 const EMOJI_LINES: Record<ReplyFormat['emoji'], string | null> = {
   default: null,
-  none: '- Use no emoji at all.',
-  few: '- At most one emoji per message, and only where it fits naturally.',
+  none: '- Emoji: use no emoji at all.',
+  few: '- Emoji: at most one per message, and only where it fits naturally.',
 }
 
-/** The format block placed last in the customer AI's system prompt. */
-export function replyFormatBlock(style: ReplyFormat): string {
-  const s = parseReplyFormat(style)
-  if (s.length === 'normal' && s.tone === 'default' && s.emoji === 'default') return WHATSAPP_REPLY_STYLE
-  const lines = WHATSAPP_REPLY_STYLE.split('\n').map((l) => (l === DEFAULT_LENGTH_LINE ? LENGTH_LINES[s.length] : l))
-  const tone = TONE_LINES[s.tone]
-  const emoji = EMOJI_LINES[s.emoji]
-  if (tone) lines.push(tone)
-  if (emoji) lines.push(emoji)
-  return lines.join('\n')
+/**
+ * The business's own choices, as a block pushed right after
+ * WHATSAPP_REPLY_STYLE (which stays exactly as it is, in both the
+ * assistant and the chatbot's AI step). Null when nothing is chosen, so
+ * an account that never opened the card gets the same prompt as before.
+ */
+export function replyFormatBlock(format: ReplyFormat): string | null {
+  const s = parseReplyFormat(format)
+  const lines = [LENGTH_LINES[s.length], TONE_LINES[s.tone], EMOJI_LINES[s.emoji]].filter((l): l is string => Boolean(l))
+  if (lines.length === 0) return null
+  return ['REPLY FORMAT CHOSEN BY THIS BUSINESS (follow these over the general length rule above):', ...lines].join('\n')
 }
 
 const TTL_MS = 30_000

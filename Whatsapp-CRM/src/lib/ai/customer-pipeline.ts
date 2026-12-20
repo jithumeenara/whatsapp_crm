@@ -53,6 +53,7 @@ import { describeTables, loadSearchableTables } from './table-search-store'
 import { scanActionTokens } from './action-tokens'
 import { checkSafetyGuard } from './safety-guard'
 import { emergencyFor } from './emergency-store'
+import { WHATSAPP_REPLY_STYLE } from '@/lib/whatsapp/markdown-to-whatsapp'
 import { DEFAULT_REPLY_FORMAT, replyFormatBlock, replyFormatFor } from './reply-format'
 import { markdownToWhatsApp } from '@/lib/whatsapp/markdown-to-whatsapp'
 import { getProviderKeys } from './providers/registry'
@@ -467,7 +468,10 @@ ${args.numberPersona.trim().slice(0, 1000)}` : ''
   // Greet only when a conversation or a business day begins (reply-style.ts).
   if (typeof args.newSession === 'boolean') parts.push(greetingBlock({ newSession: args.newSession, part: partOfDay(new Date(), timezone) }))
 
-  stable.push(replyFormatBlock(await stylePromise))
+  stable.push(WHATSAPP_REPLY_STYLE)
+  // The business's own length / tone / emoji, when it chose any.
+  const chosenFormat = replyFormatBlock(await stylePromise)
+  if (chosenFormat) stable.push(chosenFormat)
 
   return {
     systemPrompt: [...stable, ...parts].join('\n\n') || 'You are a helpful assistant.',

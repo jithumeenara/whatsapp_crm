@@ -61,6 +61,7 @@ import { engineSendVoiceNote } from "@/lib/flows/meta-send";
 import { hasUnspeakableDetail } from "@/lib/ai/tts";
 import { retryOnce, splitForVoice, voiceSpokenLimit } from "@/lib/ai/voice-split";
 import { markdownToWhatsApp, WHATSAPP_REPLY_STYLE } from "@/lib/whatsapp/markdown-to-whatsapp";
+import { DEFAULT_REPLY_FORMAT, replyFormatBlock, replyFormatFor } from "@/lib/ai/reply-format";
 import { selectRelevantContext, formatKnowledgeBlock } from "@/lib/ai/knowledge";
 import { loadKnowledge } from "@/lib/ai/knowledge-store";
 import { buildReplyMeta, recordReplyMeta } from "@/lib/ai/reply-sources";
@@ -2274,6 +2275,9 @@ async function advanceFromNodeKey(
         // Appended last so it is the most recent instruction the model
         // reads, and applies regardless of what the account wrote above.
         promptParts.push(WHATSAPP_REPLY_STYLE);
+        // The business's own length / tone / emoji, when it chose any (reply-format.ts).
+        const chosenFormat = replyFormatBlock(await replyFormatFor(run.account_id).catch(() => DEFAULT_REPLY_FORMAT));
+        if (chosenFormat) promptParts.push(chosenFormat);
         const systemPrompt = promptParts.join("\n\n") || "You are a helpful assistant.";
 
         const aiStartedAt = Date.now();

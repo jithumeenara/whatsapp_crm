@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
 
-/** The owner's reply length and tone reach the customer AI's prompt, last. */
+/** The owner's reply length and tone reach the customer AI's prompt, after the usual format block. */
 
 const h = vi.hoisted(() => ({ format: null as null | { length: string; tone: string; emoji: string }, fail: false }))
 
@@ -33,25 +33,30 @@ const base = {
 }
 
 describe('reply format in the customer prompt', () => {
-  it('nothing set: the prompt carries the usual format block', async () => {
+  it('nothing set: the usual block, and no chosen-format block', async () => {
     h.format = null
     const { systemPrompt } = await buildCustomerSystemPrompt(base as never)
     expect(systemPrompt).toContain(WHATSAPP_REPLY_STYLE)
+    expect(systemPrompt).not.toMatch(/REPLY FORMAT CHOSEN BY THIS BUSINESS/)
   })
 
-  it('short + formal + no emoji: those lines are in the prompt', async () => {
+  it('short + formal + no emoji: those lines come right after the usual block', async () => {
     h.format = { length: 'short', tone: 'formal', emoji: 'none' }
     const { systemPrompt } = await buildCustomerSystemPrompt(base as never)
+    const at = systemPrompt.indexOf(WHATSAPP_REPLY_STYLE)
+    const chosen = systemPrompt.indexOf('REPLY FORMAT CHOSEN BY THIS BUSINESS')
+    expect(at).toBeGreaterThanOrEqual(0)
+    expect(chosen).toBeGreaterThan(at)
     expect(systemPrompt).toMatch(/one or two sentences/)
     expect(systemPrompt).toMatch(/respectful/)
     expect(systemPrompt).toMatch(/no emoji/)
-    expect(systemPrompt).not.toMatch(/Two or three sentences is usually enough/)
   })
 
   it('a failed settings read never breaks the reply; defaults are used', async () => {
     h.fail = true
     const { systemPrompt } = await buildCustomerSystemPrompt(base as never)
     expect(systemPrompt).toContain(WHATSAPP_REPLY_STYLE)
+    expect(systemPrompt).not.toMatch(/REPLY FORMAT CHOSEN/)
     h.fail = false
   })
 })
