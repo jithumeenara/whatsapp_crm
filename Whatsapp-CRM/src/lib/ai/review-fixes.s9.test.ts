@@ -18,6 +18,8 @@ describe('emergency words in an ordinary enquiry are not an emergency', () => {
     'heart attack treatment package cost ethra?',
     'paralysis specialist undo?',
     'Do you have an overdose counselling centre?',
+    'stroke rehab package details',
+    'Do you have a seizure clinic?',
   ])('%s', (text) => {
     expect(detectEmergency(text)).toBeNull()
   })
@@ -53,6 +55,20 @@ describe('emergency words in an ordinary enquiry are not an emergency', () => {
     ['സ്ട്രോക്ക് ആണ്, neuro department evide?', 'stroke signs'],
     ['ഹൃദയാഘാതം, cardiology unit evide?', 'chest pain'],
     ['Achanu attack vannu', 'chest pain'],
+    // Fourth review: no comma, a word in between, a second mention, urgency.
+    ['Stroke aanu ward evide', 'stroke signs'],
+    ['poisoning aanu treatment evide', 'poisoning or snake bite'],
+    ['fits aanu treatment venam pettannu', 'seizure'],
+    ['stroke signs care venam', 'stroke signs'],
+    ['friend heart attack care evide', 'chest pain'],
+    ['Left side paralysed, stroke unit where?', 'stroke signs'],
+    ['Sleeping pills overdose treatment evide', 'poisoning or snake bite'],
+    ['rat poison kazhichu, poisoning treatment undo', 'poisoning or snake bite'],
+    ['Suddenly cannot speak, stroke unit evide', 'stroke signs'],
+    ['avanu stroke, stroke unit evide', 'stroke signs'],
+    ['സ്ട്രോക്ക് ആണ്, stroke unit evide?', 'stroke signs'],
+    ['nanna ku stroke, stroke unit', 'stroke signs'],
+    ['Muthassi stroke unit evide', 'stroke signs'],
   ])('still an emergency: %s', (text, kind) => {
     expect(detectEmergency(text)).toEqual({ kind })
   })
@@ -86,6 +102,15 @@ describe('a remembered fact needs evidence that supports it', () => {
     expect(norm({ key: 'phone', value: '9847012345', evidence: 'number 47012345' }, ['number 47012345'])).toEqual([])
     expect(norm({ key: 'phone', value: '09847012345', evidence: 'call 9847012345' }, ['call 9847012345'])).toEqual(['phone'])
     expect(norm({ key: 'phone', value: '+91 98470 12345', evidence: 'call 98470 12345' }, ['call 98470 12345'])).toEqual(['phone'])
+  })
+  it('numbers are compared as whole numbers, as people write them', () => {
+    expect(norm({ key: 'budget', value: '25000', evidence: 'around 25k' }, ['around 25k'])).toEqual(['budget'])
+    expect(norm({ key: 'budget', value: 'Rs 15,000', evidence: '15k max' }, ['15k max'])).toEqual(['budget'])
+    expect(norm({ key: 'appointment_time', value: '4:00 pm', evidence: '4 pm' }, ['4 pm'])).toEqual(['appointment_time'])
+    expect(norm({ key: 'phone', value: '+919847012345', evidence: '9847012345' }, ['9847012345'])).toEqual(['phone'])
+    expect(norm({ key: 'phone', value: '+91 9847012345', evidence: '098470 12345' }, ['098470 12345'])).toEqual(['phone'])
+    expect(norm({ key: 'age', value: '6', evidence: 'she is 65' }, ['she is 65'])).toEqual([])
+    expect(norm({ key: 'phone', value: '98470', evidence: 'call 9847012345' }, ['call 9847012345'])).toEqual([])
   })
   it('numbers must appear in the evidence', () => {
     expect(norm({ key: 'phone', value: '9847012345', evidence: 'my number is' }, ['my number is'])).toEqual([])

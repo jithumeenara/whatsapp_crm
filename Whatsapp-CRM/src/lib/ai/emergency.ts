@@ -49,13 +49,29 @@ interface Rule {
 // between); a service word anywhere else in the message does not ("Stroke
 // aanu, neuro department evide?" is an emergency). A false alarm beats a
 // missed emergency. Pre-push reviews, 2026-12-20.
-const SERVICE_NAME = /\b(stroke|paraly\w*|seizures?|fits|apasmaram|heart\s*attack|poison(ed|ing)|overdose)\s+(\w+\s+)?(unit|clinic|specialist|department|dept|op|treatment|cost|fees?|charges?|package|timings?|ward|centre|center|counsell?ing|surgery|rehab\w*|care)\b/i
+// Right after the condition word: a service word, optionally after one
+// other service word ("stroke rehab package"). Nothing else may sit between.
+const SERVICE_AFTER = /^\w*\s+((unit|treatment|rehab\w*|op|ward)\s+)?(unit|clinic|specialist|department|dept|op|treatment|cost|fees?|charges?|package|timings?|ward|centre|center|counsell?ing|surgery|rehab\w*)\b/i
+
+/** Every mention of the condition names a service ("stroke unit"); one bare
+ *  mention ("avanu stroke, stroke unit evide") makes it about a person. */
+function onlyServiceNames(t: string, topics: readonly RegExp[]): boolean {
+  let seen = false
+  for (const p of topics) {
+    const g = new RegExp(p.source, p.flags.includes('g') ? p.flags : p.flags + 'g')
+    for (const m of t.matchAll(g)) {
+      seen = true
+      if (!SERVICE_AFTER.test(t.slice((m.index ?? 0) + m[0].length))) return false
+    }
+  }
+  return seen
+}
 // About someone, or now. Family words match inside Manglish forms
 // ("appachanu", "ammoommakku", "bharthavinu").
 const PERSONAL = [
-  /\b(my|our|he|she|him|her|his|father|mother|dad|mom|son|daughter|wife|husband|child|baby|kid|brother|sister|uncle|aunt|grand\w+|patient|now|urgent|urgently|immediately|help|emergency|ambulance|had|has|got|happened|having|vannu|varunnu|aayi|ente|ippo|ippol|udane|mon|mol|ikka)\b/i,
+  /\b(my|our|we|us|he|she|him|her|his|father|mother|dad|mom|mummy|papa|son|daughter|wife|husband|child|baby|kid|brother|sister|uncle|aunt|grand\w+|nanna|thatha|muthassi\w*|friend|neighbou?r\w*|patient|now|urgent|urgently|immediately|help|emergency|ambulance|had|has|got|happened|having|vannu|varunnu|aayi|aanu|aan|aanennu|thonnunnu|ente|ippo|ippol|udane|pettannu|vegam|quick|fast|asap|sudden\w*|serious|critical|symptoms?|signs?|case|possible|paralysed|kazhichu|kudichu|took|swallowed|pills?|tablets?|mon|mol|ikka|avan\w*|aval\w*|ayaal\w*)\b/i,
   /(achan|amma|appa|uppa|umma|ammoomma|appooppan|chett|chechi|bharya|bhartha|makan|makal|aniyan|aniyath|kutti)/i,
-  /(വന്നു|വരുന്നു|ആയി|എന്റെ|അച്ഛ|അമ്മ|അപ്പ|ഉപ്പ|ഉമ്മ|ചേട്ട|ചേച്ചി|ഭാര്യ|ഭർത്താവ|മക|കുട്ടി|ഇപ്പോൾ|ഉടനെ|ഉടൻ)/,
+  /(വന്നു|വരുന്നു|ആയി|ആണ്|അവന|അവൾ|എന്റെ|അച്ഛ|അമ്മ|അപ്പ|ഉപ്പ|ഉമ്മ|ചേട്ട|ചേച്ചി|ഭാര്യ|ഭർത്താവ|മക|കുട്ടി|ഇപ്പോൾ|ഉടനെ|ഉടൻ)/,
 ]
 
 // \b does not work around Malayalam letters, so those patterns are plain.
@@ -108,10 +124,10 @@ const RULES: Rule[] = [
 export function detectEmergency(text: string): { kind: string } | null {
   const t = (text ?? '').slice(0, 2000)
   if (!t.trim()) return null
-  const enquiry = SERVICE_NAME.test(t) && !PERSONAL.some((p) => p.test(t))
+  const personal = PERSONAL.some((p) => p.test(t))
   for (const rule of RULES) {
     if (rule.patterns.some((p) => p.test(t))) return { kind: rule.kind }
-    if (!enquiry && rule.topics?.some((p) => p.test(t))) return { kind: rule.kind }
+    if (rule.topics?.some((p) => p.test(t)) && (personal || !onlyServiceNames(t, rule.topics))) return { kind: rule.kind }
   }
   return null
 }

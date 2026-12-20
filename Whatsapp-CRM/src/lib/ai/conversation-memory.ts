@@ -150,19 +150,38 @@ const OTHER_SCRIPT = /[^\u0000-\u024f\s\d]/
  *    phrase (two words, six letters) or in another script — so a fair
  *    paraphrase ("car licence" → four-wheeler) is still kept.
  */
+/** Numbers as people write them: "15,000" → 15000, "25k" → 25000, and
+ *  ":00"/".00" minutes dropped ("4:00 pm" is "4 pm"). */
+function numbersIn(text: string): string[] {
+  const t = text
+    .replace(/(\d),(?=\d{2,3}\b)/g, '$1')
+    .replace(/(\d+(?:\.\d+)?)\s*k\b/gi, (_, n: string) => String(Math.round(Number(n) * 1000)))
+    .replace(/[:.]00\b/g, '')
+  return t.match(/\d+/g) ?? []
+}
+
+/** Every number of the value is a whole number in the quote. A phone (10+
+ *  digits in all) is compared on its last ten, so "+91" or a leading 0 on
+ *  either side does not matter; a part of a number never stands for it. */
+function numbersSupported(value: string, evidence: string): boolean {
+  const v = numbersIn(value)
+  if (!v.length) return true
+  const e = numbersIn(evidence)
+  const vAll = v.join('')
+  const eAll = e.join('')
+  if (vAll.length >= 10 && eAll.length >= 10) return vAll.slice(-10) === eAll.slice(-10)
+  return v.every((n) => e.includes(n))
+}
+
 function evidenceSupports(key: string, value: string, evidence: string): boolean {
   const e = squash(evidence)
   const v = squash(value)
   if (e.split(' ').every((w) => EMPTY_REPLY.has(w))) return false
-  const vDigits = v.replace(/\D+/g, '')
-  if (vDigits) {
-    const eDigits = e.replace(/\D+/g, '')
-    // Only a long number may differ, and only by a country code or a
-    // leading 0 in front; a few digits never stand for a number.
-    if (!eDigits || !(eDigits.includes(vDigits) || (vDigits.endsWith(eDigits) && eDigits.length >= 10 && vDigits.length - eDigits.length <= 3))) return false
-  }
+  if (!numbersSupported(value, evidence)) return false
+  // A value that is only a number has just been found in the quote.
+  const onlyNumber = /^[\d\s]+$/.test(v) && /\d/.test(v)
   const words = v.split(' ').filter((w) => w.length >= 3 || /\d/.test(w))
-  const inQuote = words.some((w) => e.includes(w))
+  const inQuote = onlyNumber || words.some((w) => e.includes(w))
   const otherScript = OTHER_SCRIPT.test(e) && e.length >= 2
   if (NAME_KEY.test(key)) return inQuote || otherScript
   return inQuote || otherScript || (e.length >= 6 && e.split(' ').length >= 2)
