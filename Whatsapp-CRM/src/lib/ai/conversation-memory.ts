@@ -127,6 +127,34 @@ function saidByCustomer(evidence: string, customer: string): boolean {
   return e.length >= 2 && customer.includes(e)
 }
 
+const NAME_KEY = /(^|_)(name|peru)($|_)/
+// Letters outside Latin: a value may be a translation or transliteration.
+const OTHER_SCRIPT = /[^\u0000-\u024f\s\d]/
+
+/**
+ * Whether the quote can carry the value (pre-push review, 2026-12-20):
+ * "ok" somewhere in the chat must not vouch for a patient's name.
+ *  - any digits in the value are in the quote (phone, age, budget);
+ *  - a name appears in the quote, unless the quote is in another script;
+ *  - otherwise a word of the value is in the quote, or the quote is a real
+ *    phrase (two words, six letters) or in another script — so a fair
+ *    paraphrase ("car licence" → four-wheeler) is still kept.
+ */
+function evidenceSupports(key: string, value: string, evidence: string): boolean {
+  const e = squash(evidence)
+  const v = squash(value)
+  const vDigits = v.replace(/\D+/g, '')
+  if (vDigits) {
+    const eDigits = e.replace(/\D+/g, '')
+    if (!eDigits || !(eDigits.includes(vDigits) || (vDigits.includes(eDigits) && eDigits.length >= Math.min(4, vDigits.length)))) return false
+  }
+  const words = v.split(' ').filter((w) => w.length >= 3 || /\d/.test(w))
+  const inQuote = words.some((w) => e.includes(w))
+  const otherScript = OTHER_SCRIPT.test(e) && e.length >= 2
+  if (NAME_KEY.test(key)) return inQuote || otherScript
+  return inQuote || otherScript || (e.length >= 6 && e.split(' ').length >= 2)
+}
+
 /** True when `evidence` appears in the customer's own messages (case,
  *  punctuation and spacing ignored). Shared with lead temperature (S5). */
 export function customerSaid(evidence: string, customerTexts: readonly string[]): boolean {
@@ -154,7 +182,7 @@ export function normalizeMemory(
       const key = memoryKey(r.key)
       const rawEvidence = typeof r.evidence === 'string' ? r.evidence : ''
       const value = clean(r.value, MEMORY_LIMITS.text)
-      if (!key || !value || !saidByCustomer(rawEvidence, customer)) continue
+      if (!key || !value || !saidByCustomer(rawEvidence, customer) || !evidenceSupports(key, value, rawEvidence)) continue
       // Re-inserted so a corrected fact moves to the end (newest).
       facts.delete(key)
       facts.set(key, { key, value, evidence: clean(rawEvidence, MEMORY_LIMITS.text).toLowerCase() })

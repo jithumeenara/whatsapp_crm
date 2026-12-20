@@ -35,14 +35,28 @@ export function parseEmergencySettings(raw: unknown): EmergencySettings {
 
 interface Rule {
   kind: string
+  /** Symptoms and events: always an emergency. */
   patterns: RegExp[]
+  /** Names of conditions: also how people ask about a department or a
+   *  price ("stroke unit timings?"), so only an emergency when it is about
+   *  someone, or urgent, rather than an enquiry. */
+  topics?: RegExp[]
 }
+
+// A question about a service, not a person in trouble.
+const ENQUIRY = /\b(unit|clinic|specialist|doctors?|dr|department|dept|op|treatment|cost|fees?|charges?|rate|package|timings?|ward|centre|center|counsell?ing|surgery|available|undo)\b/i
+// About someone, or now.
+const PERSONAL = [
+  /\b(my|our|he|she|him|her|father|mother|dad|mom|son|daughter|wife|husband|child|baby|kid|now|urgent|urgently|immediately|help|emergency|vannu|happened|having|ente|ippo|ippol|udane|achan\w*|amma\w*|kutti\w*)\b/i,
+  /(വന്നു|എന്റെ|അച്ഛ|അമ്മ|കുട്ടി|ഇപ്പോൾ|ഉടനെ|ഉടൻ)/,
+]
 
 // \b does not work around Malayalam letters, so those patterns are plain.
 const RULES: Rule[] = [
   {
     kind: 'chest pain',
-    patterns: [/\bchest\s*pain/i, /\bheart\s*attack/i, /\bnenj(u|il|ilu)?\s*(vedana|vedhana)/i, /നെഞ്ച(ു|ിൽ)?\s*വേദന/, /ഹൃദയാഘാതം/, /അറ്റാക്ക്/],
+    patterns: [/\bchest\s*pain/i, /\bnenj(u|il|ilu)?\s*(vedana|vedhana)/i, /നെഞ്ച(ു|ിൽ)?\s*വേദന/],
+    topics: [/\bheart\s*attack/i, /ഹൃദയാഘാതം/, /അറ്റാക്ക്/],
   },
   {
     kind: 'breathing trouble',
@@ -70,15 +84,16 @@ const RULES: Rule[] = [
       /(ചോര|രക്തം)\s*(നിൽക്കുന്നില്ല|നിക്കുന്നില്ല|പോകുന്നു|ഒരുപാട്)/,
     ],
   },
-  { kind: 'stroke signs', patterns: [/\bstroke\b/i, /\b(face|mouth)\s+(is\s+)?drooping/i, /\bparalys/i, /സ്ട്രോക്ക്/, /പക്ഷാഘാതം/] },
-  { kind: 'seizure', patterns: [/\bseizure/i, /\bconvuls/i, /\bfits\b/i, /\bapasmaram/i, /അപസ്മാരം/, /ജന്നി/] },
+  { kind: 'stroke signs', patterns: [/\b(face|mouth)\s+(is\s+)?drooping/i], topics: [/\bstroke\b/i, /\bparalys/i, /സ്ട്രോക്ക്/, /പക്ഷാഘാതം/] },
+  { kind: 'seizure', patterns: [/\bconvuls/i], topics: [/\bseizure/i, /\bfits\b/i, /\bapasmaram/i, /അപസ്മാരം/, /ജന്നി/] },
   {
     kind: 'accident or serious injury',
     patterns: [/\b(met\s+with\s+an?|road|bike|car)\s+accident/i, /\bserious(ly)?\s+injur/i, /\bapakadam/i, /അപകടം\s*(പറ്റി|ഉണ്ടായി)/, /ആക്സിഡന്റ്/],
   },
   {
     kind: 'poisoning or snake bite',
-    patterns: [/\b(swallowed|drank|consumed)\s+(poison|pesticide|acid)/i, /\bpoison(ed|ing)\b/i, /\boverdose/i, /\bsnake\s*bite/i, /\bbitten\s+by\s+a\s+snake/i, /\bvisham\s*(kazhichu|kudichu)/i, /\bpaamb?u?\s*kadichu/i, /വിഷം\s*(കഴിച്ചു|കുടിച്ചു)/, /പാമ്പ്\s*കടിച്ചു/],
+    topics: [/\bpoison(ed|ing)\b/i, /\boverdose/i],
+    patterns: [/\b(swallowed|drank|consumed)\s+(poison|pesticide|acid)/i, /\bsnake\s*bite/i, /\bbitten\s+by\s+a\s+snake/i, /\bvisham\s*(kazhichu|kudichu)/i, /\bpaamb?u?\s*kadichu/i, /വിഷം\s*(കഴിച്ചു|കുടിച്ചു)/, /പാമ്പ്\s*കടിച്ചു/],
   },
   { kind: 'self-harm', patterns: [/\bsuicid/i, /\bkill\s+myself/i, /\bend\s+my\s+life/i, /\bathmahathya/i, /ആത്മഹത്യ/] },
 ]
@@ -86,7 +101,11 @@ const RULES: Rule[] = [
 export function detectEmergency(text: string): { kind: string } | null {
   const t = (text ?? '').slice(0, 2000)
   if (!t.trim()) return null
-  for (const rule of RULES) if (rule.patterns.some((p) => p.test(t))) return { kind: rule.kind }
+  const enquiry = ENQUIRY.test(t) && !PERSONAL.some((p) => p.test(t))
+  for (const rule of RULES) {
+    if (rule.patterns.some((p) => p.test(t))) return { kind: rule.kind }
+    if (!enquiry && rule.topics?.some((p) => p.test(t))) return { kind: rule.kind }
+  }
   return null
 }
 

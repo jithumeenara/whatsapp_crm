@@ -254,7 +254,7 @@ export async function buildDeps(args: {
             })
           : [],
         chat.conversationId
-          ? import('@/lib/ai/temperature-store').then(async (m) => ((await m.temperatureSettingsFor(accountId)).mode === 'off' ? null : m.loadStage(accountId, chat.conversationId!)))
+          ? import('@/lib/ai/temperature-store').then(async (m) => ((await m.temperatureSettingsFor(accountId)).mode !== 'act' ? null : m.loadStage(accountId, chat.conversationId!)))
           : null,
       ])
       return followUpGuardFacts({

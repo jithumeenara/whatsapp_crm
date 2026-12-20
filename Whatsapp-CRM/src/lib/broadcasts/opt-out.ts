@@ -48,8 +48,9 @@ export async function setMarketingConsent(args: {
 async function logConsent(accountId: string, contactId: string, status: 'opted_in' | 'opted_out', source: string, at: Date): Promise<void> {
   try {
     await prisma.$executeRaw(
-      Prisma.sql`INSERT INTO contact_consent_events (account_id, contact_id, status, source, at)
-                 VALUES (${accountId}::uuid, ${contactId}::uuid, ${status}, ${source}, ${at})`,
+      Prisma.sql`INSERT INTO contact_consent_events (account_id, contact_id, phone, status, source, at)
+                 SELECT ${accountId}::uuid, c.id, left(c.phone, 32), ${status}, ${source}, ${at}
+                   FROM contacts c WHERE c.id = ${contactId}::uuid AND c.account_id = ${accountId}::uuid`,
     )
   } catch (err) {
     console.error('[consent] history not written:', err instanceof Error ? err.message : err)

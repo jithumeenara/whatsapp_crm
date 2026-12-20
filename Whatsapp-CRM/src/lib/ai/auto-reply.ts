@@ -342,8 +342,11 @@ async function runAutoReply(args: AutoReplyArgs): Promise<AutoReplyOutcome> {
   // left in silence: once per exchange they hear the usual hand-over line
   // and the team gets the conversation with a note saying why.
   const budget = await aiBudgetState(args.accountId)
-  // An emergency (S7) is answered without the model, so the budget does not stop it.
-  if (budget.over && !(await import('./emergency-store').then((m) => m.emergencyFor(args.accountId, text)).catch(() => null))) {
+  // An emergency (S7) is answered without the model, so neither the budget,
+  // the social hourly slot nor the turn limit stops it. The per-conversation
+  // ceiling still does: it is what ends a bot-to-bot loop.
+  const emergencyNow = await import('./emergency-store').then((m) => m.emergencyFor(args.accountId, text)).catch(() => null)
+  if (budget.over && !emergencyNow) {
     const alreadyNoted = await prisma.message.findFirst({
       where: {
         conversation_id: args.conversationId,
@@ -400,7 +403,7 @@ async function runAutoReply(args: AutoReplyArgs): Promise<AutoReplyOutcome> {
     console.warn(`[auto-reply] hourly ceiling reached for conversation ${args.conversationId}; not answering`)
     return 'skipped_turn_limit'
   }
-  if (!takeSocialSlot(args.accountId, args.channel)) {
+  if (!emergencyNow && !takeSocialSlot(args.accountId, args.channel)) {
     console.warn(`[auto-reply] ${args.channel} hourly limit reached for account ${args.accountId}; not answering`)
     return 'skipped_turn_limit'
   }
@@ -408,7 +411,7 @@ async function runAutoReply(args: AutoReplyArgs): Promise<AutoReplyOutcome> {
   const countFrom = lastHumanReply?.created_at ?? sessionStart
   const botReplies = botRepliesInWindow.filter((m) => m.created_at > countFrom).length
   const turnLimit = aiConfig.ai_auto_reply_max_turns
-  if (turnLimit > 0 && botReplies >= turnLimit) {
+  if (!emergencyNow && turnLimit > 0 && botReplies >= turnLimit) {
     // Out of turns is not a reason to stop speaking to the customer.
     //
     // Found in a live log: two conversations had reached the limit, and

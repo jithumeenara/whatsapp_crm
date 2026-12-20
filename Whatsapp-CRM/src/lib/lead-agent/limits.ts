@@ -132,8 +132,8 @@ export function followUpGuardFacts(a: {
   const stageAt = a.stage ? Date.parse(a.stage.at) : NaN
   return {
     notInterested: a.stage?.stage === 'not_interested' && !(a.lastCustomerAt && Number.isFinite(stageAt) && a.lastCustomerAt.getTime() > stageAt),
-    metaStop: has(/\(code 131050\)/) ? 'opted_out_marketing' : has(/\(code 1310(26|30)\)/) ? 'unreachable' : null,
-    marketingLimitRecently: errors.some((e) => /\(code 131049\)/.test(e.message) && a.now.getTime() - e.at.getTime() < MARKETING_LIMIT_WAIT_HOURS * 3600_000),
+    metaStop: has(/\(code 131050(\.\d+)?\)/) ? 'opted_out_marketing' : has(/\(code 1310(26|30)(\.\d+)?\)/) ? 'unreachable' : null,
+    marketingLimitRecently: errors.some((e) => /\(code 131049(\.\d+)?\)/.test(e.message) && a.now.getTime() - e.at.getTime() < MARKETING_LIMIT_WAIT_HOURS * 3600_000),
     templatesSinceCustomer: templates.length,
     hoursSinceLastTemplate: newest ? (a.now.getTime() - newest.getTime()) / 3600_000 : null,
   }
