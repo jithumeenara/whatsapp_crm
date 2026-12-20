@@ -74,6 +74,9 @@ interface UsageResponse {
   rate_source: 'live' | 'suggested' | 'none';
   rate_fetched_at: string | null;
   tax_percent: number;
+  /** Input Google reused from its cache, over the calls that recorded it
+   *  (migration 241). null: this server cannot tell yet. */
+  cache?: { calls: number; input_tokens: number; cached_input_tokens: number; share: number | null } | null;
 }
 
 const FEATURE_META: Record<string, { label: string; Icon: typeof MessageSquare }> = {
@@ -375,6 +378,16 @@ export function UsageTab() {
             </a>{' '}
             — group by SKU and filter to Gemini API.
           </p>
+
+          {/* RAG plan Phase C: is Google reusing the prompt's fixed opening? */}
+          {data.cache && data.cache.calls > 0 && data.cache.share !== null && (
+            <p className="-mt-2 text-[11px] leading-relaxed text-slate-400">
+              Reused from Google&rsquo;s cache:{' '}
+              <span className="font-medium tabular-nums text-slate-500">{Math.round(data.cache.share * 100)}%</span> of
+              input tokens, over {formatNumber(data.cache.calls)} {data.cache.calls === 1 ? 'call' : 'calls'} that
+              reported it. Reused input is billed at a lower rate.
+            </p>
+          )}
 
           {totals.errors > 0 && (
             <AiNotice tone="warning" icon={<AlertTriangle className="h-4 w-4" />}>

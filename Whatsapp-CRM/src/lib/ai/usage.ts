@@ -13,6 +13,7 @@
  *     figures are guesses rather than published rates.
  */
 
+import { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/db'
 
 export type UsageFeature =
@@ -164,7 +165,7 @@ export async function recordAiUsage(args: RecordUsageArgs): Promise<void> {
       whatsappConfigId = whatsappConfigId ?? conversation?.whatsapp_config_id ?? null
     }
 
-    await prisma.aiUsageEvent.create({
+    const event = await prisma.aiUsageEvent.create({
       data: {
         account_id: args.accountId,
         provider: args.provider ?? 'gemini',
@@ -184,7 +185,9 @@ export async function recordAiUsage(args: RecordUsageArgs): Promise<void> {
         channel,
         whatsapp_config_id: whatsappConfigId,
       },
+      select: { id: true },
     })
+    await recordCachedTokens(event?.id, args, tokens)
   } catch (err) {
     // Deliberately swallowed. See this module's own header: usage
     // recording is observability, and observability failing is not a
@@ -192,6 +195,34 @@ export async function recordAiUsage(args: RecordUsageArgs): Promise<void> {
     console.error('[ai-usage] could not record usage:', err instanceof Error ? err.message : err)
   }
 }
+
+/** Calls whose input Google never reuses from its cache: counting them as
+ *  "0 reused" would only pull the Usage tab's share down. */
+const NOT_CACHEABLE = new Set<UsageFeature>(['embedding', 'tts', 'tts_cloud', 'live_voice', 'validation'])
+
+/**
+ * How many input tokens Google reused from its cache (migration 241), for
+ * the Usage tab and RAG plan Phase C. Plain SQL on purpose: the column is
+ * not in the Prisma model, so a server that has not run the migration keeps
+ * recording every call and only loses this one figure.
+ */
+async function recordCachedTokens(eventId: string | undefined, args: RecordUsageArgs, tokens: TokenCounts): Promise<void> {
+  if (!eventId || tokens.inputTokens <= 0) return
+  if ((args.provider ?? 'gemini') !== 'gemini' || NOT_CACHEABLE.has(args.feature)) return
+  const cached = Math.min(Math.max(0, Math.floor(tokens.cachedInputTokens ?? 0)), tokens.inputTokens)
+  try {
+    await prisma.$executeRaw(
+      Prisma.sql`UPDATE ai_usage_events SET cached_input_tokens = ${cached}
+                 WHERE id = ${eventId}::uuid AND account_id = ${args.accountId}::uuid`,
+    )
+  } catch (err) {
+    if (!cachedColumnWarned) {
+      cachedColumnWarned = true
+      console.warn('[ai-usage] cached tokens not saved (migration 241 not run?):', err instanceof Error ? err.message : err)
+    }
+  }
+}
+let cachedColumnWarned = false
 
 /**
  * Approximates a token count from raw text, for the one case where the

@@ -152,6 +152,29 @@ export async function GET(req: Request) {
     `,
   )
 
+  // How much input Google reused from its cache (migration 241), counted
+  // only over calls that recorded the figure. Its own query, with plain SQL:
+  // a server that has not run the migration shows no share, not an error.
+  const cache = await prisma
+    .$queryRaw<Array<{ calls: bigint; input_tokens: bigint; cached_input_tokens: bigint }>>(
+      Prisma.sql`
+        SELECT COUNT(*)                                AS calls,
+               COALESCE(SUM(input_tokens), 0)          AS input_tokens,
+               COALESCE(SUM(cached_input_tokens), 0)   AS cached_input_tokens
+        FROM ai_usage_events
+        WHERE account_id = ${accountId}::uuid AND created_at >= ${windowStart}
+          AND cached_input_tokens IS NOT NULL
+      `,
+    )
+    .then((rows) => {
+      const r = rows[0]
+      const calls = Number(r?.calls ?? 0)
+      const input = Number(r?.input_tokens ?? 0)
+      const cached = Math.min(Number(r?.cached_input_tokens ?? 0), input)
+      return { calls, input_tokens: input, cached_input_tokens: cached, share: input > 0 ? Number((cached / input).toFixed(4)) : null }
+    })
+    .catch(() => null)
+
   const [currentErrors, previousErrors] = await Promise.all([
     prisma.aiUsageEvent.count({ where: { account_id: accountId, created_at: { gte: windowStart }, status: 'error' } }),
     prisma.aiUsageEvent.count({
@@ -206,6 +229,7 @@ export async function GET(req: Request) {
       cost_local: local(Number(r.cost_usd)),
       created_at: r.created_at.toISOString(),
     })),
+    cache,
     recent_months: months.map((m) => m.month),
     recent_month: monthMatch ? monthParam : null,
     // How the figures were converted, sent with them so the tab can say
