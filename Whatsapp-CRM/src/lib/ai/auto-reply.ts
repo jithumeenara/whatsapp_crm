@@ -36,6 +36,7 @@ import { askForConsent, asksFirstOn } from './handover-consent'
 import { tellHandover } from './team-hours'
 import { handoverSettingsFor } from './handover-settings'
 import { buildHandoffNote, type HandoffReason } from './handoff-context'
+import { handoffKnownFor } from './handoff-known'
 import { recordAiUsage } from './usage'
 import { speak } from './speech'
 import { hasUnspeakableDetail } from './tts'
@@ -341,7 +342,8 @@ async function runAutoReply(args: AutoReplyArgs): Promise<AutoReplyOutcome> {
   // left in silence: once per exchange they hear the usual hand-over line
   // and the team gets the conversation with a note saying why.
   const budget = await aiBudgetState(args.accountId)
-  if (budget.over) {
+  // An emergency (S7) is answered without the model, so the budget does not stop it.
+  if (budget.over && !(await import('./emergency-store').then((m) => m.emergencyFor(args.accountId, text)).catch(() => null))) {
     const alreadyNoted = await prisma.message.findFirst({
       where: {
         conversation_id: args.conversationId,
@@ -595,7 +597,7 @@ async function runAutoReply(args: AutoReplyArgs): Promise<AutoReplyOutcome> {
       accountId: args.accountId,
       conversationId: args.conversationId,
       // Raw provider text stays in the log; the note says it in plain words.
-      note: buildHandoffNote({ reason: 'generation_failed', customerMessage: text, error: err instanceof Error ? err.message : String(err) }),
+      note: buildHandoffNote({ known: await handoffKnownFor(args.accountId, args.conversationId), reason: 'generation_failed', customerMessage: text, error: err instanceof Error ? err.message : String(err) }),
       assignTo: aiConfig.low_confidence_assign_to,
       reason: 'generation_failed',
       // The assistant is stuck: a person must hear of it, not only the note.
@@ -708,7 +710,7 @@ async function runAutoReply(args: AutoReplyArgs): Promise<AutoReplyOutcome> {
           contactId: args.contactId,
           reason,
           customerMessage: text,
-          handoffNote: buildHandoffNote({
+          handoffNote: buildHandoffNote({ known: await handoffKnownFor(args.accountId, args.conversationId),
             reason: HANDOFF_REASONS[reason],
             customerMessage: text,
             draftReply: turn.reply,
@@ -777,7 +779,7 @@ async function runAutoReply(args: AutoReplyArgs): Promise<AutoReplyOutcome> {
     await handOver({
       accountId: args.accountId,
       conversationId: args.conversationId,
-      note: buildHandoffNote({
+      note: buildHandoffNote({ known: await handoffKnownFor(args.accountId, args.conversationId),
         reason: HANDOFF_REASONS[reason],
         customerMessage: text,
         draftReply: turn.reply,
@@ -801,7 +803,7 @@ async function runAutoReply(args: AutoReplyArgs): Promise<AutoReplyOutcome> {
       assignTo: aiConfig.low_confidence_assign_to,
       reason: HANDOFF_REASONS[reason] ?? 'other',
       // handOver also tells a person on the channel they watch (alert).
-      alertReason: reason,
+      alertReason: turn.decision.safety?.emergency ? 'emergency' : reason,
       question: text,
     })
 
@@ -871,7 +873,7 @@ async function runAutoReply(args: AutoReplyArgs): Promise<AutoReplyOutcome> {
       contactId: args.contactId,
       reason: 'model_requested',
       customerMessage: text,
-      handoffNote: buildHandoffNote({
+      handoffNote: buildHandoffNote({ known: await handoffKnownFor(args.accountId, args.conversationId),
         reason: 'assistant_requested',
         customerMessage: text,
         draftReply: reply,
@@ -887,7 +889,7 @@ async function runAutoReply(args: AutoReplyArgs): Promise<AutoReplyOutcome> {
     void handOver({
       accountId: args.accountId,
       conversationId: args.conversationId,
-      note: buildHandoffNote({
+      note: buildHandoffNote({ known: await handoffKnownFor(args.accountId, args.conversationId),
         reason: 'assistant_requested',
         customerMessage: text,
         draftReply: reply,

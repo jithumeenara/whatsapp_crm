@@ -20,6 +20,7 @@
 
 import type { ConfidenceAssessment } from './confidence'
 import type { ValidationResult } from './validator'
+import type { HandoffKnown } from './handoff-known'
 
 export type HandoffReason =
   | 'low_confidence'
@@ -54,6 +55,8 @@ export const REASON_HEADLINES_LIST: readonly string[] = Object.values(REASON_HEA
 /** How much of the exchange travels with a handover. Enough to see what
  *  was tried, short enough that the reason stays at the top. */
 const TRANSCRIPT_TURNS = 8
+/** Details from conversation memory shown in the note. */
+const KNOWN_FACTS = 10
 
 function clip(text: string | null | undefined, max: number): string | null {
   if (!text) return null
@@ -103,6 +106,8 @@ export function buildHandoffNote(args: {
   transcript?: { role: 'customer' | 'assistant'; text: string }[]
   /** For generation_failed: the provider's error, put in plain words. */
   error?: string | null
+  /** What the conversation already established (S7, handoff-known.ts). */
+  known?: HandoffKnown | null
 }): string {
   const lines: string[] = []
 
@@ -114,6 +119,20 @@ export function buildHandoffNote(args: {
 
   if (args.matchedTopic) {
     lines.push(`Matched escalation topic: ${args.matchedTopic}`)
+  }
+
+  // Right under the question: what the customer already told us, so the
+  // person taking over does not ask them again.
+  const k = args.known
+  if (k) {
+    const known: string[] = []
+    if (k.want) known.push(`  Wants: ${clip(k.want, 160)}`)
+    for (const f of k.facts.slice(0, KNOWN_FACTS)) known.push(`  ${f.label}: ${clip(f.value, 120)}`)
+    if (k.shown.length) known.push(`  Already shown: ${k.shown.slice(0, 5).map((x) => clip(x, 80)).join('; ')}`)
+    if (k.objections.length) known.push(`  Concerns: ${k.objections.slice(0, 4).map((x) => clip(x, 100)).join('; ')}`)
+    if (k.stage) known.push(`  Temperature: ${k.stage}`)
+    if (k.nextStep) known.push(`  Suggested next step: ${clip(k.nextStep, 160)}`)
+    if (known.length) lines.push(`\nWhat we already know (do not ask again):\n${known.join('\n')}`)
   }
 
   // The draft is the most useful thing here when it exists — often it is

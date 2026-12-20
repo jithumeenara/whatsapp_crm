@@ -53,6 +53,7 @@ import { validateReply } from "@/lib/ai/validator";
 import { oneOfOr, TASK_PRIORITIES } from "@/lib/status-lists";
 import { accuracyPromptBlock, accuracyRulesFor, checkAccuracyRules, correctionFor, DEFAULT_ACCURACY_RULES, mergeRuleBreaches } from "@/lib/ai/accuracy-rules";
 import { buildHandoffNote } from "@/lib/ai/handoff-context";
+import { handoffKnownFor } from "@/lib/ai/handoff-known";
 import { scanActionTokens } from "@/lib/ai/action-tokens";
 import { checkSafetyGuard } from "@/lib/ai/safety-guard";
 import { speak } from "@/lib/ai/speech";
@@ -1980,7 +1981,14 @@ async function advanceFromNodeKey(
         // well-formed questions that match the knowledge base — no
         // threshold catches them, and a prompt rule is exactly what the
         // first category is trying to defeat. The model is not asked.
-        const safetyMatch = checkSafetyGuard(lastUserMessage);
+        // A medical emergency (S7, accounts that switch it on) is handled
+        // like a safety match: the emergency number, then a person.
+        const emergencyMatch = await import("@/lib/ai/emergency-store")
+          .then((m) => m.emergencyFor(run.account_id, lastUserMessage))
+          .catch(() => null);
+        const safetyMatch = emergencyMatch
+          ? { category: "emergency", reason: emergencyMatch.reason, customerMessage: emergencyMatch.customerMessage }
+          : checkSafetyGuard(lastUserMessage);
 
         // This month's AI budget is used up (src/lib/ai/budget.ts): the
         // model is not called. The customer gets the usual hand-over line
@@ -2027,14 +2035,15 @@ async function advanceFromNodeKey(
             run,
             {
               assign_to: aiConfig.low_confidence_assign_to ?? undefined,
-              note: buildHandoffNote({
+              note: buildHandoffNote({ known: await handoffKnownFor(run.account_id, run.conversation_id),
                 reason: "escalation_topic",
                 customerMessage: lastUserMessage,
                 matchedTopic: safetyMatch.reason,
               }),
             },
             node.node_key,
-            "ai_reply_safety_guard",
+            emergencyMatch ? "ai_reply_emergency" : "ai_reply_safety_guard",
+            emergencyMatch ? lastUserMessage : null,
           );
           return { outcome: "handed_off" };
         }
@@ -2074,7 +2083,7 @@ async function advanceFromNodeKey(
         // behavior change until the owner turns this on in Settings.
         if (aiConfig.low_confidence_handoff_enabled && effectiveConfidence < aiConfig.confidence_threshold) {
           await handOverToHuman(
-            buildHandoffNote({
+            buildHandoffNote({ known: await handoffKnownFor(run.account_id, run.conversation_id),
               reason: "low_confidence",
               customerMessage: lastUserMessage,
               confidence,
@@ -2462,7 +2471,7 @@ async function advanceFromNodeKey(
               issues: validation.issues,
             });
             await handOverToHuman(
-              buildHandoffNote({
+              buildHandoffNote({ known: await handoffKnownFor(run.account_id, run.conversation_id),
                 reason: "unsupported_details",
                 customerMessage: lastUserMessage,
                 draftReply: reply,
@@ -2650,7 +2659,7 @@ async function advanceFromNodeKey(
             run,
             {
               assign_to: aiConfig.low_confidence_assign_to ?? undefined,
-              note: buildHandoffNote({
+              note: buildHandoffNote({ known: await handoffKnownFor(run.account_id, run.conversation_id),
                 reason: "assistant_requested",
                 customerMessage: lastUserMessage,
                 draftReply: reply,
@@ -2688,7 +2697,7 @@ async function advanceFromNodeKey(
               run,
               {
                 note:
-                  buildHandoffNote({
+                  buildHandoffNote({ known: await handoffKnownFor(run.account_id, run.conversation_id),
                     reason: "low_confidence",
                     customerMessage: lastUserMessage,
                   }) + `

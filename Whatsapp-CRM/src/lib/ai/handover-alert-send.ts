@@ -52,6 +52,7 @@ const FLOW_ALERT_REASONS: Record<string, string> = {
   ai_reply_unsupported_details: 'unsupported_details',
   ai_reply_blocked_unsupported_details: 'unsupported_details',
   ai_reply_safety_guard: 'safety',
+  ai_reply_emergency: 'emergency',
   ai_reply_action_token: 'model_requested',
   ai_reply_generation_failed: 'generation_failed',
   ai_reply_failed: 'generation_failed',

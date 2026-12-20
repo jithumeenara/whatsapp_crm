@@ -58,6 +58,7 @@ const REASON_TEXT: Record<string, string> = {
   fallback_exhausted: 'the chatbot could not understand the customer',
   promised_contact: 'AI told the customer a colleague will contact them',
   callback_promised: 'customer is being offered a call back',
+  emergency: 'possible medical emergency — the customer was given the emergency number',
   other: 'handed to a person',
 }
 
@@ -100,7 +101,7 @@ const inFlight = new Set<string>()
 
 /** True when the team was already told about this conversation in this
  *  exchange. Tolerant: no table yet (migration 201) means "not told". */
-async function alreadyAlerted(conversationId: string, now: Date): Promise<boolean> {
+async function alreadyAlerted(conversationId: string, now: Date, reason: string): Promise<boolean> {
   let since = new Date(now.getTime() - EXCHANGE_MS)
   try {
     const lastHuman = await prisma.message.findFirst({
@@ -114,7 +115,10 @@ async function alreadyAlerted(conversationId: string, now: Date): Promise<boolea
   }
   try {
     const rows = await prisma.$queryRaw<Array<{ id: string }>>(
-      Prisma.sql`SELECT id FROM handoff_alerts WHERE conversation_id = ${conversationId}::uuid AND delivered > 0 AND created_at > ${since} LIMIT 1`,
+      // An emergency (S7) is not held back by an earlier ordinary alert — only by an earlier emergency one.
+      reason === 'emergency'
+        ? Prisma.sql`SELECT id FROM handoff_alerts WHERE conversation_id = ${conversationId}::uuid AND delivered > 0 AND created_at > ${since} AND reason = 'emergency' LIMIT 1`
+        : Prisma.sql`SELECT id FROM handoff_alerts WHERE conversation_id = ${conversationId}::uuid AND delivered > 0 AND created_at > ${since} LIMIT 1`,
     )
     return rows.length > 0
   } catch {
@@ -158,7 +162,7 @@ export async function sendHandoffAlert(input: HandoffAlertInput): Promise<Handof
   if (inFlight.has(input.conversationId)) return { ...empty, skipped: 'already_alerted' }
   inFlight.add(input.conversationId)
   try {
-    if (await alreadyAlerted(input.conversationId, new Date())) {
+    if (await alreadyAlerted(input.conversationId, new Date(), input.reason)) {
       console.log(`[handoff-alert] ${input.conversationId} (${input.reason}): already alerted in this exchange.`)
       return { ...empty, skipped: 'already_alerted' }
     }
@@ -187,7 +191,8 @@ async function deliver(input: HandoffAlertInput): Promise<HandoffAlertResult> {
     // business that only wants to hear about refusals is not woken by
     // every unanswered opening-hours question. Applies to both channels.
     const wanted = asStringArray(aiConfig?.handoff_alert_reasons)
-    const filtered = wanted.length > 0 && !wanted.includes(input.reason)
+    // A possible emergency is never filtered out (S7).
+    const filtered = input.reason !== 'emergency' && wanted.length > 0 && !wanted.includes(input.reason)
 
     const who = input.contact?.name?.trim() || input.contact?.phone || 'a customer'
     const phone = input.contact?.phone ?? 'unknown'

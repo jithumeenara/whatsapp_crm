@@ -51,6 +51,7 @@ import { fillRecordPlaceholders, isSearchOutput, recordUnits, type LoadedTable }
 import { describeTables, loadSearchableTables } from './table-search-store'
 import { scanActionTokens } from './action-tokens'
 import { checkSafetyGuard } from './safety-guard'
+import { emergencyFor } from './emergency-store'
 import { WHATSAPP_REPLY_STYLE } from '@/lib/whatsapp/markdown-to-whatsapp'
 import { markdownToWhatsApp } from '@/lib/whatsapp/markdown-to-whatsapp'
 import { getProviderKeys } from './providers/registry'
@@ -592,7 +593,7 @@ export type TurnDecision =
          *  the behaviour it exists to measure. */
         | 'generation_failed'
       /** Set for 'safety': what to tell the customer, and why. */
-      safety?: { reason: string; customerMessage: string }
+      safety?: { reason: string; customerMessage: string; /** A possible medical emergency (S7, emergency.ts). */ emergency?: boolean }
       /** Set for 'generation_failed': the provider's own message. */
       error?: string
     }
@@ -795,13 +796,16 @@ export async function runCustomerTurn(args: {
   // confidence threshold will ever catch them. And a prompt instruction
   // is the wrong defence against an attempt to talk a model out of its
   // prompt. The model is simply not asked.
-  const safety = checkSafetyGuard(args.customerMessage)
+  // A medical emergency (S7, accounts that switch it on): the emergency
+  // number at once, then a person — never a question about their name first.
+  const emergency = await emergencyFor(args.accountId, args.customerMessage).catch(() => null)
+  const safety = emergency ?? checkSafetyGuard(args.customerMessage)
   if (safety) {
     return {
       decision: {
         action: 'handoff',
         reason: 'safety',
-        safety: { reason: safety.reason, customerMessage: safety.customerMessage },
+        safety: { reason: safety.reason, customerMessage: safety.customerMessage, ...(emergency ? { emergency: true } : {}) },
       },
       reply: null,
       confidence: assessConfidence({ retrievalConfidence: 0, customerMessage: args.customerMessage }),

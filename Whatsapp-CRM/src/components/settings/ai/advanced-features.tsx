@@ -24,6 +24,7 @@ import { StyleChecksSetting } from './style-setting';
 import { PlaybookSetting } from './playbook-setting';
 import { TemperatureSetting } from './temperature-setting';
 import { NextStepSetting } from './next-step-setting';
+import { EmergencySetting } from './emergency-setting';
 import { CustomerHoursSetting } from './customer-hours-setting';
 import { TelegramAlertSetting } from './telegram-alert-setting';
 import { HandoffAlertStatus } from './handoff-alert-status';
@@ -563,6 +564,7 @@ export function AdvancedFeatures(props: AdvancedFeaturesProps) {
 
               {/* When customers can come (OP, showroom, classes) — S6. */}
               <CustomerHoursSetting />
+              <EmergencySetting />
 
               <div className="flex items-start justify-between gap-4 rounded-2xl bg-[#F7F8FC] p-3.5 ring-1 ring-slate-200/70">
                 <div className="min-w-0">

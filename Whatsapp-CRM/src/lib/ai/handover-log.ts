@@ -31,6 +31,7 @@ const MAX_QUESTION = 500
 const FLOW_REASONS: Record<string, HandoverReason> = {
   handoff_node: 'flow_step',
   ai_reply_safety_guard: 'escalation_topic',
+  ai_reply_emergency: 'escalation_topic',
   ai_reply_action_token: 'assistant_requested',
   ai_reply_generation_failed: 'low_confidence',
   customer_asked_for_a_person: 'asked_for_person',
