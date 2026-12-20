@@ -33,7 +33,7 @@ export async function styleSettingsFor(accountId: string): Promise<StyleSettings
 export async function setStyleSettings(accountId: string, settings: StyleSettings): Promise<boolean> {
   try {
     await prisma.$executeRaw(
-      Prisma.sql`UPDATE ai_configs SET style_settings = ${JSON.stringify({ checks: settings.checks })}::jsonb WHERE account_id = ${accountId}::uuid`,
+      Prisma.sql`UPDATE ai_configs SET style_settings = COALESCE(style_settings, '{}'::jsonb) || ${JSON.stringify({ checks: settings.checks })}::jsonb WHERE account_id = ${accountId}::uuid`,
     )
     cache.delete(accountId)
     return true
