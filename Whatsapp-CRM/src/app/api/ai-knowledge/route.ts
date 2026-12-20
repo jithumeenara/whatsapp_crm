@@ -6,6 +6,7 @@ import { looksLikeContactList, peopleTableIds } from '@/lib/data-store/people-ta
 import { requireRole, toErrorResponse } from '@/lib/auth/account'
 import { audit, auditCtx } from '@/lib/audit'
 import { fetchPageText } from '@/lib/ai/web-extract'
+import { checkRateLimit, rateLimitResponse, RATE_LIMITS } from '@/lib/rate-limit'
 import { geminiCredentials } from '@/lib/ai/providers/registry'
 import { fetchSheetForAccount, serializeSheet } from '@/lib/ai/google-sheet'
 import { saveSheetSync } from '@/lib/ai/sheet-rows'
@@ -276,6 +277,10 @@ export async function POST(req: Request) {
     } else if (kind === 'website') {
       const rawUrl = body?.source_url?.trim()
       if (!rawUrl) return NextResponse.json({ error: 'A website entry needs a URL.' }, { status: 400 })
+      // This server fetches the page (and Gemini may read a scanned PDF at
+      // the account's cost); "Whole website" adds up to 50 in a row.
+      const limit = checkRateLimit(`ai:knowledgeWebsite:${ctx.accountId}`, RATE_LIMITS.knowledgeWebsite)
+      if (!limit.success) return rateLimitResponse(limit)
       // A URL may point at a PDF rather than a page, and a PDF may be a
       // scan — both are handled inside fetchPageText, which needs the
       // account's Gemini key to read one.

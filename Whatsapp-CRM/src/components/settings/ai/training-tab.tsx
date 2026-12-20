@@ -15,14 +15,15 @@ import { SearchModelSetting } from './search-model-setting';
 import { GoogleSheetChooser } from '@/components/shared/google-sheet-chooser';
 import { GoogleSheetsIcon } from '@/components/shared/google-icons';
 import { pickGoogleSpreadsheet } from '@/lib/google/picker-client';
-import { apiFetch, errorText } from '@/lib/api-fetch';
+import { ApiError, apiFetch, errorText } from '@/lib/api-fetch';
 import { UPLOAD_ACCEPT, UPLOAD_HINT, MAX_UPLOAD_BYTES, MAX_IMAGE_BYTES, MB, uploadSizeProblem } from '@/lib/ai/knowledge-insights/upload-limits';
 import { EntryChunks, EntryVersions, VERSIONED_KINDS } from './entry-chunks-versions';
 import {
   AiButton, AiCard, AiCardHeader, AiIconTile, AiBadge, AiInput, AiTextarea, AiLabel, AiHint, AiNotice,
   AiMenu, AiMenuTrigger, AiMenuContent, AiMenuItem, AiMenuSeparator,
-  AiModal, AiModalHeader, AiModalBody, AiModalFooter,
+  AiModal, AiModalHeader, AiModalBody, AiModalFooter, AiSegmented,
 } from './ui-kit';
+import { SitePagesPicker } from './site-pages-picker';
 
 /**
  * Screen 4 — the knowledge base, backed by real rows
@@ -1115,6 +1116,12 @@ function AddContentDialog({ kind, onClose, onAdded }: { kind: AddKind; onClose: 
   const [pickedName, setPickedName] = useState('');
   const [error, setError] = useState('');
   const fileRef = useRef<HTMLInputElement>(null);
+  /** Website: one page, or several pages picked from the sitemap. */
+  const [wholeSite, setWholeSite] = useState<'page' | 'site'>('page');
+  const [sitePages, setSitePages] = useState<string[]>([]);
+  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
+  /** Not while pages are being added: the run would go on unseen. */
+  const close = () => { if (!progress) onClose(); };
 
   useEffect(() => {
     if (kind === 'database') {
@@ -1132,11 +1139,63 @@ function AddContentDialog({ kind, onClose, onAdded }: { kind: AddKind; onClose: 
     }
   }, [kind]);
 
+  /** Adds the picked sitemap pages one at a time through the normal
+   *  route, so each is read, checked and audited like a single page. */
+  async function addSitePages() {
+    const total = sitePages.length;
+    if (total === 0) throw new Error('Find the pages and tick at least one.');
+    const failed: string[] = [];
+    let added = 0;
+    let lastError: unknown = null;
+    let limited = false;
+    setProgress({ done: 0, total });
+    for (const page of sitePages) {
+      if (limited) break;
+      try {
+        await apiFetch('/api/ai-knowledge', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            kind: 'website',
+            source_url: page,
+            description: description.trim() || undefined,
+            audience,
+            effective_from: effectiveFrom || null,
+            effective_until: effectiveUntil || null,
+          }),
+        });
+        added += 1;
+      } catch (err) {
+        console.error('[training] site page not added:', page, err);
+        failed.push(page);
+        lastError = err;
+        // Too many adds in a short time: stop, the rest would be refused too.
+        limited = err instanceof ApiError && err.status === 429;
+      }
+      setProgress({ done: added + failed.length, total });
+    }
+    if (limited) {
+      const rest = total - added;
+      if (added === 0) throw new Error('Too many pages were added in a short time. Wait ten minutes and try again.');
+      toast.warning(`${added} of ${total} pages added. Too many in a short time: wait ten minutes, then add the other ${rest}.`, { duration: 12000 });
+      return;
+    }
+    if (added === 0) throw new Error(`None of the pages could be added: ${errorText(lastError, 'the website did not answer.')}`);
+    if (failed.length > 0) {
+      toast.warning(`${added} of ${total} pages added. ${failed.length} could not be read and were skipped.`, { duration: 10000 });
+    } else {
+      toast.success(`${added} ${added === 1 ? 'page' : 'pages'} added`);
+    }
+  }
+
   async function submit() {
+    if (busy) return;
     setBusy(true);
     setError('');
     try {
-      if (kind === 'document') {
+      if (kind === 'website' && wholeSite === 'site') {
+        await addSitePages();
+      } else if (kind === 'document') {
         const file = fileRef.current?.files?.[0];
         if (!file) throw new Error('Choose a file first.');
         const tooBig = uploadSizeProblem(file.name, file.type, file.size);
@@ -1182,6 +1241,7 @@ function AddContentDialog({ kind, onClose, onAdded }: { kind: AddKind; onClose: 
       setError(errorText(err, 'Could not add that.'));
     } finally {
       setBusy(false);
+      setProgress(null);
     }
   }
 
@@ -1190,7 +1250,7 @@ function AddContentDialog({ kind, onClose, onAdded }: { kind: AddKind; onClose: 
   const card = SOURCE_CARDS.find((c) => c.kind === kind);
 
   return (
-    <AiModal open onOpenChange={(v) => !v && onClose()} size="sm" yieldToOverlay={picking}>
+    <AiModal open onOpenChange={(v) => !v && close()} size="sm" yieldToOverlay={picking}>
       <div>
         <AiModalHeader
           icon={
@@ -1205,12 +1265,13 @@ function AddContentDialog({ kind, onClose, onAdded }: { kind: AddKind; onClose: 
             kind === 'document' ? 'Upload a PDF, Word file, picture or text file — its text is extracted and stored.'
             : kind === 'qa' ? 'A question a customer might ask, and the answer the bot should give.'
             : kind === 'chatbot' ? 'What the bot says becomes something the assistant can answer from too.'
+            : kind === 'website' && wholeSite === 'site' ? 'Each page is fetched once now, and can be re-synced any time.'
             : kind === 'website' ? 'The page is fetched once now, and can be re-synced any time.'
             : kind === 'sheet' ? 'Keep maintaining the sheet where it is. Re-sync to pull the current rows.'
             : kind === 'text' ? 'Paste notes, policies or instructions in your own words.'
             : 'Pick a Data Store table — its records become searchable knowledge.'
           }
-          onClose={onClose}
+          onClose={close}
         />
 
         <AiModalBody className="space-y-4">
@@ -1333,14 +1394,39 @@ function AddContentDialog({ kind, onClose, onAdded }: { kind: AddKind; onClose: 
 
           {kind === 'website' && (
             <div className="space-y-1.5">
-              <AiLabel>Page URL</AiLabel>
-              <AiInput
-                value={url}
-                onChange={(e) => setUrl(e.target.value)}
-                placeholder="https://www.example.com/admissions"
-                className="font-mono"
+              <AiSegmented
+                value={wholeSite}
+                onChange={(v) => { if (busy) return; setWholeSite(v); setSitePages([]); setError(''); }}
+                options={[
+                  { value: 'page', label: 'One page' },
+                  { value: 'site', label: 'Whole website' },
+                ]}
               />
-              <AiHint>Pages built entirely by JavaScript may return no readable text.</AiHint>
+              <AiLabel htmlFor="add-website-url">{wholeSite === 'site' ? 'Website address' : 'Page URL'}</AiLabel>
+              <AiInput
+                id="add-website-url"
+                type="url"
+                inputMode="url"
+                autoCapitalize="none"
+                autoComplete="off"
+                spellCheck={false}
+                value={url}
+                onChange={(e) => { setUrl(e.target.value); if (wholeSite === 'site') setSitePages([]); }}
+                placeholder={wholeSite === 'site' ? 'https://www.example.com' : 'https://www.example.com/admissions'}
+                className="font-mono"
+                disabled={busy}
+              />
+              {wholeSite === 'site' ? (
+                <>
+                  <AiHint>
+                    Pages are found from the website&apos;s sitemap (up to 50, same website only). Each page is added
+                    as its own entry and re-synced like any other.
+                  </AiHint>
+                  <SitePagesPicker key={url.trim()} url={url} selected={sitePages} onSelected={setSitePages} disabled={busy} />
+                </>
+              ) : (
+                <AiHint>Pages built entirely by JavaScript may return no readable text.</AiHint>
+              )}
             </div>
           )}
 
@@ -1434,10 +1520,14 @@ function AddContentDialog({ kind, onClose, onAdded }: { kind: AddKind; onClose: 
         </AiModalBody>
 
         <AiModalFooter className="justify-end">
-          <AiButton tone="outline" onClick={onClose}>Cancel</AiButton>
-          <AiButton onClick={submit} disabled={busy}>
+          <AiButton tone="outline" onClick={close} disabled={!!progress}>Cancel</AiButton>
+          <AiButton onClick={submit} disabled={busy || (kind === 'website' && wholeSite === 'site' && sitePages.length === 0)}>
             {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : kind === 'document' ? <Upload className="h-4 w-4" /> : <Plus className="h-4 w-4" />}
-            Add
+            {progress
+              ? `Adding ${Math.min(progress.done + 1, progress.total)} of ${progress.total}…`
+              : kind === 'website' && wholeSite === 'site'
+                ? `Add ${sitePages.length} ${sitePages.length === 1 ? 'page' : 'pages'}`
+                : 'Add'}
           </AiButton>
         </AiModalFooter>
       </div>

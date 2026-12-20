@@ -251,6 +251,13 @@ export const RATE_LIMITS = {
    *  not fill the disk. Thirty a minute is far beyond anyone attaching
    *  files by hand. */
   upload: { limit: 30, windowMs: 60_000 },
+  /** Reading a website's sitemaps to list its pages (up to seven fetches
+   *  from this server per call). Per account. */
+  knowledgeSitePages: { limit: 10, windowMs: 10 * 60_000 },
+  /** Adding a website page to the knowledge base: this server fetches it,
+   *  and Gemini may read a scanned PDF. One "Whole website" run (up to 50
+   *  pages) fits; a script looping does not. Per account. */
+  knowledgeWebsite: { limit: 60, windowMs: 10 * 60_000 },
 } as const;
 
 /** Test-only helper. Clears the in-memory state so unit tests don't

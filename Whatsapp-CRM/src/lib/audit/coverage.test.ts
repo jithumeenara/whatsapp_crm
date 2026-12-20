@@ -18,6 +18,7 @@ const EXEMPT: Record<string, string> = {
   'account/profile/email/verify/start/route.ts': 'start only: a short-lived token; the verification is audited in auth/verify-email',
   'account/profile/phone/verify/start/route.ts': 'start only: a short-lived challenge; the verification is audited in phone/verify/confirm',
   'ai-config/admin-test/route.ts': 'AI preview: answers a test question, writes nothing',
+  'ai-knowledge/site-pages/route.ts': "preview: lists a website's pages from its sitemap, writes nothing (each page added is audited in ai-knowledge)",
   'ai-config/live-voice/route.ts': 'issues a short-lived voice ticket, writes nothing durable',
   'ai-config/test/route.ts': 'AI test reply with an unsaved key held in memory; only usage is counted',
   'automations/engine/route.ts': 'manual trigger; each step an automation writes is audited in lib/automations/engine.ts (agentRecordWritten)',
