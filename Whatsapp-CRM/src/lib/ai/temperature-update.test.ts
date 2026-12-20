@@ -102,7 +102,9 @@ async function fresh() {
   return (await import('./conversation-memory-update')).refreshConversationMemory({ accountId: 'a1', conversationId: 'c1' })
 }
 
-describe('lead temperature on the memory call', () => {
+// The first test loads the memory-update module graph; under full-suite
+// load that alone took over 5 s (owner approved a longer limit, 2026-12-20).
+describe('lead temperature on the memory call', { timeout: 30_000 }, () => {
   it('off: the model is not asked about the stage and nothing is saved', async () => {
     h.temperature = 'off'
     expect(await fresh()).toBe('saved')
