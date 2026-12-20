@@ -15,7 +15,8 @@
  * file:// link is skipped, never fetched. (A file may still redirect to
  * another public host; safeFetch re-checks every hop, and the pages
  * returned are always filtered against the start site.) Sitemap files
- * read, pages returned and total time (30 s) are all capped, and the XML
+ * read, pages returned and total time (about 30 s; each fetch gets only
+ * the time left) are all capped, and the XML
  * is scanned in linear time.
  */
 
@@ -135,11 +136,11 @@ export interface SitePagesResult {
   capped: boolean
 }
 
-async function defaultFetchText(url: string): Promise<string> {
+async function defaultFetchText(url: string, timeoutMs = SITEMAP_TIMEOUT_MS): Promise<string> {
   const res = await safeFetch(
     url,
     { headers: { 'User-Agent': 'Mozilla/5.0 (compatible; WhatsAppCRM-KnowledgeSync/1.0)', Accept: 'application/xml,text/xml,text/plain;q=0.9,*/*;q=0.5' } },
-    { timeoutMs: SITEMAP_TIMEOUT_MS, maxBytes: SITEMAP_MAX_BYTES },
+    { timeoutMs, maxBytes: SITEMAP_MAX_BYTES },
   )
   if (!res.ok) throw new Error(`HTTP ${res.status}`)
   return res.text()
@@ -147,12 +148,14 @@ async function defaultFetchText(url: string): Promise<string> {
 
 export async function findSitePages(
   startUrl: string,
-  deps: { fetchText?: (url: string) => Promise<string>; max?: number; now?: () => number } = {},
+  deps: { fetchText?: (url: string, timeoutMs?: number) => Promise<string>; max?: number; now?: () => number } = {},
 ): Promise<SitePagesResult> {
   const fetchText = deps.fetchText ?? defaultFetchText
   const now = deps.now ?? Date.now
   // One budget for every fetch together, checked before each one starts.
   const deadline = now() + TOTAL_DEADLINE_MS
+  // Each fetch gets at most the time left, so one slow file cannot run past the budget.
+  const timeLeft = () => Math.max(1_000, Math.min(SITEMAP_TIMEOUT_MS, deadline - now()))
   const max = Math.min(MAX_SITE_PAGES, Math.max(1, deps.max ?? MAX_SITE_PAGES))
   const raw = startUrl.trim()
   assertSafeAiBaseUrl(raw)
@@ -174,7 +177,7 @@ export async function findSitePages(
     // Where to look: the sitemaps robots.txt names, then the usual place.
     const queue: string[] = []
     try {
-      for (const s of robotsSitemaps(await fetchText(`${origin}/robots.txt`))) {
+      for (const s of robotsSitemaps(await fetchText(`${origin}/robots.txt`, timeLeft()))) {
         const u = onSite(s, base)
         if (u) queue.push(u.href)
       }
@@ -192,13 +195,14 @@ export async function findSitePages(
       if (!fallbackOnly && queue.length === 0 && readAny && mapUrl === `${origin}/sitemap.xml`) break
       if (capped || seenMaps.size >= MAX_SITEMAP_FILES || now() >= deadline) {
         // More files left that will not be read: the list is incomplete.
-        capped = true
+        // Nothing read yet on this origin: not capped, the other form may still work.
+        if (readAny) capped = true
         break
       }
       seenMaps.add(mapUrl)
       let xml: string
       try {
-        xml = await fetchText(mapUrl)
+        xml = await fetchText(mapUrl, timeLeft())
       } catch {
         continue
       }

@@ -87,7 +87,7 @@ export function ReplyFormatSetting() {
         <div className="min-w-0 flex-1">
           <p className="text-[13px] font-medium text-slate-800">Reply length and tone</p>
           <p className="mt-0.5 text-[11.5px] leading-relaxed text-slate-500">
-            How the AI writes its replies to customers. Each choice saves on its own and applies from the next reply. If your industry playbook also describes a tone, keep the two the same.
+            How the AI writes its replies to customers. Each choice saves on its own and applies to replies within a minute. If your industry playbook also describes a tone, keep the two the same.
           </p>
           <div className="mt-3 grid gap-2.5 sm:grid-cols-3">
             {FIELDS.map((f) => (

@@ -116,6 +116,17 @@ describe('findSitePages', () => {
     expect((await findSitePages('https://www.shop.com', t)).pages).toEqual(['https://shop.com/b'])
   })
 
+  it('still tries the www. form when the bare robots.txt names many sitemaps that all fail', async () => {
+    const lines = Array.from({ length: 8 }, (_, i) => `Sitemap: https://shop.com/broken${i}.xml`).join('\n')
+    const s = site({
+      'https://shop.com/robots.txt': lines,
+      'https://www.shop.com/sitemap.xml': urlset('https://www.shop.com/a'),
+    })
+    const r = await findSitePages('https://shop.com', s)
+    expect(r.pages).toEqual(['https://www.shop.com/a'])
+    expect(r.capped).toBe(false)
+  })
+
   it('says "capped" when sitemap files were left unread', async () => {
     const index = `<sitemapindex>${Array.from({ length: 10 }, (_, i) => `<sitemap><loc>https://shop.com/s${i}.xml</loc></sitemap>`).join('')}</sitemapindex>`
     const files: Record<string, string> = { 'https://shop.com/sitemap.xml': index }
@@ -175,6 +186,22 @@ describe('findSitePages', () => {
     })
     expect(asked.length).toBeLessThanOrEqual(3)
     expect(r.capped).toBe(true)
+  })
+
+  it('a fetch near the 30-second mark gets only the time left, so the whole lookup stays near 30 s', async () => {
+    let clock = 0
+    const timeouts: number[] = []
+    await findSitePages('https://shop.com', {
+      now: () => clock,
+      fetchText: async (url, timeoutMs) => {
+        timeouts.push(timeoutMs ?? -1)
+        clock += 12_000
+        if (url.endsWith('/robots.txt')) throw new Error('HTTP 404')
+        return `<sitemapindex>${Array.from({ length: 5 }, (_, i) => `<sitemap><loc>https://shop.com/s${i}.xml</loc></sitemap>`).join('')}</sitemapindex>`
+      },
+    }).catch(() => null) // indexes only, so "lists no pages" — the timeouts are what matter here
+    // robots at 0 s (15 s), sitemap at 12 s (15 s), child at 24 s: only 6 s left.
+    expect(timeouts).toEqual([15_000, 15_000, 6_000])
   })
 
   it('says plainly when there is no sitemap', async () => {

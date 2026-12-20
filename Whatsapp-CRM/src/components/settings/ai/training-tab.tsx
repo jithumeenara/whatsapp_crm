@@ -1232,6 +1232,7 @@ function AddContentDialog({ kind, onClose, onAdded }: { kind: AddKind; onClose: 
             effective_until: effectiveUntil || null,
           }),
         });
+        if (res.status === 429) throw new Error('Too many pages added in the last ten minutes. Wait a few minutes and try again.');
         const data = await res.json();
         if (!res.ok) throw new Error(data.error ?? 'Could not add that.');
       }
