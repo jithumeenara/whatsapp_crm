@@ -53,7 +53,7 @@ import { describeTables, loadSearchableTables } from './table-search-store'
 import { scanActionTokens } from './action-tokens'
 import { checkSafetyGuard } from './safety-guard'
 import { emergencyFor } from './emergency-store'
-import { WHATSAPP_REPLY_STYLE } from '@/lib/whatsapp/markdown-to-whatsapp'
+import { DEFAULT_REPLY_FORMAT, replyFormatBlock, replyFormatFor } from './reply-format'
 import { markdownToWhatsApp } from '@/lib/whatsapp/markdown-to-whatsapp'
 import { getProviderKeys } from './providers/registry'
 import { decrypt } from '@/lib/whatsapp/encryption'
@@ -284,6 +284,8 @@ export async function buildCustomerSystemPrompt(args: {
   sources?: PromptSources | Promise<PromptSources>
 }): Promise<PromptAssembly> {
   const { aiConfig } = args
+  // Started now, awaited at the end: the owner's reply length and tone (style_settings, migration 230).
+  const stylePromise = replyFormatFor(args.accountId).catch(() => DEFAULT_REPLY_FORMAT)
   const knowledgeBlock = formatKnowledgeBlock(args.selected)
 
   const { companyBlock, customerContext, toolInstruction, nowBlock, timezone, accuracyRules, preferredLanguage, playbook, closedUntil } = await (args.sources ??
@@ -465,7 +467,7 @@ ${args.numberPersona.trim().slice(0, 1000)}` : ''
   // Greet only when a conversation or a business day begins (reply-style.ts).
   if (typeof args.newSession === 'boolean') parts.push(greetingBlock({ newSession: args.newSession, part: partOfDay(new Date(), timezone) }))
 
-  stable.push(WHATSAPP_REPLY_STYLE)
+  stable.push(replyFormatBlock(await stylePromise))
 
   return {
     systemPrompt: [...stable, ...parts].join('\n\n') || 'You are a helpful assistant.',

@@ -15,6 +15,7 @@ import { TestTab } from './ai/test-tab';
 import { UsageTab } from './ai/usage-tab';
 import { EvalTab } from './ai/eval-tab';
 import { AccuracyRulesPanel } from './ai/accuracy-rules-panel';
+import { ReplyFormatSetting } from './ai/reply-format-setting';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 
@@ -538,7 +539,7 @@ export function AiConfig() {
         </TabsList>
 
         {/* ── Overview tab ── */}
-        <TabsContent value="overview" className="mt-4">
+        <TabsContent value="overview" className="mt-4 space-y-5">
           <OverviewTab
             model={activeFields?.model ?? ''}
             modelLabel={activeMeta.defaultModels.find((m) => m.id === activeFields?.model)?.label ?? activeFields?.model ?? ''}
@@ -552,6 +553,7 @@ export function AiConfig() {
             onReconfigure={() => setWizardOpen(true)}
             onGoToTab={setTab}
           />
+          {anyKeyConfigured && <ReplyFormatSetting />}
         </TabsContent>
 
         {/* ── Usage tab ── not wired to anything yet: no AI call in this
