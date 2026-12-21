@@ -99,7 +99,7 @@ export type UsageFeature =
   /// because a long PDF costs far more than a photo (every page counts).
   | 'file_reading'
 
-import { estimateCostUsd, type TokenCounts } from './pricing'
+import { cacheWasReported, estimateCostUsd, type TokenCounts } from './pricing'
 
 // Re-exported so every existing import of these from usage.ts keeps
 // working. The numbers live in pricing.ts; this module is about
@@ -198,7 +198,9 @@ export async function recordAiUsage(args: RecordUsageArgs): Promise<void> {
 
 /** Calls whose input Google never reuses from its cache: counting them as
  *  "0 reused" would only pull the Usage tab's share down. */
-const NOT_CACHEABLE = new Set<UsageFeature>(['embedding', 'tts', 'tts_cloud', 'live_voice', 'validation'])
+const NOT_CACHEABLE = new Set<UsageFeature>([
+  'embedding', 'retrieval', 'transcription', 'tts', 'tts_cloud', 'live_voice', 'validation',
+])
 
 /**
  * How many input tokens Google reused from its cache (migration 241), for
@@ -209,6 +211,10 @@ const NOT_CACHEABLE = new Set<UsageFeature>(['embedding', 'tts', 'tts_cloud', 'l
 async function recordCachedTokens(eventId: string | undefined, args: RecordUsageArgs, tokens: TokenCounts): Promise<void> {
   if (!eventId || tokens.inputTokens <= 0) return
   if ((args.provider ?? 'gemini') !== 'gemini' || NOT_CACHEABLE.has(args.feature)) return
+  // A positive count is always real. Otherwise only Google's own report
+  // (tokensFromGemini) can say "none reused"; counts copied by hand lost the
+  // figure, so they stay unknown (NULL) instead of pulling the share down.
+  if (!((tokens.cachedInputTokens ?? 0) > 0) && !cacheWasReported(args.tokens)) return
   const cached = Math.min(Math.max(0, Math.floor(tokens.cachedInputTokens ?? 0)), tokens.inputTokens)
   try {
     await prisma.$executeRaw(

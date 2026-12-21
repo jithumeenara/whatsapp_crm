@@ -32,6 +32,7 @@ vi.mock('@/lib/db', () => ({
 }))
 
 import { recordAiUsage } from './usage'
+import { tokensFromGemini } from './pricing'
 
 const call = { accountId: 'acc-A', model: 'gemini-3.6-flash', feature: 'chat_customer' as const }
 
@@ -49,14 +50,27 @@ describe('recordAiUsage: cached input tokens', () => {
     expect(h.executed[0].values).toEqual(expect.arrayContaining([3000, 'ev-1', 'acc-A']))
   })
 
-  it('saves 0 when nothing was reused, so "none" differs from "not known"', async () => {
-    await recordAiUsage({ ...call, tokens: { inputTokens: 4000, outputTokens: 100 }, provider: 'gemini' })
+  it('saves 0 when Google reported usage and nothing was reused, so "none" differs from "not known"', async () => {
+    await recordAiUsage({ ...call, tokens: tokensFromGemini({ promptTokenCount: 4000, candidatesTokenCount: 100 }), provider: 'gemini' })
     expect(h.executed).toHaveLength(1)
     expect(h.executed[0].values).toEqual(expect.arrayContaining([0, 'ev-1', 'acc-A']))
   })
 
-  it('writes nothing extra for a call with no input tokens (embeddings, TTS)', async () => {
-    await recordAiUsage({ ...call, feature: 'embedding', tokens: { inputTokens: 0, outputTokens: 0 } })
+  it('counts copied by hand (tool loop, retry) lose the cache figure: left unknown, never a false 0', async () => {
+    const reported = tokensFromGemini({ promptTokenCount: 4000, candidatesTokenCount: 100 })
+    await recordAiUsage({ ...call, tokens: { inputTokens: reported.inputTokens, outputTokens: reported.outputTokens } })
+    await recordAiUsage({ ...call, tokens: { ...reported } })
+    expect(h.executed).toHaveLength(0)
+  })
+
+  it('writes nothing extra for a call with no input tokens', async () => {
+    await recordAiUsage({ ...call, tokens: { inputTokens: 0, outputTokens: 0 } })
+    expect(h.executed).toHaveLength(0)
+  })
+
+  it('never counts calls Google cannot cache (embeddings, the search embedding, audio)', async () => {
+    const tokens = tokensFromGemini({ promptTokenCount: 50 })
+    for (const feature of ['embedding', 'retrieval', 'transcription'] as const) await recordAiUsage({ ...call, feature, tokens })
     expect(h.executed).toHaveLength(0)
   })
 

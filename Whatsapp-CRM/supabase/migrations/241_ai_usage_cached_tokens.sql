@@ -20,8 +20,14 @@ BEGIN
   IF NOT EXISTS (
     SELECT 1 FROM pg_constraint WHERE conname = 'ai_usage_events_cached_input_tokens_check'
   ) THEN
+    -- NOT VALID: added without scanning the whole table under a lock that
+    -- would hold up new usage rows; checked just below with a lighter lock.
     ALTER TABLE ai_usage_events
       ADD CONSTRAINT ai_usage_events_cached_input_tokens_check
-      CHECK (cached_input_tokens IS NULL OR cached_input_tokens >= 0);
+      CHECK (cached_input_tokens IS NULL OR cached_input_tokens >= 0) NOT VALID;
   END IF;
 END $$;
+
+-- Checks the rows already there (all NULL) without blocking inserts.
+-- Nothing to do when already valid, so running it twice is fine.
+ALTER TABLE ai_usage_events VALIDATE CONSTRAINT ai_usage_events_cached_input_tokens_check;

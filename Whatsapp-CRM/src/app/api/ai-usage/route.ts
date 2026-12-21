@@ -39,6 +39,8 @@ function emptyTotals(): Totals {
   return { requests: 0, input_tokens: 0, output_tokens: 0, total_tokens: 0, cost_usd: 0, cost_local: 0, errors: 0 }
 }
 
+let cacheQueryWarned = false
+
 export async function GET(req: Request) {
   let accountId: string
   let userId: string
@@ -173,7 +175,13 @@ export async function GET(req: Request) {
       const cached = Math.min(Number(r?.cached_input_tokens ?? 0), input)
       return { calls, input_tokens: input, cached_input_tokens: cached, share: input > 0 ? Number((cached / input).toFixed(4)) : null }
     })
-    .catch(() => null)
+    .catch((err: unknown) => {
+      if (!cacheQueryWarned) {
+        cacheQueryWarned = true
+        console.warn('[ai-usage] cache share not available (migration 241 not run?):', err instanceof Error ? err.message : err)
+      }
+      return null
+    })
 
   const [currentErrors, previousErrors] = await Promise.all([
     prisma.aiUsageEvent.count({ where: { account_id: accountId, created_at: { gte: windowStart }, status: 'error' } }),

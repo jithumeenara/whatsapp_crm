@@ -52,12 +52,26 @@ export function tokensFromGemini(meta?: GeminiUsageMetadata | null): TokenCounts
   const outputTokens = n(meta?.candidatesTokenCount) + n(meta?.thoughtsTokenCount)
   // Part of the prompt, never more than it.
   const cachedInputTokens = Math.min(n(meta?.cachedContentTokenCount), inputTokens)
-  return {
+  const out: TokenCounts = {
     inputTokens,
     outputTokens,
     totalTokens: Math.max(n(meta?.totalTokenCount), inputTokens + outputTokens),
     ...(cachedInputTokens > 0 ? { cachedInputTokens } : {}),
   }
+  // Google's own report, so a missing cachedInputTokens here means "none
+  // reused", not "unknown". Non-enumerable on purpose: a count copied by
+  // hand ({ inputTokens, outputTokens } or a spread) drops it, and is then
+  // recorded as unknown rather than as a false 0 (usage.ts, migration 241).
+  if (meta) Object.defineProperty(out, CACHE_REPORTED, { value: true, enumerable: false })
+  return out
+}
+
+const CACHE_REPORTED = '__cacheReported'
+
+/** True when these counts are Google's own report of a call (tokensFromGemini),
+ *  so a missing cached figure is a real zero. */
+export function cacheWasReported(tokens: unknown): boolean {
+  return !!tokens && typeof tokens === 'object' && (tokens as Record<string, unknown>)[CACHE_REPORTED] === true
 }
 
 /**
