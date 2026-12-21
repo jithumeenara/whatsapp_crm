@@ -28,6 +28,7 @@
  */
 
 import { prisma } from '@/lib/db'
+import { businessTimezone } from './human-date'
 // Shared with the table's settings panel, which counts what the assistant
 // will ask for. Kept in one place so the count shown to the account and
 // the questions actually asked can never disagree.
@@ -46,6 +47,9 @@ export interface RegistrationField {
   required: boolean
   /** For `select`: the only values that will be accepted. */
   options?: string[]
+  /** Options come from a schedule whose every entry has already ended:
+   *  nothing can be registered for until new dates are added. */
+  none_open?: boolean
 }
 
 export interface RegistrationForm {
@@ -133,24 +137,84 @@ function toField(f: {
   return base
 }
 
-/** The distinct values a column actually holds right now. */
+/**
+ * Date columns that are a person's or a record's own date, not when
+ * something runs. "Date of birth" or "Joined on" in a Doctors table must
+ * never hide a doctor; "Date from" / "Date To" / "Start" in a schedule do
+ * decide whether a batch is still on offer.
+ */
+const NOT_A_SCHEDULE = /birth|dob|born|join|hire|creat|added|updat|modif|regist|sign.?up|since|issued|purchas|bought|manufactur|mfg|paid|payment|received/i
+
+/** The schedule date columns of a table (see NOT_A_SCHEDULE). */
+async function scheduleDateKeys(accountId: string, tableId: string): Promise<string[]> {
+  const fields = await prisma.dataField.findMany({
+    where: { table_id: tableId, account_id: accountId, field_type: { in: ['date', 'datetime'] } },
+    select: { field_key: true, label: true },
+  })
+  return fields.filter((f) => !NOT_A_SCHEDULE.test(`${f.label} ${f.field_key}`)).map((f) => f.field_key)
+}
+
+/** yyyy-mm-dd from the usual spellings (ISO, dd/mm/yyyy, dd-mm-yyyy,
+ *  dd.mm.yyyy); null for anything else, which then decides nothing. */
+function ymdOf(value: unknown): string | null {
+  const text = value === undefined || value === null ? '' : String(value).trim()
+  let m = /^(\d{4})-(\d{2})-(\d{2})/.exec(text)
+  if (m) return `${m[1]}-${m[2]}-${m[3]}`
+  m = /^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$/.exec(text)
+  if (m) return `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`
+  return null
+}
+
+/** Today's date where the business is (AGENTS.md rule 10), as yyyy-mm-dd. */
+function todayIn(timeZone: string): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date())
+}
+
+/**
+ * The distinct values a column holds right now, leaving out rows that
+ * have already ended.
+ *
+ * Owner, 2026-12-21: on 21 December the assistant offered to register a
+ * customer for a programme that ran 14–18 December. The Training table
+ * still held that row, so it was still "on offer" and would have been
+ * accepted. A row is left out when it has schedule dates and every one of
+ * them is before today in the business's own zone; a row with no dates is
+ * kept. `allEnded` says the table had rows but all of them have ended, so
+ * the field can say "nothing is open" instead of accepting anything.
+ */
 async function readColumnValues(
   accountId: string,
   tableId: string,
   fieldKey: string,
-): Promise<string[]> {
+): Promise<{ values: string[]; allEnded: boolean }> {
   const rows = await prisma.dataRecord.findMany({
     where: { table_id: tableId, account_id: accountId },
     select: { data: true },
     take: 500,
   })
+  // A failed look-up only means no row is left out — the same as before.
+  const dateKeys = await scheduleDateKeys(accountId, tableId).catch((err) => {
+    console.error('[registration] schedule date columns unreadable:', err)
+    return [] as string[]
+  })
+  const today = dateKeys.length ? todayIn(await businessTimezone(accountId)) : null
   const seen = new Set<string>()
+  let sawEnded = false
   for (const row of rows) {
-    const value = (row.data as Record<string, unknown>)?.[fieldKey]
+    const data = (row.data as Record<string, unknown>) ?? {}
+    const value = data[fieldKey]
     const text = value === undefined || value === null ? '' : String(value).trim()
-    if (text) seen.add(text)
+    if (!text) continue
+    if (today) {
+      const dates = dateKeys.map((k) => ymdOf(data[k])).filter((d): d is string => d !== null)
+      if (dates.length > 0 && dates.every((d) => d < today)) {
+        sawEnded = true
+        continue
+      }
+    }
+    seen.add(text)
   }
-  return [...seen]
+  return { values: [...seen], allEnded: sawEnded && seen.size === 0 }
 }
 
 /**
@@ -203,7 +267,7 @@ export async function listRegistrationForms(accountId: string): Promise<Registra
 
   // Every distinct table/column a field draws its options from, read
   // once each rather than once per field.
-  const sourced = new Map<string, string[]>()
+  const sourced = new Map<string, { values: string[]; allEnded: boolean }>()
   for (const t of tables) {
     for (const f of t.fields) {
       if (!AI_FILLABLE_FIELD_TYPES.has(f.field_type)) continue
@@ -213,7 +277,7 @@ export async function listRegistrationForms(accountId: string): Promise<Registra
       if (!sourced.has(key)) {
         sourced.set(
           key,
-          await readColumnValues(accountId, source.tableId, source.fieldKey).catch(() => []),
+          await readColumnValues(accountId, source.tableId, source.fieldKey).catch(() => ({ values: [], allEnded: false })),
         )
       }
     }
@@ -225,12 +289,14 @@ export async function listRegistrationForms(accountId: string): Promise<Registra
       .map((f): RegistrationField => {
         const { _source, ...field } = toField(f)
         if (!_source) return field
-        const live = sourced.get(`${_source.tableId}:${_source.fieldKey}`) ?? []
+        const live = sourced.get(`${_source.tableId}:${_source.fieldKey}`)
+        // Every scheduled one has ended: nothing is open, said plainly.
+        if (live?.allEnded) return { ...field, options: [], none_open: true }
         // An empty source leaves the field without options rather than
         // with an empty list: an empty list refuses every answer, and a
         // table nobody has filled in yet is a configuration problem, not
         // a reason to make registration impossible.
-        return live.length ? { ...field, options: live } : field
+        return live?.values.length ? { ...field, options: live.values } : field
       })
     return {
       table_id: t.id,
@@ -265,7 +331,7 @@ export async function resolveFormFields(
   accountId: string,
   fields: ReadonlyArray<{ field_key: string; label: string; field_type: string; required: boolean; options: unknown }>,
 ): Promise<RegistrationField[]> {
-  const sourced = new Map<string, string[]>()
+  const sourced = new Map<string, { values: string[]; allEnded: boolean }>()
   const out: RegistrationField[] = []
   for (const f of fields) {
     const { _source, ...field } = toField(f)
@@ -275,10 +341,11 @@ export async function resolveFormFields(
     }
     const key = `${_source.tableId}:${_source.fieldKey}`
     if (!sourced.has(key)) {
-      sourced.set(key, await readColumnValues(accountId, _source.tableId, _source.fieldKey).catch(() => []))
+      sourced.set(key, await readColumnValues(accountId, _source.tableId, _source.fieldKey).catch(() => ({ values: [], allEnded: false })))
     }
-    const live = sourced.get(key) ?? []
-    out.push(live.length ? { ...field, options: live } : field)
+    const live = sourced.get(key)
+    if (live?.allEnded) out.push({ ...field, options: [], none_open: true })
+    else out.push(live?.values.length ? { ...field, options: live.values } : field)
   }
   return out
 }
@@ -346,6 +413,13 @@ export function validateValues(
     }
 
     const text = String(supplied).trim()
+
+    if (field.none_open) {
+      problems.push(
+        `Nothing is open for "${field.label}" right now: every one listed has already ended, and new dates are not announced yet.`,
+      )
+      continue
+    }
 
     switch (field.type) {
       case 'number': {
