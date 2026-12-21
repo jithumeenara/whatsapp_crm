@@ -1,6 +1,7 @@
 # Customer AI engine rebuild — plan (draft, awaiting owner OK)
 
-Date: 2026-12-20. Status: **not started — owner to approve.**
+Date: 2026-12-20. Status: **phase 0 pushed (5b84a7fd); owner approved phase 1 on 2026-12-21 —
+built and committed locally (bcd56b71), not pushed.** Phases 2–7 not started.
 
 Research notes: `research_notes/Customer AI engine rebuild 2026/` (architecture, Gemini tools,
 hospital front desk, human style, evaluation). Research notes and reports are never committed.
@@ -92,6 +93,16 @@ A single `replyEngine` used by:
 
 This deletes the duplicated prompt assembly in `flows/engine.ts`, and the parity test then
 becomes unnecessary.
+
+**Done (bcd56b71).** Auto-reply, AI suggest, comment replies, Test AI and the eval suite already
+used `runCustomerTurn`; the chatbot AI step was the only copy. It now calls `runCustomerTurn`
+with its own settings (step instruction, token limit, history depth, customer record, the flow
+run's audit identity) and keeps only sending, voice, logging, `save_response_to` and handover.
+Inside a chatbot the AI is never offered `start_chatbot`. Changes owners may notice in a
+chatbot's AI step, all the same as auto-reply already does: "ok"/"thanks" skip the knowledge
+search; a Manglish question that finds little is rewritten and searched again; rerank when
+switched on; a website/Instagram/Messenger contact with no number is asked for one before a
+registration or booking. The parity test now fails if a second prompt copy comes back.
 
 ### Phase 2 — Understand → decide → write → check
 1. **Understand** (small structured call: JSON schema, function mode ANY, no free text). It reads:
