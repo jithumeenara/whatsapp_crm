@@ -489,17 +489,39 @@ export function renderRow(table: LoadedTable, row: LoadedTable['rows'][number], 
  * never offer one that has happened, and should say it ended — for every
  * business. Only schedule columns decide (the shared rule in
  * src/lib/data-store/schedule-dates.ts), so a doctor's "Joined on" or a
- * product's "Offer ends" never makes a row look over. Every readable
- * schedule date must be before today: a batch running now is not ended.
+ * product's "Offer ends" never makes a row look over.
+ *
+ * Only an END column decides (Date To, End date, Last date, Valid till,
+ * Expiry, Deadline — security review 2026-12-21): a course with just a
+ * start date may run for months, and a product's "Batch date" is when it
+ * was made. Without an end column nothing is ever marked. A row has ended
+ * when every readable end date is before today.
  */
-function endedChecker(table: LoadedTable, today: string): (row: LoadedTable['rows'][number]) => boolean {
-  const keys = scheduleDateKeys(
-    dateFields(table).map((f) => ({ field_key: f.key, label: f.label, field_type: 'date' })),
-  )
-  if (keys.length === 0) return () => false
-  return (row) => {
-    const dates = keys.map((k) => asDate(row.data[k])).filter((d): d is string => d !== null)
-    return dates.length > 0 && dates.every((d) => d < today)
+const END_NAME = /\b(to|till|until|end|ending|last|closing|valid|expir\w*|deadline)\b/
+
+function endKeys(table: LoadedTable): string[] {
+  const fields = dateFields(table)
+  return scheduleDateKeys(fields.map((f) => ({ field_key: f.key, label: f.label, field_type: 'date' }))).filter((k) => {
+    const f = fields.find((x) => x.key === k)
+    return f ? END_NAME.test(`${f.label} ${f.key}`.toLowerCase().replace(/[^a-z0-9]+/g, ' ')) : false
+  })
+}
+
+function endedChecker(table: LoadedTable, today: string): {
+  isEnded: (row: LoadedTable['rows'][number]) => boolean
+  /** Has an end date that is today or later: still to come or running. */
+  isOpenDated: (row: LoadedTable['rows'][number]) => boolean
+} {
+  const keys = endKeys(table)
+  if (keys.length === 0) return { isEnded: () => false, isOpenDated: () => false }
+  const datesOf = (row: LoadedTable['rows'][number]) =>
+    keys.map((k) => asDate(row.data[k])).filter((d): d is string => d !== null)
+  return {
+    isEnded: (row) => {
+      const dates = datesOf(row)
+      return dates.length > 0 && dates.every((d) => d < today)
+    },
+    isOpenDated: (row) => datesOf(row).some((d) => d >= today),
   }
 }
 
@@ -511,7 +533,11 @@ function markEnded(record: FoundRecord): FoundRecord {
 }
 
 const ENDED_NOTE =
-  'Rows marked "Ended" have already finished (their dates are before today). Never offer them, and never ask for details to register for one. If the customer asked about one, say plainly that it has ended and when. If no row in the list is still to come, say new dates are not announced yet and offer to let them know.'
+  'Rows marked "Ended" have already finished (their dates are before today). Never offer them, and never ask for details to register for one. If the customer asked about one, say plainly that it has ended and when.'
+const MORE_TO_COME_NOTE =
+  ' Other rows in this table are still to come: if the customer wants what is next, search again with upcoming_only: true.'
+const NOTHING_TO_COME_NOTE =
+  ' Nothing in this table is still to come: say new dates are not announced yet and offer to let them know.'
 
 // ── The search ──────────────────────────────────────────────────────
 
@@ -596,6 +622,11 @@ export function searchTable(
     rows = [...rows].sort((a, b) => (asDate(a.data[start.key]) ?? '9999').localeCompare(asDate(b.data[start.key]) ?? '9999'))
   }
 
+  // Ended rows go after the rest, so a long past never pushes what is
+  // still to come out of the list shown (security review 2026-12-21).
+  const { isEnded, isOpenDated } = endedChecker(table, today)
+  rows = [...rows.filter((r) => !isEnded(r)), ...rows.filter((r) => isEnded(r))]
+
   const limit = Math.min(MAX_LIMIT, Math.max(1, Number(args.limit) || DEFAULT_LIMIT))
   // Several long rows for an "available on …" question: a short list
   // (name, main detail, the asked column), then offer more. The owner's
@@ -610,7 +641,6 @@ export function searchTable(
   const view: ShortView | undefined = short
     ? { asked, known: new Set(conditions.filter((c) => c.match !== 'has_value').map((c) => c.field.key)) }
     : undefined
-  const isEnded = endedChecker(table, today)
   let anyEnded = false
   const records = shown.map((r) => {
     const record = renderRow(table, r, view)
@@ -665,7 +695,12 @@ export function searchTable(
   if (table.truncated) {
     outcome.note = `${outcome.note ? `${outcome.note} ` : ''}This table is very large and only its first rows were searched.`
   }
-  if (anyEnded) outcome.note = `${outcome.note ? `${outcome.note} ` : ''}${ENDED_NOTE}`
+  if (anyEnded) {
+    // "Not announced" only when nothing in the whole table is still to
+    // come, not just nothing in the rows shown.
+    const tail = shown.some(isOpenDated) ? '' : table.rows.some(isOpenDated) ? MORE_TO_COME_NOTE : NOTHING_TO_COME_NOTE
+    outcome.note = `${outcome.note ? `${outcome.note} ` : ''}${ENDED_NOTE}${tail}`
+  }
   return outcome
 }
 

@@ -70,3 +70,55 @@ describe('ended rows are marked in code, for any business', () => {
     expect(r.note ?? '').not.toMatch(/ended/i)
   })
 })
+
+describe('security review 2026-12-21', () => {
+  it('M1: many ended rows never push an upcoming one out of the list', () => {
+    const many = table({
+      name: 'Batches',
+      fields: TRAINING.fields,
+      rows: [
+        ...Array.from({ length: 12 }, (_, i) => ({ id: `old${i}`, data: { name: `Old ${i}`, month: 'november', from: '2026-11-01', to: `2026-11-${String(10 + i).padStart(2, '0')}` } })),
+        { id: 'next', data: { name: 'Next batch', month: 'january', from: '2027-01-11', to: '2027-01-15' } },
+      ],
+    })
+    const r = asRecords(searchTable([many], { table: 'Batches' }, TODAY))
+    expect(r.records.some((x) => x.line.includes('Next batch'))).toBe(true)
+    expect(r.note ?? '').not.toMatch(/not announced/i)
+  })
+
+  it('M1: December all ended while January exists: never "not announced"', () => {
+    const r = asRecords(searchTable([TRAINING], { table: 'Training', filters: [{ column: 'Date from', match: 'in_month', value: 'December' }] }, '2026-12-23'))
+    expect(r.records.every((x) => /Ended/.test(x.line))).toBe(true)
+    expect(r.note ?? '').not.toMatch(/not announced/i)
+    expect(r.note ?? '').toMatch(/upcoming_only/)
+  })
+
+  it('M1: nothing still to come anywhere: says new dates are not announced', () => {
+    const r = asRecords(searchTable([TRAINING], { table: 'Training' }, '2027-02-01'))
+    expect(r.note ?? '').toMatch(/not announced/i)
+  })
+
+  it('M2: a course with only a start date is never marked Ended', () => {
+    const course = table({
+      name: 'Courses',
+      fields: [
+        { key: 'name', label: 'Course', type: 'text' },
+        { key: 'start', label: 'Start date', type: 'date' },
+      ],
+      rows: [{ id: 'c', data: { name: 'Three-month yoga', start: '2026-12-01' } }],
+    })
+    expect(asRecords(searchTable([course], { table: 'Courses' }, TODAY)).records[0].line).not.toMatch(/Ended/)
+  })
+
+  it('M2: a product batch date is never read as an end', () => {
+    const shop = table({
+      name: 'Medicines',
+      fields: [
+        { key: 'name', label: 'Medicine', type: 'text' },
+        { key: 'batch', label: 'Batch date', type: 'date' },
+      ],
+      rows: [{ id: 'm', data: { name: 'Paracetamol 500', batch: '2026-03-01' } }],
+    })
+    expect(asRecords(searchTable([shop], { table: 'Medicines' }, TODAY)).records[0].line).not.toMatch(/Ended/)
+  })
+})
