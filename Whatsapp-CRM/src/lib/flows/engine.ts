@@ -1976,6 +1976,7 @@ async function advanceFromNodeKey(
           memory,
           nextStep,
           newSession: style?.newSession,
+          festival: style?.festival,
           styleChecks: style?.checks,
           // Its writes are this flow run's; it never starts another chatbot.
           flowAudit: runAgent(run),

@@ -22,6 +22,7 @@ import { ANSWER_FIRST_RULE, AWAITING_HUMAN_RULES, UNASKED_PROMISE_RULE, UPCOMING
 import { greetingBlock, partOfDay, styleCorrection, styleIssues, type StyleMode } from './reply-style'
 import { askAgainCorrection, asksForKnown, memoryPromptBlock, type ConversationMemory } from './conversation-memory'
 import { playbookPromptBlock, playbookTurnBlock, type Playbook } from './playbook'
+import { festivalBlock } from './greeting-days'
 import { playbookFor } from './playbook-store'
 import { customerHoursBlock, customerHoursState } from './customer-hours'
 import { customerHoursFor } from './customer-hours-store'
@@ -289,6 +290,8 @@ export async function buildCustomerSystemPrompt(args: {
   /** True when this message starts a conversation or a business day
    *  (reply-style.ts isNewSession); undefined leaves greetings alone. */
   newSession?: boolean
+  /** Today's festival greeting for this business ("Happy Onam"), or null (greeting-days.ts). */
+  festival?: string | null
   /** Already in flight, or already resolved, from `loadPromptSources`.
    *  Omit and this loads them itself, which is what every caller that
    *  isn't racing a customer's patience should do. */
@@ -477,6 +480,8 @@ ${args.numberPersona.trim().slice(0, 1000)}` : ''
   stable.push(ANSWER_FIRST_RULE)
   // Greet only when a conversation or a business day begins (reply-style.ts).
   if (typeof args.newSession === 'boolean') parts.push(greetingBlock({ newSession: args.newSession, part: partOfDay(new Date(), timezone) }))
+  // A festival of this business's region, in the first reply of the day only.
+  if (args.newSession === true && args.festival) parts.push(festivalBlock(args.festival))
 
   stable.push(WHATSAPP_REPLY_STYLE)
   // The business's own length / tone / emoji, when it chose any.
@@ -868,6 +873,8 @@ export async function runCustomerTurn(args: {
   nextStep?: NextStep | null
   /** This message starts a conversation or a business day (greet once). */
   newSession?: boolean
+  /** Today's festival greeting ("Happy Onam"), said only when newSession. */
+  festival?: string | null
   /** The account's style checks (reply-style.ts): off, observe (log) or act (redo once). */
   styleChecks?: StyleMode
   /** A chatbot flow's AI step: its writes are the flow run's, and it cannot
@@ -1087,6 +1094,7 @@ export async function runCustomerTurn(args: {
     memory: args.memory ?? null,
     nextStep: args.nextStep ?? null,
     newSession: args.newSession,
+    festival: args.festival ?? null,
   })
 
   // A provider refusal is a handoff, not an exception for the caller to

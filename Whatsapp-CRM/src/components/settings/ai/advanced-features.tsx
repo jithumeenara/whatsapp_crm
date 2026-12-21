@@ -21,6 +21,7 @@ import { ImageReadingSetting } from './image-reading-setting';
 import { RerankSetting } from './rerank-setting';
 import { MemorySetting } from './memory-setting';
 import { StyleChecksSetting } from './style-setting';
+import { FestivalSetting } from './festival-setting';
 import { PlaybookSetting } from './playbook-setting';
 import { TemperatureSetting } from './temperature-setting';
 import { NextStepSetting } from './next-step-setting';
@@ -558,6 +559,9 @@ export function AdvancedFeatures(props: AdvancedFeaturesProps) {
 
               {/* One question, the customer's script, no hello mid-chat. */}
               <StyleChecksSetting />
+
+              {/* Festival and national-day wishes in the first reply of the day. */}
+              <FestivalSetting />
 
               {/* How this kind of business moves an enquiry forward (S4). */}
               <PlaybookSetting />

@@ -556,6 +556,7 @@ async function runAutoReply(args: AutoReplyArgs): Promise<AutoReplyOutcome> {
       memory,
       nextStep,
       newSession: style?.newSession,
+      festival: style?.festival,
       styleChecks: style?.checks,
       stepInstruction: waitingFor
         ? `A registration from the customer's own photo is already under way and is waiting for ${waitingFor}. Answer what they asked in a sentence or two. Do not take, submit or change a registration yourself. Then ask them to carry on with the options or the summary already sent to them.`
