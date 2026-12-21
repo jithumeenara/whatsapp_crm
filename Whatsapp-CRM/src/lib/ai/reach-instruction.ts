@@ -34,8 +34,47 @@ export const WEBSITE_VISITOR_INSTRUCTION = [
   '- Once saved, carry on with what they asked. Never ask for the number again after it is saved.',
 ].join('\n')
 
-export function socialReachInstruction(channel: string, whatsappLink: string | null): string {
+// ── Trust first, then the number (owner, 2026-12-13) ────────────────
+//
+// Asking a stranger for their number in the first reply, before helping at
+// all, is what a pushy salesperson does. The ask is given to the model only
+// after two answers, or when the customer asks for something that needs a
+// way to reach them; and never again unprompted once it was asked.
+
+/** Something done for them that needs a phone: a call, a booking, a
+ *  registration, an admission, an order. English, Malayalam, Manglish, Hindi. */
+const WANTS_SOMETHING_DONE = [
+  /\b(call|ring|phone)\s*(me|us|back)\b/i,
+  /\bcall\s?back\b/i,
+  /\bcontact\s+me\b/i,
+  /\b(book|booking|appointment|reserve|reservation|register|registration|enrol+|enroll|admission|order|purchase)\b/i,
+  /\bvili(kk?|ch)\w*/i,
+  /(വിളിക്ക|വിളിച്ച|ബുക്ക്|രജിസ്റ്റർ|അപ്പോയിന്റ്|അഡ്മിഷ|ബന്ധപ്പെട)/,
+  /(कॉल|बुक|अपॉइंटमेंट|रजिस्टर|एडमिशन)/,
+]
+
+/** An assistant turn that asked for the customer's number. */
+const ASKED_FOR_NUMBER = /(\b(whats\s?app|phone|mobile|contact)\s*(number|no\b)|നമ്പർ)/i
+const IS_A_REQUEST = /(\?|\bshare\b|\bsend\b|\bgive\b|തരാമോ|തരൂ|അയക്ക)/i
+
+export function numberAskAllowed(args: { history: ReadonlyArray<{ role: 'user' | 'model'; text: string }>; customerMessage: string }): boolean {
+  const said = args.history.filter((t) => t.role === 'model')
+  if (WANTS_SOMETHING_DONE.some((re) => re.test(args.customerMessage))) return true
+  if (said.some((t) => ASKED_FOR_NUMBER.test(t.text) && IS_A_REQUEST.test(t.text))) return false
+  return said.length >= 2
+}
+
+export function socialReachInstruction(channel: string, whatsappLink: string | null, opts: { ask: boolean } = { ask: true }): string {
   const where = SOCIAL_LABEL[channel] ?? 'social media'
+  if (!opts.ask) {
+    return [
+      `${where.toUpperCase()} CUSTOMER WITHOUT A NUMBER:`,
+      `- This customer is messaging on ${where}. The team has no phone number for them yet.`,
+      '- Answer their question from the knowledge above and help them well.',
+      '- Do not ask for their phone or WhatsApp number in this reply. If they give one anyway, save it with save_my_details (with their name if they gave it).',
+      '- This note does not say what the business offers. Offer and promise only what the business profile and knowledge above say it does.',
+    ].join('\n')
+  }
   return [
     `${where.toUpperCase()} CUSTOMER WITHOUT A NUMBER:`,
     `- This customer is messaging on ${where}. The team has no phone number for them, so nobody can call them back yet.`,
@@ -49,8 +88,8 @@ export function socialReachInstruction(channel: string, whatsappLink: string | n
   ].join('\n')
 }
 
-export function anonymousInstruction(channel: string | null | undefined, whatsappLink: string | null): string {
-  return isSocialChannel(channel) ? socialReachInstruction(channel as string, whatsappLink) : WEBSITE_VISITOR_INSTRUCTION
+export function anonymousInstruction(channel: string | null | undefined, whatsappLink: string | null, opts: { ask: boolean } = { ask: true }): string {
+  return isSocialChannel(channel) ? socialReachInstruction(channel as string, whatsappLink, opts) : WEBSITE_VISITOR_INSTRUCTION
 }
 
 // ── The business's WhatsApp link ───────────────────────────────────

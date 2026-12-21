@@ -33,7 +33,7 @@ import { retrievalSettingsFor } from './retrieval-settings'
 import { geminiReranker } from './rerank'
 import { buildLanguageBlock, LANGUAGE_INSTRUCTION } from './language'
 import { isAnonymousVisitor } from '@/lib/contacts/update-field'
-import { anonymousInstruction, asksForNumber, isSocialChannel } from './reach-instruction'
+import { anonymousInstruction, asksForNumber, isSocialChannel, numberAskAllowed } from './reach-instruction'
 import { prisma } from '@/lib/db'
 
 /** A turn whose message is what was read from a customer's image. */
@@ -165,6 +165,9 @@ export async function loadPromptSources(args: {
   /** A website visitor with no number on file yet (isAnonymousVisitor):
    *  told to take their name and number before registering anybody. */
   anonymousVisitor?: boolean
+  /** Instagram/Messenger: whether this reply may ask for their number
+   *  (numberAskAllowed — trust first). Undefined keeps the ask. */
+  numberAsk?: boolean
 }): Promise<PromptSources> {
   const [companyProfile, customerContext, toolInstruction, accuracyRules, chosen, team, playbook, customerHours] = await Promise.all([
     loadCompanyProfile(args.accountId).catch(() => null),
@@ -226,7 +229,9 @@ export async function loadPromptSources(args: {
   return {
     companyBlock: formatCompanyBlock(companyProfile, 'customer') || '',
     customerContext,
-    toolInstruction: args.anonymousVisitor && toolInstruction ? `${toolInstruction}\n\n${anonymousInstruction(args.currentChannel, whatsappLink)}` : toolInstruction,
+    toolInstruction: args.anonymousVisitor && toolInstruction
+      ? `${toolInstruction}\n\n${anonymousInstruction(args.currentChannel, whatsappLink, { ask: args.numberAsk ?? true })}`
+      : toolInstruction,
     nowBlock: [nowBlock, teamBlock, hoursBlock].filter(Boolean).join('\n\n'),
     closedUntil: hoursState?.closedRestOfToday ? hoursState.next ?? 'the next working day' : null,
     timezone,
@@ -971,6 +976,8 @@ export async function runCustomerTurn(args: {
     // No "ask for their number" when save_my_details is withheld (AI drafts,
     // private-reply suggestions) — it would claim a save it cannot do.
     anonymousVisitor: anonymousVisitor && !args.noSideEffects,
+    // Trust first: never in the first reply, never again unprompted (reach-instruction.ts).
+    numberAsk: numberAskAllowed({ history, customerMessage: args.customerMessage }),
   }).then((sources) => {
     timings.promptSources = Date.now() - sourcesStartedAt
     return sources
