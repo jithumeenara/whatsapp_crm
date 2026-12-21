@@ -18,6 +18,7 @@ import { synthesizeWithCloudTts, detectSpeechLanguage } from './cloud-tts'
 import { resolveTtsCredentials } from './tts-credentials'
 import { synthesizeSpeech as synthesizeWithGemini, stripForSpeech } from './tts'
 import { recordAiUsage, estimateCloudTtsCostUsd } from './usage'
+import { needsMalayalamScript, toMalayalamScript } from './speech-script'
 
 export type SpeechEngine = 'cloud' | 'gemini'
 
@@ -55,8 +56,14 @@ export async function speak(args: {
   // reply exactly as WhatsApp would render it, asterisks and all, and
   // read "*Business Name*" aloud as "star Business Name star". The better
   // an account's setup, the worse its voice sounded.
-  const spoken = stripForSpeech(args.text)
-  if (!spoken) throw new Error('Nothing to speak.')
+  const stripped = stripForSpeech(args.text)
+  if (!stripped) throw new Error('Nothing to speak.')
+  // Manglish is read by the English voice with an English accent: written
+  // in Malayalam script first, so the Malayalam voice reads it (speech-script.ts).
+  // Any failure speaks the original.
+  const spoken = needsMalayalamScript(stripped) && args.geminiApiKey
+    ? (await toMalayalamScript(args.geminiApiKey, stripped, args.accountId)) ?? stripped
+    : stripped
 
   const credentials = args.accountId
     ? await resolveTtsCredentials(args.accountId)
