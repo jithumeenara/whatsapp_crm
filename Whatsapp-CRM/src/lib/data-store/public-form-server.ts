@@ -45,6 +45,8 @@ import {
   type FormSource,
 } from './form-logic'
 import { isSensitiveField } from './record-alert'
+import { rowEnded, scheduleDateKeys, todayIn } from './schedule-dates'
+import { businessTimezone } from '@/lib/ai/human-date'
 
 const TICKET_MIN_MS = 3_000
 const TICKET_MAX_MS = 12 * 60 * 60_000
@@ -266,9 +268,16 @@ async function buildLookups(
           take: 1000,
           select: { data: true },
         })
+        // Rows that have ended are not offered by a filtered dropdown or
+        // used to fill a locked answer (one rule: schedule-dates.ts).
+        const dateKeys = scheduleDateKeys(source.fields)
+        const tz = dateKeys.length ? await businessTimezone(accountId) : null
+        const today = tz ? todayIn(tz) : null
         tables.set(cfg.source_table_id, {
           allowed: new Set(source.fields.filter(lookupColumnAllowed).map((f) => f.field_key)),
-          rows: rows.map((r) => (r.data && typeof r.data === 'object' ? (r.data as Record<string, unknown>) : {})),
+          rows: rows
+            .map((r) => (r.data && typeof r.data === 'object' ? (r.data as Record<string, unknown>) : {}))
+            .filter((data) => !(today && tz && rowEnded(data, dateKeys, today, tz))),
         })
       }
     }
@@ -378,7 +387,15 @@ async function buildPublicForm(table: FormTable, token: string | null): Promise<
     // A dropdown whose options come from an empty table would refuse
     // every answer; the form offers a text box instead, which is the
     // honest fallback until the list exists.
-    if ((f.type === 'select' || f.type === 'radio') && !f.options?.length) out.type = 'text'
+    //
+    // Not when every option has ended, though: a text box would then
+    // accept anything (security review 2026-12-21). The dropdown stays,
+    // empty, and says why.
+    if (f.none_open) {
+      out.help = 'Nothing is open right now. New dates are not announced yet.'
+    } else if ((f.type === 'select' || f.type === 'radio') && !f.options?.length) {
+      out.type = 'text'
+    }
     const display = config.choice_display[f.key]
     if (display && (out.type === 'select' || out.type === 'radio')) out.display = display
     if (config.labels[f.key]) {
@@ -550,8 +567,12 @@ export function validateFormValues(
       values[field.key] = textValue.slice(0, 5_000)
       continue
     }
-    const { key, label, type, required, options } = field
-    delegated.push({ key, label, type: type === 'radio' ? 'select' : type, required, ...(options ? { options } : {}) })
+    const { key, label, type, required, options, none_open } = field
+    delegated.push({
+      key, label, type: type === 'radio' ? 'select' : type, required,
+      ...(options ? { options } : {}),
+      ...(none_open ? { none_open: true } : {}),
+    })
     delegatedRaw[key] = textValue
   }
 

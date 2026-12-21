@@ -145,3 +145,22 @@ describe("dates that are not a schedule never hide a row", () => {
     expect((await programmeField()).options).toEqual(["Shirt", "Saree"]);
   });
 });
+
+describe("security review 2026-12-21", () => {
+  it("M1: an unknown date name (Available from) never hides a doctor", async () => {
+    h.tables = [registrationTable("doctors", "name")];
+    h.dateFields.doctors = [{ field_key: "available_from", label: "Available from", field_type: "date" }];
+    h.records.doctors = [{ data: { name: "Dr. A", available_from: "2020-01-01" } }];
+    const field = await programmeField();
+    expect(field.options).toEqual(["Dr. A"]);
+    expect(field.none_open).toBeFalsy();
+  });
+
+  it("M2: a table read only in part never says nothing is open", async () => {
+    h.tables = [registrationTable("training", "programme")];
+    h.dateFields.training = [{ field_key: "date_to", label: "Date To", field_type: "date" }];
+    h.records.training = Array.from({ length: 500 }, (_, i) => ({ data: { programme: `Old ${i}`, date_to: "2025-01-01" } }));
+    const field = await programmeField();
+    expect(field.none_open).toBeFalsy();
+  });
+});

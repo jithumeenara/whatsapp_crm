@@ -201,6 +201,13 @@ async function askField(ctx: Ctx, d: Draft, form: RegistrationForm, field: Regis
   const t = TEXT[d.lang]
   const prefix = intro ? `${intro}\n\n` : ''
 
+  // Every scheduled one has ended (registration.ts): hand over once,
+  // rather than asking in words and refusing every answer.
+  if (field.none_open) {
+    await toTeam(ctx, d, `${STARTED_NOTE} (${form.name}), but "${field.label}" has nothing open to choose.`, t.nothingOpen)
+    return
+  }
+
   if (field.options?.length) {
     const choices = await choicesFor(ctx.accountId, form.table_id, field)
     if (choices.length === 0) {

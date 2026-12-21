@@ -29,6 +29,7 @@
 
 import { prisma } from '@/lib/db'
 import { businessTimezone } from './human-date'
+import { rowEnded, scheduleDateKeys, todayIn } from '@/lib/data-store/schedule-dates'
 // Shared with the table's settings panel, which counts what the assistant
 // will ask for. Kept in one place so the count shown to the account and
 // the questions actually asked can never disagree.
@@ -138,50 +139,19 @@ function toField(f: {
 }
 
 /**
- * Date columns that are a person's or a record's own date, not when
- * something runs. "Date of birth" or "Joined on" in a Doctors table must
- * never hide a doctor; "Date from" / "Date To" / "Start" in a schedule do
- * decide whether a batch is still on offer.
- */
-const NOT_A_SCHEDULE = /birth|dob|born|join|hire|creat|added|updat|modif|regist|sign.?up|since|issued|purchas|bought|manufactur|mfg|paid|payment|received/i
-
-/** The schedule date columns of a table (see NOT_A_SCHEDULE). */
-async function scheduleDateKeys(accountId: string, tableId: string): Promise<string[]> {
-  const fields = await prisma.dataField.findMany({
-    where: { table_id: tableId, account_id: accountId, field_type: { in: ['date', 'datetime'] } },
-    select: { field_key: true, label: true },
-  })
-  return fields.filter((f) => !NOT_A_SCHEDULE.test(`${f.label} ${f.field_key}`)).map((f) => f.field_key)
-}
-
-/** yyyy-mm-dd from the usual spellings (ISO, dd/mm/yyyy, dd-mm-yyyy,
- *  dd.mm.yyyy); null for anything else, which then decides nothing. */
-function ymdOf(value: unknown): string | null {
-  const text = value === undefined || value === null ? '' : String(value).trim()
-  let m = /^(\d{4})-(\d{2})-(\d{2})/.exec(text)
-  if (m) return `${m[1]}-${m[2]}-${m[3]}`
-  m = /^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$/.exec(text)
-  if (m) return `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`
-  return null
-}
-
-/** Today's date where the business is (AGENTS.md rule 10), as yyyy-mm-dd. */
-function todayIn(timeZone: string): string {
-  return new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date())
-}
-
-/**
  * The distinct values a column holds right now, leaving out rows that
  * have already ended.
  *
  * Owner, 2026-12-21: on 21 December the assistant offered to register a
  * customer for a programme that ran 14–18 December. The Training table
  * still held that row, so it was still "on offer" and would have been
- * accepted. A row is left out when it has schedule dates and every one of
- * them is before today in the business's own zone; a row with no dates is
- * kept. `allEnded` says the table had rows but all of them have ended, so
- * the field can say "nothing is open" instead of accepting anything.
+ * accepted. Which rows have ended is decided by one shared rule
+ * (src/lib/data-store/schedule-dates.ts). `allEnded` says the table was
+ * read whole and every row has ended, so the field can say "nothing is
+ * open" instead of accepting anything.
  */
+const ROWS_READ = 500
+
 async function readColumnValues(
   accountId: string,
   tableId: string,
@@ -190,14 +160,21 @@ async function readColumnValues(
   const rows = await prisma.dataRecord.findMany({
     where: { table_id: tableId, account_id: accountId },
     select: { data: true },
-    take: 500,
+    take: ROWS_READ,
   })
   // A failed look-up only means no row is left out — the same as before.
-  const dateKeys = await scheduleDateKeys(accountId, tableId).catch((err) => {
-    console.error('[registration] schedule date columns unreadable:', err)
-    return [] as string[]
-  })
-  const today = dateKeys.length ? todayIn(await businessTimezone(accountId)) : null
+  const dateKeys = await (async () =>
+    scheduleDateKeys(
+      await prisma.dataField.findMany({
+        where: { table_id: tableId, account_id: accountId, field_type: { in: ['date', 'datetime'] } },
+        select: { field_key: true, label: true, field_type: true },
+      }),
+    ))().catch((err: unknown) => {
+      console.error('[registration] schedule date columns unreadable:', err)
+      return [] as string[]
+    })
+  const tz = dateKeys.length ? await businessTimezone(accountId) : null
+  const today = tz ? todayIn(tz) : null
   const seen = new Set<string>()
   let sawEnded = false
   for (const row of rows) {
@@ -205,16 +182,14 @@ async function readColumnValues(
     const value = data[fieldKey]
     const text = value === undefined || value === null ? '' : String(value).trim()
     if (!text) continue
-    if (today) {
-      const dates = dateKeys.map((k) => ymdOf(data[k])).filter((d): d is string => d !== null)
-      if (dates.length > 0 && dates.every((d) => d < today)) {
-        sawEnded = true
-        continue
-      }
+    if (today && tz && rowEnded(data, dateKeys, today, tz)) {
+      sawEnded = true
+      continue
     }
     seen.add(text)
   }
-  return { values: [...seen], allEnded: sawEnded && seen.size === 0 }
+  // Only a table read whole can be said to have nothing open.
+  return { values: [...seen], allEnded: sawEnded && seen.size === 0 && rows.length < ROWS_READ }
 }
 
 /**

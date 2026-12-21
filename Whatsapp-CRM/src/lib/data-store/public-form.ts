@@ -50,6 +50,9 @@ export interface PublicFormField {
   type: string
   required: boolean
   options?: string[]
+  /** Every option comes from a schedule that has ended: nothing can be
+   *  chosen until new dates are added (schedule-dates.ts). */
+  none_open?: boolean
   placeholder?: string
   help?: string
   /** Numbers. */
