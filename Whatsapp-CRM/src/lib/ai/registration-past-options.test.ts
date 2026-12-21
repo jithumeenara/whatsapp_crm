@@ -18,6 +18,8 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 const h = vi.hoisted(() => ({
   tables: [] as Record<string, unknown>[],
   records: {} as Record<string, Array<Record<string, unknown>>>,
+  /** What a newest-first read returns, when a test sets it. */
+  newest: {} as Record<string, Array<Record<string, unknown>>>,
   dateFields: {} as Record<string, Array<{ field_key: string; label: string; field_type: string }>>,
 }));
 
@@ -25,7 +27,10 @@ vi.mock("@/lib/db", () => ({
   prisma: {
     dataTable: { findMany: () => Promise.resolve(h.tables) },
     dataRecord: {
-      findMany: (a: { where: { table_id: string } }) => Promise.resolve(h.records[a.where.table_id] ?? []),
+      findMany: (a: { where: { table_id: string }; orderBy?: { created_at?: string } }) =>
+        Promise.resolve(
+          (a.orderBy?.created_at === "desc" ? h.newest[a.where.table_id] : undefined) ?? h.records[a.where.table_id] ?? [],
+        ),
     },
     dataField: {
       findMany: (a: { where: { table_id: string } }) => Promise.resolve(h.dateFields[a.where.table_id] ?? []),
@@ -69,6 +74,7 @@ beforeEach(() => {
   invalidateRegistrationForms(ACCOUNT);
   h.tables = [];
   h.records = {};
+  h.newest = {};
   h.dateFields = {};
   vi.useFakeTimers({ toFake: ["Date"] });
   // 21 Dec 2026, 09:03 in Kerala.
@@ -156,11 +162,21 @@ describe("security review 2026-12-21", () => {
     expect(field.none_open).toBeFalsy();
   });
 
-  it("M2: a table read only in part never says nothing is open", async () => {
+  it("M2 / re-review M1: a big table also reads its newest rows, so an open batch is offered", async () => {
+    h.tables = [registrationTable("training", "programme")];
+    h.dateFields.training = [{ field_key: "date_to", label: "Date To", field_type: "date" }];
+    h.records.training = Array.from({ length: 500 }, (_, i) => ({ data: { programme: `Old ${i}`, date_to: "2025-01-01" } }));
+    h.newest.training = [{ data: { programme: "STP (M) January", date_to: "2027-01-15" } }];
+    const field = await programmeField();
+    expect(field.options).toEqual(["STP (M) January"]);
+    expect(field.none_open).toBeFalsy();
+  });
+
+  it("re-review M1: a big table whose newest rows have all ended says nothing is open", async () => {
     h.tables = [registrationTable("training", "programme")];
     h.dateFields.training = [{ field_key: "date_to", label: "Date To", field_type: "date" }];
     h.records.training = Array.from({ length: 500 }, (_, i) => ({ data: { programme: `Old ${i}`, date_to: "2025-01-01" } }));
     const field = await programmeField();
-    expect(field.none_open).toBeFalsy();
+    expect(field.none_open).toBe(true);
   });
 });

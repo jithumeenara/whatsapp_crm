@@ -22,14 +22,16 @@
  *   carrying a time zone is read on the business's calendar.
  */
 
-/** Names that mean "when this runs". Matched on the column's label. */
+/** Names that mean "when this runs". Only paired phrases: a bare
+ *  "till", "ends" or "Date" is just as often a leave, an offer or a
+ *  contract (security re-review 2026-12-21). */
 const SCHEDULE_NAME =
-  /\b(date (from|to|till|until)|(from|to|start|starting|end|ending|closing|last|batch|session|event|exam|class|course|programme|program|training) date|starts?|start(s|ing)? on|ends?|end(s|ing)? on|batch|session|slot|event|exam|valid (till|until|upto|to)|expir\w*|expires? on|deadline|till|until)\b/
+  /\b(date (from|to|till|until)|(from|to|start|starting|end|ending|closing|last|batch|session|exam|class|course|programme|program|training) date|start(s|ing)? on|batch|session|valid (till|until|upto|to)|expir\w*|expires? on|deadline)\b/
 
 /** Names that are a person's or a record's own date, never a schedule,
  *  even when a schedule word also appears ("Start date of employment"
  *  stays a risk the owner can rename; these never count). */
-const NOT_SCHEDULE = /\b(birth|born|dob|joined|joining|hired|created|added|updated|modified|registered|signed up|issued|purchased|bought|manufactured|mfg|paid|received|listed|visit(ed)?|qualified)\b/
+const NOT_SCHEDULE = /\b(birth|born|dob|joined|joining|hired|created|added|updated|modified|registered|signed up|issued|purchased|bought|manufactured|mfg|paid|received|listed|visit(ed)?|qualified|leave|offer|discount|warranty|guarantee|contract|subscription|insurance|policy|licen[cs]e|membership|employment)\b/
 
 function normaliseName(label: string): string {
   return label.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
@@ -42,7 +44,9 @@ export function scheduleDateKeys(
   return fields
     .filter((f) => f.field_type === 'date' || f.field_type === 'datetime')
     .filter((f) => {
-      const name = normaliseName(f.label || f.field_key)
+      // Label and key together: a Malayalam heading normalises to
+      // nothing, and its key (date_to) still says what it is.
+      const name = normaliseName(`${f.label} ${f.field_key}`)
       return (name === 'date' || SCHEDULE_NAME.test(name)) && !NOT_SCHEDULE.test(name)
     })
     .map((f) => f.field_key)

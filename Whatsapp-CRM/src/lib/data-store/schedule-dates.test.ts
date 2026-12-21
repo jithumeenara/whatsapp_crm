@@ -21,9 +21,9 @@ describe("which date columns are a schedule", () => {
   it("counts the usual schedule names", () => {
     const keys = scheduleDateKeys([
       f("Date from"), f("Date To"), f("Start date"), f("End date"), f("Batch date"),
-      f("Session"), f("Valid till"), f("Expiry"), f("Last date"), f("Date"),
+      f("Session"), f("Valid till"), f("Expiry"), f("Last date"),
     ]);
-    expect(keys).toHaveLength(10);
+    expect(keys).toHaveLength(9);
   });
 
   it("never counts personal or record dates, or names it does not know", () => {
@@ -75,5 +75,19 @@ describe("has a row ended", () => {
   it("a row with no readable date has not ended", () => {
     expect(rowEnded({ date_from: "", date_to: "TBA" }, keys, "2026-12-21", TZ)).toBe(false);
     expect(rowEnded({}, [], "2026-12-21", TZ)).toBe(false);
+  });
+});
+
+describe("re-review 2026-12-21: names that only look like a schedule", () => {
+  it("M2: leave, offers, contracts, warranties, subscriptions and a bare Date never count", () => {
+    const keys = scheduleDateKeys([
+      f("Leave till"), f("On leave until"), f("Contract end"), f("Offer ends"), f("Warranty till"),
+      f("Discount until"), f("Subscription ends"), f("Start date of employment"), f("Date"), f("Event"), f("Slot"),
+    ]);
+    expect(keys).toEqual([]);
+  });
+
+  it("L3: a Malayalam heading still counts when its key is a schedule name", () => {
+    expect(scheduleDateKeys([{ field_key: "date_to", label: "അവസാന തീയതി", field_type: "date" }])).toEqual(["date_to"]);
   });
 });

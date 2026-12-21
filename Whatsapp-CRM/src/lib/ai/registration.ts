@@ -157,11 +157,23 @@ async function readColumnValues(
   tableId: string,
   fieldKey: string,
 ): Promise<{ values: string[]; allEnded: boolean }> {
-  const rows = await prisma.dataRecord.findMany({
+  let rows = await prisma.dataRecord.findMany({
     where: { table_id: tableId, account_id: accountId },
     select: { data: true },
     take: ROWS_READ,
   })
+  // A big table: the open batches are the newest ones, so read those
+  // too (security re-review 2026-12-21). Values repeat harmlessly.
+  const cutOff = rows.length >= ROWS_READ
+  if (cutOff) {
+    const newest = await prisma.dataRecord.findMany({
+      where: { table_id: tableId, account_id: accountId },
+      orderBy: { created_at: 'desc' },
+      select: { data: true },
+      take: ROWS_READ,
+    })
+    rows = [...rows, ...newest]
+  }
   // A failed look-up only means no row is left out — the same as before.
   const dateKeys = await (async () =>
     scheduleDateKeys(
@@ -188,8 +200,10 @@ async function readColumnValues(
     }
     seen.add(text)
   }
-  // Only a table read whole can be said to have nothing open.
-  return { values: [...seen], allEnded: sawEnded && seen.size === 0 && rows.length < ROWS_READ }
+  // Oldest and newest rows have all ended: nothing is open. (A field
+  // left with no options at all would become a free-text box on the
+  // web form.)
+  return { values: [...seen], allEnded: sawEnded && seen.size === 0 }
 }
 
 /**

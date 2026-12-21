@@ -262,12 +262,23 @@ async function buildLookups(
       if (!source) {
         tables.set(cfg.source_table_id, null)
       } else {
-        const rows = await prisma.dataRecord.findMany({
+        let rows = await prisma.dataRecord.findMany({
           where: { table_id: source.id, account_id: accountId },
           orderBy: { created_at: 'asc' },
           take: 1000,
           select: { data: true },
         })
+        // A big table: its open rows are the newest, so read those too
+        // (security re-review 2026-12-21).
+        if (rows.length >= 1000) {
+          const newest = await prisma.dataRecord.findMany({
+            where: { table_id: source.id, account_id: accountId },
+            orderBy: { created_at: 'desc' },
+            take: 1000,
+            select: { data: true },
+          })
+          rows = [...rows, ...newest.reverse()]
+        }
         // Rows that have ended are not offered by a filtered dropdown or
         // used to fill a locked answer (one rule: schedule-dates.ts).
         const dateKeys = scheduleDateKeys(source.fields)
