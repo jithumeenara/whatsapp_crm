@@ -1,0 +1,277 @@
+/**
+ * Lead AI step 2 — where the 0–100 score meets the database.
+ *
+ *  - refreshAccountPoints: run by the Lead AI sweep (only for workspaces whose
+ *    agent is on). Scores a bounded batch of open leads, least recently scored
+ *    first, writes the cache columns from migration 242, and sends the lead's
+ *    owner one "going quiet" alert per silence (notifyMember, dedupe key).
+ *  - livePoints: the lead page, computed fresh every time.
+ *
+ * Every query is scoped by account_id. The score columns are read and written
+ * with plain SQL, so a server without migration 242 keeps working: the
+ * refresh fails once with a warning and nothing else changes.
+ *
+ * No next/server imports: reachable from the sweeps started by server.ts.
+ */
+import { Prisma } from '@prisma/client'
+import { prisma } from '@/lib/db'
+import { readStoredStage, type Signal, type Stage } from '@/lib/ai/temperature'
+import { scoreOptions } from '@/lib/ai/temperature-store'
+import { dayKey } from '@/lib/audit/zoned'
+import {
+  goingCold, leadPoints, pushHistory, readHistory, scoreWeekAgo, trendOf,
+  type LeadPoints, type PointsInput,
+} from './lead-points'
+
+export const REFRESH_LIMIT = 200
+/** A lead is scored again at most this often by the sweep. */
+export const REFRESH_EVERY_MS = 60 * 60 * 1000
+
+interface LeadScoreRow {
+  id: string
+  title: string
+  status: string
+  score: string
+  lead_quality: string | null
+  call_outcome: string | null
+  ai_verdict: string | null
+  last_customer_at: Date | null
+  converted_at: Date | null
+  lost_at: Date | null
+  contact_id: string | null
+  assigned_to: string | null
+  score_history: unknown
+}
+
+type StageFacts = { stage: Stage; signals: Signal[] }
+
+/** The newest chat reading per contact, among this account's conversations. */
+async function stagesFor(accountId: string, contactIds: string[]): Promise<Map<string, StageFacts>> {
+  const out = new Map<string, StageFacts>()
+  if (!contactIds.length) return out
+  try {
+    const rows = await prisma.$queryRaw<Array<{ contact_id: string; stage: unknown }>>(Prisma.sql`
+      SELECT DISTINCT ON (c.contact_id) c.contact_id, m.stage
+      FROM conversation_memory m
+      JOIN conversations c ON c.id = m.conversation_id AND c.account_id = ${accountId}::uuid
+      WHERE m.account_id = ${accountId}::uuid
+        AND m.stage IS NOT NULL
+        AND c.contact_id IN (${Prisma.join(contactIds.map((id) => Prisma.sql`${id}::uuid`))})
+      ORDER BY c.contact_id, m.updated_at DESC
+    `)
+    for (const r of rows) {
+      const reading = readStoredStage(r.stage)
+      if (reading) out.set(r.contact_id, { stage: reading.stage, signals: reading.signals })
+    }
+  } catch (err) {
+    // No chat readings (S5 never switched on, or an older server): the score works without them.
+    console.warn('[lead-points] chat readings not loaded:', err instanceof Error ? err.message : err)
+  }
+  return out
+}
+
+async function overdueFor(accountId: string, leadIds: string[], now: Date): Promise<Map<string, number>> {
+  const out = new Map<string, number>()
+  if (!leadIds.length) return out
+  const rows = await prisma.followUp.groupBy({
+    by: ['lead_id'],
+    where: { account_id: accountId, lead_id: { in: leadIds }, status: 'pending', due_at: { lt: now } },
+    _count: { _all: true },
+  })
+  for (const r of rows) if (r.lead_id) out.set(r.lead_id, r._count._all)
+  return out
+}
+
+function inputOf(row: LeadScoreRow, ladder: string[], stage: StageFacts | undefined, overdue: number): PointsInput {
+  return {
+    status: row.status,
+    won: row.converted_at !== null,
+    lost: row.lost_at !== null,
+    score: row.score,
+    ladder,
+    leadQuality: row.lead_quality,
+    callOutcome: row.call_outcome,
+    aiVerdict: row.ai_verdict,
+    lastCustomerAt: row.last_customer_at,
+    overdueFollowUps: overdue,
+    stage: stage ?? null,
+  }
+}
+
+const SELECT_COLUMNS = Prisma.sql`
+  id, title, status, score, lead_quality, call_outcome, ai_verdict, last_customer_at,
+  converted_at, lost_at, contact_id, assigned_to, score_history`
+
+let refreshWarned = false
+
+export interface RefreshResult {
+  scored: number
+  warned: number
+}
+
+export async function refreshAccountPoints(args: {
+  accountId: string
+  now: Date
+  tz: string
+  /** Staff alerts only inside the team's working hours. */
+  teamOpen: boolean
+  limit?: number
+}): Promise<RefreshResult> {
+  const { accountId, now, tz, teamOpen } = args
+  const result: RefreshResult = { scored: 0, warned: 0 }
+  try {
+    // Closed, won and lost leads carry no score (so they never sort to the top).
+    await prisma.$executeRaw(Prisma.sql`
+      UPDATE leads SET score_points = NULL, score_reasons = NULL
+      WHERE account_id = ${accountId}::uuid AND score_points IS NOT NULL
+        AND (status = 'closed' OR converted_at IS NOT NULL OR lost_at IS NOT NULL)
+    `)
+    const stale = new Date(now.getTime() - REFRESH_EVERY_MS)
+    const rows = await prisma.$queryRaw<LeadScoreRow[]>(Prisma.sql`
+      SELECT ${SELECT_COLUMNS} FROM leads
+      WHERE account_id = ${accountId}::uuid
+        AND status <> 'closed' AND converted_at IS NULL AND lost_at IS NULL
+        AND is_hidden = false AND ai_suggested = false
+        AND (score_at IS NULL OR score_at < ${stale.toISOString()}::timestamptz)
+      ORDER BY score_at ASC NULLS FIRST, created_at DESC
+      LIMIT ${Math.max(1, Math.min(args.limit ?? REFRESH_LIMIT, 500))}
+    `)
+    if (!rows.length) return result
+
+    const ladder = await scoreOptions(accountId)
+    const contactIds = [...new Set(rows.map((r) => r.contact_id).filter((v): v is string => !!v))]
+    const [stages, overdue] = await Promise.all([stagesFor(accountId, contactIds), overdueFor(accountId, rows.map((r) => r.id), now)])
+    const day = dayKey(now, tz)
+
+    for (const row of rows) {
+      const pts = leadPoints(inputOf(row, ladder, row.contact_id ? stages.get(row.contact_id) : undefined, overdue.get(row.id) ?? 0), now)
+      if (!pts) continue
+      const history = pushHistory(readHistory(row.score_history), day, pts.points)
+      await prisma.$executeRaw(Prisma.sql`
+        UPDATE leads SET
+          score_points = ${pts.points}::int,
+          score_reasons = ${JSON.stringify(pts.reasons.slice(0, 20))}::jsonb,
+          score_at = ${now.toISOString()}::timestamptz,
+          score_history = ${JSON.stringify(history)}::jsonb
+        WHERE id = ${row.id}::uuid AND account_id = ${accountId}::uuid
+      `)
+      result.scored++
+      if (teamOpen && row.assigned_to && row.last_customer_at) {
+        if (await warnGoingCold(accountId, row, pts, now)) result.warned++
+      }
+    }
+  } catch (err) {
+    if (!refreshWarned) {
+      refreshWarned = true
+      console.warn('[lead-points] scores not refreshed (migration 242 applied?):', err instanceof Error ? err.message : err)
+    }
+  }
+  return result
+}
+
+async function warnGoingCold(accountId: string, row: LeadScoreRow, pts: LeadPoints, now: Date): Promise<boolean> {
+  const cold = goingCold({ points: pts, lastCustomerAt: row.last_customer_at }, now)
+  if (!cold || !row.assigned_to || !row.last_customer_at) return false
+  const { notifyMember } = await import('@/lib/notifications/notify-member')
+  const r = await notifyMember({
+    accountId,
+    userId: row.assigned_to,
+    kind: 'reminder',
+    title: `Lead going quiet: ${row.title}`,
+    body: `A good lead (score ${pts.beforeSilence} while they were talking) has not written for ${cold.quietDays} days. A short message now may bring them back.`,
+    link: `/leads/${row.id}`,
+    leadId: row.id,
+    // One warning per silence: a new message from the customer starts a new one.
+    dedupeKey: `lead_cold:${row.id}:${row.last_customer_at.toISOString()}`,
+    now,
+  })
+  return r.stored
+}
+
+/** At most this many matching leads are ordered by score; past it the newest ones are used. */
+export const SORT_CAP = 5000
+
+/**
+ * One page of these leads (already filtered by the caller, same account),
+ * best score first; unscored ones last, newest first among equals.
+ * Null when the score columns are missing (migration 242 not applied).
+ */
+export async function pageByScore(accountId: string, ids: string[], offset: number, limit: number): Promise<string[] | null> {
+  if (!ids.length) return []
+  try {
+    const rows = await prisma.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+      SELECT id FROM leads
+      WHERE account_id = ${accountId}::uuid
+        AND id IN (${Prisma.join(ids.map((id) => Prisma.sql`${id}::uuid`))})
+      ORDER BY score_points DESC NULLS LAST, created_at DESC
+      OFFSET ${Math.max(0, offset)} LIMIT ${Math.max(1, Math.min(limit, 100))}
+    `)
+    return rows.map((r) => r.id)
+  } catch (err) {
+    console.warn('[lead-points] sort by score unavailable:', err instanceof Error ? err.message : err)
+    return null
+  }
+}
+
+/** The stored score of each of these leads (same account), for the list badge. Empty on any failure. */
+export async function storedPoints(accountId: string, ids: string[]): Promise<Map<string, number>> {
+  const out = new Map<string, number>()
+  if (!ids.length) return out
+  try {
+    const rows = await prisma.$queryRaw<Array<{ id: string; score_points: number | null }>>(Prisma.sql`
+      SELECT id, score_points FROM leads
+      WHERE account_id = ${accountId}::uuid
+        AND id IN (${Prisma.join(ids.map((id) => Prisma.sql`${id}::uuid`))})
+        AND score_points IS NOT NULL
+    `)
+    for (const r of rows) if (typeof r.score_points === 'number') out.set(r.id, r.score_points)
+  } catch {
+    // migration 242 not applied yet: no badges
+  }
+  return out
+}
+
+export interface LiveScore {
+  points: number
+  reasons: LeadPoints['reasons']
+  trend: 'up' | 'down' | 'level' | null
+  weekAgo: number | null
+  goingQuiet: { quietDays: number } | null
+}
+
+/** The lead page: computed now, with the arrow from the stored history. Null for closed leads or a lead of another account. */
+export async function livePoints(accountId: string, leadId: string, now: Date, tz: string): Promise<LiveScore | null> {
+  const base = await prisma.lead.findFirst({
+    where: { id: leadId, account_id: accountId },
+    select: {
+      id: true, title: true, status: true, score: true, lead_quality: true, call_outcome: true, ai_verdict: true,
+      last_customer_at: true, converted_at: true, lost_at: true, contact_id: true, assigned_to: true,
+    },
+  })
+  if (!base) return null
+  let history: unknown = null
+  try {
+    const rows = await prisma.$queryRaw<Array<{ score_history: unknown }>>(Prisma.sql`
+      SELECT score_history FROM leads WHERE id = ${leadId}::uuid AND account_id = ${accountId}::uuid
+    `)
+    history = rows[0]?.score_history ?? null
+  } catch {
+    // migration 242 not applied yet: no arrow
+  }
+  const row: LeadScoreRow = { ...base, score_history: history }
+  const [ladder, stages, overdue] = await Promise.all([
+    scoreOptions(accountId),
+    base.contact_id ? stagesFor(accountId, [base.contact_id]) : Promise.resolve(new Map<string, StageFacts>()),
+    overdueFor(accountId, [leadId], now),
+  ])
+  const pts = leadPoints(inputOf(row, ladder, base.contact_id ? stages.get(base.contact_id) : undefined, overdue.get(leadId) ?? 0), now)
+  if (!pts) return null
+  const weekAgo = scoreWeekAgo(readHistory(history), dayKey(now, tz))
+  return {
+    points: pts.points,
+    reasons: pts.reasons,
+    trend: trendOf(pts.points, weekAgo),
+    weekAgo,
+    goingQuiet: goingCold({ points: pts, lastCustomerAt: base.last_customer_at }, now),
+  }
+}

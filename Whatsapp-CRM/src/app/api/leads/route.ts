@@ -14,6 +14,9 @@ import { cleanContactDetails, hasContactDetails, saveContactDetails } from '@/li
 import { cleanPerson, createPerson, detailsAsPerson, findPerson, isPersonId, type PersonFields } from '@/lib/contacts/people'
 import { earlierClosedFor, type EarlierClosed } from '@/lib/leads/returning'
 import { attachCloseTimes } from '@/lib/leads/close-time'
+import { pageByScore, SORT_CAP, storedPoints } from '@/lib/leads/lead-points-store'
+import { getAgentSettings } from '@/lib/lead-agent/store'
+import { normalizeMode } from '@/lib/lead-agent/modes'
 
 const PAGE_SIZE = 25
 
@@ -76,6 +79,8 @@ export async function GET(req: NextRequest) {
     const tagId = searchParams.get('tag_id')?.trim() ?? ''
     const page = Math.max(0, parseInt(searchParams.get('page') ?? '0', 10) || 0)
     const limit = Math.min(100, Math.max(1, parseInt(searchParams.get('limit') ?? String(PAGE_SIZE), 10) || PAGE_SIZE))
+    // Only one other order exists: best Lead AI score first (step 2). Anything else = newest first.
+    const sortByScore = searchParams.get('sort') === 'score'
 
     const isPrivileged = canViewAllLeads(ctx.role)
 
@@ -198,19 +203,41 @@ export async function GET(req: NextRequest) {
       ]
     }
 
+    const include = {
+      contact: { select: { id: true, name: true, phone: true, alternate_phone: true, avatar_url: true } },
+      person: { select: { id: true, name: true, relation: true } },
+      assignee: { select: { id: true, email: true, profile: { select: { full_name: true, avatar_url: true } } } },
+      _count: { select: { activities: true, follow_ups: true, tasks: true } },
+    } as const
+
+    // The Lead AI score (step 2) is shown and sortable only while the agent is on.
+    const scoresOn = await getAgentSettings(ctx.accountId)
+      .then((s) => normalizeMode(s.mode) !== 'off')
+      .catch(() => false)
+
+    // Best score first: the same filters pick the leads (newest 5,000 at most),
+    // the stored score orders them, then the page is loaded in that order.
+    let scorePage: string[] | null = null
+    if (sortByScore && scoresOn) {
+      const matching = await prisma.lead.findMany({ where, orderBy: { created_at: 'desc' }, take: SORT_CAP, select: { id: true } })
+      scorePage = await pageByScore(ctx.accountId, matching.map((m) => m.id), page * limit, limit)
+    }
+
     const [leads, total] = await Promise.all([
-      prisma.lead.findMany({
-        where,
-        orderBy: { created_at: 'desc' },
-        skip: page * limit,
-        take: limit,
-        include: {
-          contact: { select: { id: true, name: true, phone: true, alternate_phone: true, avatar_url: true } },
-          person: { select: { id: true, name: true, relation: true } },
-          assignee: { select: { id: true, email: true, profile: { select: { full_name: true, avatar_url: true } } } },
-          _count: { select: { activities: true, follow_ups: true, tasks: true } },
-        },
-      }),
+      scorePage
+        ? prisma.lead
+            .findMany({ where: { ...where, id: { in: scorePage } }, include })
+            .then((rows) => {
+              const at = new Map(scorePage!.map((id, i) => [id, i]))
+              return rows.sort((a, b) => (at.get(a.id) ?? 0) - (at.get(b.id) ?? 0))
+            })
+        : prisma.lead.findMany({
+            where,
+            orderBy: { created_at: 'desc' },
+            skip: page * limit,
+            take: limit,
+            include,
+          }),
       prisma.lead.count({ where }),
     ])
 
@@ -254,7 +281,12 @@ export async function GET(req: NextRequest) {
       ? visibleLeads.map((l) => (earlier.has(l.id) ? { ...l, returning: earlier.get(l.id) } : l))
       : visibleLeads
 
-    return NextResponse.json(withCallablePhones({ leads: withReturning, total }))
+    const points = scoresOn ? await storedPoints(ctx.accountId, withReturning.map((l) => l.id)) : new Map<string, number>()
+    const withPoints = points.size > 0
+      ? withReturning.map((l) => (points.has(l.id) ? { ...l, score_points: points.get(l.id) } : l))
+      : withReturning
+
+    return NextResponse.json(withCallablePhones({ leads: withPoints, total, scores_on: scoresOn }))
   } catch (err) {
     return toErrorResponse(err)
   }

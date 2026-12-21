@@ -1,0 +1,46 @@
+import { NextRequest, NextResponse } from 'next/server'
+import { prisma } from '@/lib/db'
+import { assertPageAccess, requireRole, toErrorResponse } from '@/lib/auth/account'
+import { canViewAllLeads } from '@/lib/auth/roles'
+import { getAgentSettings } from '@/lib/lead-agent/store'
+import { normalizeMode } from '@/lib/lead-agent/modes'
+import { businessTimezone } from '@/lib/ai/human-date'
+import { livePoints } from '@/lib/leads/lead-points-store'
+
+/**
+ * GET /api/leads/[id]/score
+ *
+ * Lead AI step 2: this lead's 0-100 score, the reasons behind it, which way
+ * it moved in a week, and whether the customer is going quiet. Read-only,
+ * computed fresh. Only while the workspace's Lead AI is on (otherwise
+ * { score: null }). The lead must be this workspace's; an agent may not
+ * read a lead that belongs to somebody else.
+ */
+
+export const dynamic = 'force-dynamic'
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+export async function GET(_req: NextRequest, { params }: { params: Promise<{ id: string }> }): Promise<Response> {
+  try {
+    const ctx = await requireRole('viewer')
+    assertPageAccess(ctx, '/leads')
+    const { id } = await params
+    if (!UUID_RE.test(id)) return NextResponse.json({ error: 'Lead not found.' }, { status: 404 })
+
+    const lead = await prisma.lead.findFirst({ where: { id, account_id: ctx.accountId }, select: { assigned_to: true } })
+    if (!lead) return NextResponse.json({ error: 'Lead not found.' }, { status: 404 })
+    if (!canViewAllLeads(ctx.role) && lead.assigned_to && lead.assigned_to !== ctx.userId) {
+      return NextResponse.json({ error: 'This lead belongs to somebody else.' }, { status: 403 })
+    }
+
+    const settings = await getAgentSettings(ctx.accountId)
+    if (normalizeMode(settings.mode) === 'off') return NextResponse.json({ score: null })
+
+    const now = new Date()
+    const score = await livePoints(ctx.accountId, id, now, await businessTimezone(ctx.accountId))
+    return NextResponse.json({ score })
+  } catch (err) {
+    return toErrorResponse(err)
+  }
+}

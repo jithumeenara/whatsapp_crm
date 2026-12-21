@@ -955,6 +955,8 @@ export interface Lead {
    *  src/lib/leads/score-decay.ts for why a score needs the first and
    *  not the second. Optional because older rows may not have one. */
   last_customer_at?: string | null;
+  /** Lead AI 0-100 score (step 2), only while the agent is on. */
+  score_points?: number;
   created_at: string;
   updated_at: string;
   /** Proposed by the assistant and not yet accepted — shows only on the

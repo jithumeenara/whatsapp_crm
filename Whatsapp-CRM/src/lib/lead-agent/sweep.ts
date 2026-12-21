@@ -110,6 +110,14 @@ export async function sweepAccount(accountId: string, now: Date, started = Date.
     }
   }
 
+  // Step 2: the 0-100 score for the leads list, and one "going quiet" alert per silence
+  // (sent only inside working hours). Arithmetic only, no AI.
+  if (Date.now() - started <= RUN_BUDGET_MS) {
+    const { refreshAccountPoints } = await import('@/lib/leads/lead-points-store')
+    const r = await refreshAccountPoints({ accountId, now, tz, teamOpen })
+    actions += r.warned
+  }
+
   // "Ask the owner when stuck": new chats that may be leads (one cheap AI call each, once per chat, ever).
   if (settings.decisions?.enabled && settings.decisions.askNewChatLeads !== 'off') {
     try {

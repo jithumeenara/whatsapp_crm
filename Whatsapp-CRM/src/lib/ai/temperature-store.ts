@@ -84,7 +84,7 @@ export async function saveStage(accountId: string, conversationId: string, readi
   }
 }
 
-async function scoreOptions(accountId: string): Promise<string[]> {
+export async function scoreOptions(accountId: string): Promise<string[]> {
   try {
     const rows = await prisma.$queryRaw<Array<{ score_options: unknown }>>(
       Prisma.sql`SELECT score_options FROM lead_settings WHERE account_id = ${accountId}::uuid`,

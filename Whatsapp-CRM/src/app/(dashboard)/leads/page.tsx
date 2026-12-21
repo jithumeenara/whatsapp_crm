@@ -274,6 +274,19 @@ function ScoreBadge({ lead, ladder }: { lead: Lead; ladder: string[] }) {
   )
 }
 
+/** The Lead AI 0-100 score (step 2), shown only when the list sent one. */
+function PointsChip({ lead }: { lead: Lead }) {
+  const p = lead.score_points
+  if (typeof p !== "number") return null
+  const tone = p >= 70 ? "bg-rose-50 text-rose-700" : p >= 40 ? "bg-amber-50 text-amber-800" : "bg-slate-100 text-slate-600"
+  return (
+    <span className={"rounded px-1.5 py-px text-[11px] font-semibold tabular-nums " + tone} title="Lead AI score out of 100. Open the lead to see why.">
+      {p}
+      <span className="sr-only"> out of 100</span>
+    </span>
+  )
+}
+
 // ---- source badge ----
 
 function WhatsAppIcon({ className }: { className?: string }) {
@@ -799,6 +812,7 @@ function LeadTile({
           {(scoringMode === "score" || scoringMode === "both") && (
             <ScoreBadge lead={lead} ladder={scoreLadder} />
           )}
+          <PointsChip lead={lead} />
           <ReturningChip lead={lead} />
           <NotAnEnquiryChip lead={lead} />
         </div>
@@ -973,8 +987,8 @@ function LeadRow({
       </td>
       <td className="px-4 py-3.5 hidden md:table-cell">
         {(scoringMode === "score" || scoringMode === "both")
-          ? <ScoreBadge lead={lead} ladder={scoreLadder} />
-          : <span className="text-slate-300">—</span>}
+          ? <span className="inline-flex items-center gap-1.5"><ScoreBadge lead={lead} ladder={scoreLadder} /><PointsChip lead={lead} /></span>
+          : typeof lead.score_points === "number" ? <PointsChip lead={lead} /> : <span className="text-slate-300">—</span>}
       </td>
       <td className="px-4 py-3.5 hidden lg:table-cell">
         <SourceBadge source={lead.source} sources={sources} />
@@ -1244,6 +1258,9 @@ function LeadsV2() {
   const [bulkCloseOpen, setBulkCloseOpen] = useState(false)
   const confirm = useConfirm()
   const [aiLeadEnabled, setAiLeadEnabled] = useState(false)
+  // Lead AI step 2: the 0-100 score, sortable only while the agent is on (the list says so).
+  const [scoresOn, setScoresOn] = useState(false)
+  const [sortByScore, setSortByScore] = useState(() => searchParams.get("sort") === "score")
   const [scoringMode, setScoringMode] = useState("score")
   const [scoreOptions, setScoreOptions] = useState<{ icon: string; label: string }[]>([
     { icon: "🔥", label: "Hot" }, { icon: "🌡️", label: "Warm" }, { icon: "❄️", label: "Cold" },
@@ -1320,8 +1337,9 @@ function LeadsV2() {
     if (searchQ) params.set("q", searchQ)
     if (scoreFilter) params.set("score", scoreFilter)
     if (districtFilter) params.set("district", districtFilter)
+    if (sortByScore) params.set("sort", "score")
     return params
-  }, [effectiveTab, activeTagId, searchQ, scoreFilter, districtFilter])
+  }, [effectiveTab, activeTagId, searchQ, scoreFilter, districtFilter, sortByScore])
 
   const loadData = useCallback(async () => {
     const seq = ++loadSeq.current
@@ -1345,6 +1363,7 @@ function LeadsV2() {
         setLeads(list)
         setPage(0)
         setTotal(typeof lr?.total === "number" ? lr.total : list.length)
+        setScoresOn(lr?.scores_on === true)
         setTags(Array.isArray(tr?.tags) ? tr.tags : [])
         if (Array.isArray(sr?.districts)) {
           setDistricts((sr.districts as unknown[]).map((d) => (typeof d === "string" ? d : (d as { label?: string })?.label ?? "")).filter(Boolean))
@@ -1408,6 +1427,7 @@ function LeadsV2() {
     if (scoreFilter) params.set("score", scoreFilter)
     if (districtFilter) params.set("district", districtFilter)
     if (activeTagId) params.set("tag", activeTagId)
+    if (sortByScore) params.set("sort", "score")
     const group = new URLSearchParams(window.location.search).get("group")
     if (tab === "tasks" && group) params.set("group", group)
     const next = params.toString()
@@ -1415,7 +1435,7 @@ function LeadsV2() {
       const path = window.location.pathname
       router.replace(next ? `${path}?${next}` : path, { scroll: false })
     }
-  }, [tab, searchQ, scoreFilter, districtFilter, activeTagId, router])
+  }, [tab, searchQ, scoreFilter, districtFilter, activeTagId, sortByScore, router])
 
   // A selection that survives a tab or search change would apply to
   // leads the person is no longer looking at.
@@ -1840,6 +1860,23 @@ function LeadsV2() {
                 <option key={o.label} value={o.label}>{optionText(o)}</option>
               ))}
             </select>
+
+            {scoresOn && (
+              <select
+                value={sortByScore ? "score" : ""}
+                onChange={(e) => setSortByScore(e.target.value === "score")}
+                aria-label="Sort leads"
+                className={cn(
+                  "h-7 shrink-0 rounded-lg border px-2 text-[11.5px] transition-colors",
+                  sortByScore
+                    ? "border-indigo-200 bg-indigo-50 text-indigo-700"
+                    : "border-slate-200 bg-white text-slate-500 hover:bg-slate-50",
+                )}
+              >
+                <option value="">Newest first</option>
+                <option value="score">Best score first</option>
+              </select>
+            )}
 
             {(districts.length > 0 || districtFilter) && (
               <select
