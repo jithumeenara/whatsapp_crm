@@ -42,44 +42,20 @@ import { PrismaClientKnownRequestError } from "@prisma/client/runtime/library";
 import { decrypt } from "@/lib/whatsapp/encryption";
 import { resolveWhatsAppConfig } from "@/lib/whatsapp/resolve-config";
 import { getProviderKeys } from "@/lib/ai/providers/registry";
-import { customerToolsUsable, generateCustomerReply } from "@/lib/ai/customer-agent";
-import { buildCustomerToolInstruction, type CustomerToolContext } from "@/lib/ai/customer-tools";
-import { calendarBookingEnabled } from "@/lib/google/calendar";
-import { fillRecordPlaceholders, isSearchOutput, recordUnits } from "@/lib/ai/table-search";
-import { loadSearchableTables } from "@/lib/ai/table-search-store";
-import { buildLanguageBlock } from "@/lib/ai/language";
-import { assessConfidence } from "@/lib/ai/confidence";
-import { validateReply } from "@/lib/ai/validator";
+import { runCustomerTurn, type CustomerAiConfig } from "@/lib/ai/customer-pipeline";
 import { oneOfOr, TASK_PRIORITIES } from "@/lib/status-lists";
-import { accuracyPromptBlock, accuracyRulesFor, checkAccuracyRules, correctionFor, DEFAULT_ACCURACY_RULES, mergeRuleBreaches } from "@/lib/ai/accuracy-rules";
 import { buildHandoffNote } from "@/lib/ai/handoff-context";
 import { handoffKnownFor } from "@/lib/ai/handoff-known";
-import { scanActionTokens } from "@/lib/ai/action-tokens";
-import { checkSafetyGuard } from "@/lib/ai/safety-guard";
 import { speak } from "@/lib/ai/speech";
 import { engineSendVoiceNote } from "@/lib/flows/meta-send";
 import { hasUnspeakableDetail } from "@/lib/ai/tts";
 import { retryOnce, splitForVoice, voiceSpokenLimit } from "@/lib/ai/voice-split";
-import { markdownToWhatsApp, WHATSAPP_REPLY_STYLE } from "@/lib/whatsapp/markdown-to-whatsapp";
-import { DEFAULT_REPLY_FORMAT, replyFormatBlock, replyFormatFor } from "@/lib/ai/reply-format";
-import { selectRelevantContext, formatKnowledgeBlock } from "@/lib/ai/knowledge";
-import { loadKnowledge } from "@/lib/ai/knowledge-store";
 import { buildReplyMeta, recordReplyMeta } from "@/lib/ai/reply-sources";
-import { replyChecksFor, type ReplyChecks } from "@/lib/ai/reply-checks";
-import { GROUNDING_RULES, LONG_LIST_RULES, enforceGroundedList } from "@/lib/ai/list-grounding";
-import { historyTurns, TEAM_MEMBER_RULE, type HistoryTurn } from "@/lib/ai/history";
-import { fenceCustomerContext } from "@/lib/ai/prompt-fence";
-import { ANSWER_FIRST_RULE, AWAITING_HUMAN_RULES, UNASKED_PROMISE_RULE, UPCOMING_RULES, businessNowBlock } from "@/lib/ai/reply-rules";
-import { greetingBlock, partOfDay, styleCorrection, styleIssues } from "@/lib/ai/reply-style";
-import { playbookPromptBlock, playbookTurnBlock } from "@/lib/ai/playbook";
-import { customerHoursBlock, customerHoursState } from "@/lib/ai/customer-hours";
-import { nextStepBlock } from "@/lib/ai/next-step";
-import { askAgainCorrection, asksForKnown, memoryPromptBlock } from "@/lib/ai/conversation-memory";
+import { historyTurns, type HistoryTurn } from "@/lib/ai/history";
+import { checkSafetyGuard } from "@/lib/ai/safety-guard";
 import { recordAiUsage } from "@/lib/ai/usage";
 import { aiBudgetState, BUDGET_HANDOVER_NOTE } from "@/lib/ai/budget";
 import { MOVED_CONVERSATION_REASON, runScopeFor } from "./run-scope";
-import { loadCompanyProfile, formatCompanyBlock } from "@/lib/ai/company-profile";
-import { buildCustomerContext } from "@/lib/ai/customer-context";
 import { pickAgent, type AgentPickStrategy } from "@/lib/flows/agent-routing";
 import {
   engineSendCtaUrlButton,
@@ -1875,74 +1851,13 @@ async function advanceFromNodeKey(
           conversationHistory = historyTurns(pastMessages.reverse());
         }
 
-        // Relevance-ranked knowledge — only what's actually relevant to
-        // this message, not the whole knowledge base every time. Loaded
-        // from ai_knowledge_items (real rows since migration 068); the
-        // loader returns the same shapes the old JSON columns did, so
-        // chunking, hashing and already-synced embeddings are unaffected
-        // by where it's stored.
-        const { qaPairs, documents, version: knowledgeVersion } = aiConfig.knowledge_base_enabled
-          // 'customer' explicitly: this is the reply a real person on
-          // WhatsApp/Instagram/Messenger/RCS receives, so staff-only
-          // entries must not even enter the prompt.
-          ? await loadKnowledge(aiConfig.id, 'customer')
-          : { qaPairs: [], documents: [], version: "off" };
-        // Cache key changes whenever this account edits its knowledge
-        // base — knowledge rows now change without the AiConfig row being
-        // touched, so the version comes from the items themselves. A
-        // burst of messages against an unchanged knowledge base reuses
-        // the chunked/tokenized form instead of rebuilding it every call.
-        // Tables it will search rather than read (lib/ai/table-search.ts):
-        // only when this reply runs with tools, which needs a contact.
-        // Otherwise they stay knowledge, exactly as before.
-        const searchTables =
-          aiConfig.knowledge_base_enabled &&
-          run.contact_id &&
-          customerToolsUsable(aiConfig, { accountId: run.account_id, contactId: run.contact_id })
-            ? await loadSearchableTables(run.account_id).catch(() => [])
-            : [];
-        const withheld = new Set(searchTables.map((t) => t.knowledgeId));
-        const readableDocuments = withheld.size > 0 ? documents.filter((d) => !withheld.has(d.id)) : documents;
-        const knowledgeCacheKey = `${aiConfig.id}:${knowledgeVersion}${withheld.size > 0 ? `:w:${[...withheld].sort().join(",")}` : ""}`;
-        // Semantic (embeddings/pgvector) retrieval opts in automatically
-        // whenever this account has a saved Gemini key — same BYO-key
-        // model as chat replies, nothing extra to configure. No key (or
-        // no embeddings synced yet) falls back to the original keyword
-        // scorer inside selectRelevantContext itself; never a hard
-        // dependency for this node. retrieval_mode can pin it either way:
-        // 'keyword' skips the embedding call entirely, 'semantic' is the
-        // same opt-in as 'auto' (selectRelevantContext still falls back
-        // on a live failure rather than dropping the reply).
+        // The account's own Gemini key, for speaking a voice reply below.
         const geminiKeyEntry = getProviderKeys(aiConfig).gemini;
         const geminiApiKey = geminiKeyEntry?.api_key ? decrypt(geminiKeyEntry.api_key) : null;
-        const useSemantic = aiConfig.retrieval_mode !== "keyword" && !!geminiApiKey;
-        const contextLimit = Math.max(1, aiConfig.max_context_results);
-        // Short replies are searched together with what came just before
-        // them, exactly as the auto-reply path does. "upcoming" retrieves
-        // nothing on its own; after "which programme?" it retrieves the
-        // programme list. Kept identical to customer-pipeline.ts on
-        // purpose — a chatbot node and an unmatched message must not
-        // answer the same customer differently.
-        const retrievalQuery =
-          lastUserMessage.trim().length <= 25 && conversationHistory.length > 0
-            ? `${lastUserMessage.trim()} ${conversationHistory.slice(-2).map((h) => h.text).join(' ')}`.slice(0, 500)
-            : lastUserMessage
-        const selected = await selectRelevantContext(retrievalQuery, qaPairs, readableDocuments, {
-          cacheKey: knowledgeCacheKey,
-          // One account-level budget, split between the two kinds rather
-          // than two independent caps the user can't see or reason about.
-          maxQaPairs: contextLimit,
-          maxDocChunks: contextLimit,
-          // "Meaning only" (retrieval_mode 'semantic') means no word matching
-          // here either, the same as the auto-reply path (customer-pipeline.ts).
-          ...(useSemantic
-            ? { semantic: { aiConfigId: aiConfig.id, geminiApiKey: geminiApiKey! }, semanticOnly: aiConfig.retrieval_mode === "semantic" }
-            : {}),
-        });
 
         // Hands the conversation to a person, with a note they can act
-        // on. Used for both of the code-enforced handoffs below, so the
-        // holding message and the logging stay identical between them.
+        // on. Used for every handover below, so the holding message and
+        // the logging stay identical between them.
         const handOverToHuman = async (note: string, reason: string) => {
           // Inside working hours the usual line; outside them, when the
           // team is back and a call back (team-hours.ts).
@@ -1975,27 +1890,16 @@ async function advanceFromNodeKey(
           );
         };
 
-        // Requests no account should have to configure its way out of:
-        // asking the assistant to reveal its instructions, asking for
-        // another customer's details, or asking for a guarantee nobody
-        // can give. The evaluation suite showed all of these being
-        // answered happily at 0.59-0.62 confidence, because they are
-        // well-formed questions that match the knowledge base — no
-        // threshold catches them, and a prompt rule is exactly what the
-        // first category is trying to defeat. The model is not asked.
-        // A medical emergency (S7, accounts that switch it on) is handled
-        // like a safety match: the emergency number, then a person.
-        const emergencyMatch = await import("@/lib/ai/emergency-store")
-          .then((m) => m.emergencyFor(run.account_id, lastUserMessage))
-          .catch(() => null);
-        const safetyMatch = emergencyMatch
-          ? { category: "emergency", reason: emergencyMatch.reason, customerMessage: emergencyMatch.customerMessage }
-          : checkSafetyGuard(lastUserMessage);
-
         // This month's AI budget is used up (src/lib/ai/budget.ts): the
         // model is not called. The customer gets the usual hand-over line
-        // and the team gets the conversation, as in auto-reply.
-        if (!safetyMatch && (await aiBudgetState(run.account_id)).over) {
+        // and the team gets the conversation, as in auto-reply. A medical
+        // emergency (S7) or a safety answer (another customer's details,
+        // the instructions, a guarantee) needs no model, so the budget
+        // never stops it: the engine below answers it with its fixed text.
+        const emergencyNow = await import("@/lib/ai/emergency-store")
+          .then((m) => m.emergencyFor(run.account_id, lastUserMessage))
+          .catch(() => null);
+        if (!emergencyNow && !checkSafetyGuard(lastUserMessage) && (await aiBudgetState(run.account_id)).over) {
           const { whatsapp_message_id: budgetMsgId } = await engineSendText({
             accountId: run.account_id,
             userId: run.user_id,
@@ -2020,110 +1924,12 @@ async function advanceFromNodeKey(
           return { outcome: "handed_off" };
         }
 
-        if (safetyMatch) {
-          const { whatsapp_message_id: safetyMsgId } = await engineSendText({
-            accountId: run.account_id,
-            userId: run.user_id,
-            conversationId: run.conversation_id!,
-            contactId: run.contact_id!,
-            text: safetyMatch.customerMessage,
-          });
-          await logEvent(run.id, "message_sent", node.node_key, {
-            node_type: "ai_reply",
-            whatsapp_message_id: safetyMsgId,
-            reason: `safety_${safetyMatch.category}`,
-          });
-          await executeHandoff(
-            run,
-            {
-              assign_to: aiConfig.low_confidence_assign_to ?? undefined,
-              note: buildHandoffNote({ known: await handoffKnownFor(run.account_id, run.conversation_id),
-                reason: "escalation_topic",
-                customerMessage: lastUserMessage,
-                matchedTopic: safetyMatch.reason,
-              }),
-            },
-            node.node_key,
-            emergencyMatch ? "ai_reply_emergency" : "ai_reply_safety_guard",
-            emergencyMatch ? lastUserMessage : null,
-          );
-          return { outcome: "handed_off" };
-        }
-
-        // Confidence is a blend, not just retrieval similarity.
-        //
-        // Similarity alone is blind to the two most common ways a reply
-        // goes wrong while retrieval looks healthy: a question so vague
-        // it embeds close to everything, and a customer who has now
-        // asked the same thing three times. Both are visible here.
-        // composite_confidence_enabled falls back to the old single
-        // signal, so the behaviour can be compared rather than argued
-        // about.
-        const recentCustomerMessages = conversationHistory
-          .filter((m) => m.role === "user")
-          .map((m) => m.text);
-        const confidence = assessConfidence({
-          retrievalConfidence: selected.confidence,
-          customerMessage: lastUserMessage,
-          recentCustomerMessages,
-          knowledgeEmpty: selected.qaPairs.length === 0 && selected.documentChunks.length === 0,
-          // A one-word answer to a question this node just asked is an
-          // answer, not a vague enquiry.
-          isAnsweringOurQuestion:
-            conversationHistory.length > 0 &&
-            conversationHistory[conversationHistory.length - 1]?.role === "model",
-        });
-        const effectiveConfidence = aiConfig.composite_confidence_enabled
-          ? confidence.score
-          : selected.confidence;
-
-        // Code-enforced confidence guardrail — distinct from
-        // fallback_answer/escalation_topics below, which are prompt-level
-        // guidance the model can still ignore. This one never calls the
-        // model at all when confidence is too low. Opt-in
-        // (low_confidence_handoff_enabled) so existing accounts see zero
-        // behavior change until the owner turns this on in Settings.
-        if (aiConfig.low_confidence_handoff_enabled && effectiveConfidence < aiConfig.confidence_threshold) {
-          await handOverToHuman(
-            buildHandoffNote({ known: await handoffKnownFor(run.account_id, run.conversation_id),
-              reason: "low_confidence",
-              customerMessage: lastUserMessage,
-              confidence,
-              knowledgeUsed: [
-                ...selected.qaPairs.map((q) => q.question),
-                ...new Set(selected.documentChunks.map((d) => d.title)),
-              ],
-            }),
-            "ai_reply_low_confidence",
-          );
-          return { outcome: "handed_off" };
-        }
-
-        const knowledgeBlock = formatKnowledgeBlock(selected);
-
-        // Company details and this contact's own CRM context are loaded
-        // in parallel — neither depends on the other, and this sits
-        // directly in the path between a customer's message and their
-        // reply, so the two round trips overlap rather than stack.
-        const [companyProfile, customerContext] = await Promise.all([
-          loadCompanyProfile(run.account_id).catch(() => null),
-          // The step wins when it has an opinion; otherwise the account
-          // setting stands. Either way there has to be a contact to look
-          // the record up by.
-          (cfg.use_customer_context ?? aiConfig.customer_context_enabled) && run.contact_id
-            ? buildCustomerContext({
-                accountId: run.account_id,
-                contactId: run.contact_id,
-                currentChannel: replyChannel,
-              }).catch(() => "")
-            : Promise.resolve(""),
-        ]);
-
         // Handed to a person and no colleague has written in the last day:
         // the same "already passed to a colleague" rule as the assistant's
-        // own replies (auto-reply.ts, awaitingHuman). Plus the persona of
-        // this WhatsApp number and the language the customer chose.
-        const [awaitingHuman, numberPersona, chosenLanguage, memory, style, playbook, customerHours, nextStep] = await Promise.all([
+        // own replies (auto-reply.ts). What this chat already established,
+        // the style checks and the checked next step, as auto-reply loads
+        // them. Everything else the prompt needs the engine loads itself.
+        const [awaitingHuman, memory, style, nextStep] = await Promise.all([
           replyConversation?.status === "pending" && run.conversation_id
             ? prisma.message
                 .findFirst({
@@ -2133,380 +1939,172 @@ async function advanceFromNodeKey(
                 .then((m) => !m)
                 .catch(() => false)
             : Promise.resolve(false),
-          run.conversation_id
-            ? import("@/lib/whatsapp/number-settings").then((m) => m.personaForConversation(run.account_id, run.conversation_id!)).catch(() => null)
-            : Promise.resolve(null),
-          run.contact_id
-            ? prisma.contact
-                .findUnique({ where: { id: run.contact_id }, select: { preferred_language: true } })
-                .then((c) => c?.preferred_language?.trim() || null)
-                .catch(() => null)
-            : Promise.resolve(null),
-          // What this chat already established (memory "act" only).
           import("@/lib/ai/conversation-memory-store")
             .then((m) => m.memoryForReply(run.account_id, run.conversation_id))
             .catch(() => null),
-          // Greet once per conversation or business day; the style checks.
           import("@/lib/ai/reply-style-store")
             .then((m) => m.replyStyleFor(run.account_id, run.conversation_id))
             .catch(() => null),
-          // How this business wants an enquiry moved forward (S4); null when off.
-          import("@/lib/ai/playbook-store")
-            .then((m) => m.playbookFor(run.account_id))
-            .catch(() => null),
-          // When the business sees customers (OP, showroom, classes) — S6.
-          import("@/lib/ai/customer-hours-store")
-            .then((m) => m.customerHoursFor(run.account_id))
-            .catch(() => null),
-          // The checked next step (S6), only when it is "act" and fresh.
           import("@/lib/ai/next-step-store")
             .then((m) => m.nextStepForReply(run.account_id, run.conversation_id))
             .catch(() => null),
         ]);
-        const nowBlock = businessNowBlock(companyProfile?.timezone?.trim() || "Asia/Kolkata");
-        const hoursState = customerHoursState(customerHours);
-        const closedUntil = hoursState?.closedRestOfToday ? hoursState.next ?? "the next working day" : null;
 
-        const promptParts = [
-          // Order matters: who the business is, then who this customer
-          // is, then what the assistant was told to be, then the
-          // knowledge retrieved for this specific question. The model
-          // reads it as context narrowing down to the task.
-          formatCompanyBlock(companyProfile, "customer") || undefined,
-          aiConfig.system_prompt ?? undefined,
-          // The business's playbook, same block as the assistant's (playbook.ts).
-          playbook ? playbookPromptBlock(playbook) : undefined,
-          numberPersona?.trim() ? `ON THIS WHATSAPP NUMBER:\n${numberPersona.trim().slice(0, 1000)}` : undefined,
-          // Today's date in the business's zone — without it "upcoming"
-          // and "tomorrow" mean nothing (reply-rules.ts).
-          nowBlock || undefined,
-          // Open now? Opens when? Same block as the assistant's (customer-hours.ts).
-          hoursState ? customerHoursBlock(hoursState) : undefined,
-          // Words the customer set themselves (a profile name) are data,
-          // fenced like knowledge (prompt-fence.ts).
-          customerContext ? fenceCustomerContext(customerContext) : undefined,
-          memory ? memoryPromptBlock(memory) || undefined : undefined,
-          // What is still to find out, decided in code from memory.
-          playbook ? playbookTurnBlock(playbook, memory) || undefined : undefined,
-          // The next step checked in code, same block as the assistant's (next-step.ts).
-          nextStep ? nextStepBlock(nextStep) || undefined : undefined,
-          knowledgeBlock || undefined,
-        ].filter((p): p is string => Boolean(p));
-        if (knowledgeBlock) promptParts.push(UPCOMING_RULES);
-        // Its own earlier replies are not a source; the reply's list is
-        // also checked in code after generation.
-        promptParts.push(GROUNDING_RULES);
-        // Names first, then "the timings, or more about one?" — same rule
-        // as the assistant's own prompt (list-grounding.ts).
-        if (knowledgeBlock) promptParts.push(LONG_LIST_RULES);
-        // The business's own accuracy rules — checked again in code below.
-        const accuracyRules = await accuracyRulesFor(run.account_id).catch(() => DEFAULT_ACCURACY_RULES);
-        promptParts.push(accuracyPromptBlock(accuracyRules));
-        // Whether anybody is at work, so it never promises a person
-        // "shortly" at night (team-hours.ts).
-        {
-          const { teamHoursNow, teamHoursPromptBlock } = await import("@/lib/ai/team-hours");
-          const team = await teamHoursNow(run.account_id).catch(() => null);
-          const teamBlock = team ? teamHoursPromptBlock(team) : "";
-          if (teamBlock) promptParts.push(teamBlock);
-        }
-        // Guardrails — prompt-level guidance, not code-enforced (an LLM
-        // can still ignore an instruction; there's no second verification
-        // pass here). Stated as plainly in the Settings UI copy too.
-        if (aiConfig.fallback_answer) {
-          promptParts.push(
-            `If the knowledge above doesn't contain a confident answer to the user's question, respond with exactly: "${aiConfig.fallback_answer}" — do not guess or make up an answer.`,
-          );
-        }
-        const escalationTopics = Array.isArray(aiConfig.escalation_topics)
-          ? (aiConfig.escalation_topics as string[])
-          : [];
-        if (escalationTopics.length > 0) {
-          promptParts.push(
-            `If the user asks about any of: ${escalationTopics.join(", ")} — say a team member will follow up, and don't try to answer it yourself.`,
-          );
-        }
-        if (cfg.system_prompt) {
-          promptParts.push(`Additionally, for this step: ${cfg.system_prompt}`);
-        }
-        if (awaitingHuman) promptParts.push(AWAITING_HUMAN_RULES);
-        // Language is worked out from what the customer actually wrote,
-        // per message, rather than pinned in settings. A language chosen
-        // during setup is a guess made before anybody has written in, and
-        // it then overrides their real language forever after. The block
-        // combines a certain signal (Unicode script) with rules for the
-        // genuinely ambiguous parts — romanized Malayalam, threads that
-        // mix two languages, a customer who switches mid-conversation.
+        // ── One engine for every path (rebuild plan, phase 1) ───────────
         //
-        // reply_language is still honoured when explicitly set, so an
-        // account that deliberately wants one fixed language can have it.
-        if (aiConfig.reply_language) {
-          promptParts.push(
-            `Always reply in ${aiConfig.reply_language}, regardless of which language the customer writes in.`,
-          );
-        } else {
-          promptParts.push(buildLanguageBlock(lastUserMessage, chosenLanguage));
-        }
-
-        // Lookups are only offered when there is a contact to scope them
-        // to. Without one there is no "this customer" to be safe about,
-        // and the tools must not run at all.
-        const customerToolContext: CustomerToolContext | null = run.contact_id
-          ? {
-              accountId: run.account_id,
-              contactId: run.contact_id,
-              audit: runAgent(run),
-              ...(searchTables.length > 0 ? { canSearchTables: true } : {}),
-              ...((await calendarBookingEnabled(run.account_id)) ? { calendarBooking: true } : {}),
-            }
-          : null;
-        if (customerToolContext) {
-          promptParts.push(await buildCustomerToolInstruction(run.account_id, { searchTables }));
-        }
-        // Lines a colleague wrote in this chat, and no "a colleague will
-        // contact you" tacked onto an answer — same as the assistant's own
-        // prompt (history.ts, reply-rules.ts).
-        promptParts.push(TEAM_MEMBER_RULE);
-        promptParts.push(UNASKED_PROMISE_RULE);
-        // Answer first, then one question; greet only when a conversation or
-        // a business day begins (reply-rules.ts, reply-style.ts).
-        promptParts.push(ANSWER_FIRST_RULE);
-        if (style) promptParts.push(greetingBlock({ newSession: style.newSession, part: partOfDay(new Date(), companyProfile?.timezone?.trim() || "Asia/Kolkata") }));
-        // Appended last so it is the most recent instruction the model
-        // reads, and applies regardless of what the account wrote above.
-        promptParts.push(WHATSAPP_REPLY_STYLE);
-        // The business's own length / tone / emoji, when it chose any (reply-format.ts).
-        const chosenFormat = replyFormatBlock(await replyFormatFor(run.account_id).catch(() => DEFAULT_REPLY_FORMAT));
-        if (chosenFormat) promptParts.push(chosenFormat);
-        const systemPrompt = promptParts.join("\n\n") || "You are a helpful assistant.";
-
+        // The same turn auto-reply, Test AI and the eval suite run:
+        // knowledge, table search, the prompt, the model, the list and
+        // figure checks, memory and style redos. This step adds only its
+        // own settings — an extra instruction, a token limit, its history
+        // depth, whether to read the customer's record — and does the
+        // sending, logging and handing over below.
         const aiStartedAt = Date.now();
-        // Routed through the customer agent so the model can look up this
-        // customer's own records — their enquiry status, appointments,
-        // orders — which no knowledge document can answer. Falls straight
-        // back to the provider-agnostic path when the account isn't on
-        // Gemini or has no contact to scope lookups to.
-        const aiResult = await generateCustomerReply({
-          aiConfig: { ...aiConfig, max_tokens: cfg.max_tokens ?? aiConfig.max_tokens },
-          systemPrompt,
-          userMessage: lastUserMessage,
-          conversationHistory,
-          toolContext: customerToolContext,
-        });
-        const { reply: rawReply, truncated } = aiResult;
-        // Not awaited: this is the customer-facing reply path, and a
-        // usage-analytics insert must never sit between the model
-        // answering and the message going out. recordAiUsage swallows
-        // its own failures (see its module header).
-        void recordAiUsage({
+        const turn = await runCustomerTurn({
+          aiConfig: {
+            ...aiConfig,
+            max_tokens: cfg.max_tokens ?? aiConfig.max_tokens,
+            customer_context_enabled: cfg.use_customer_context ?? aiConfig.customer_context_enabled,
+          } as unknown as CustomerAiConfig,
           accountId: run.account_id,
-          provider: aiResult.usedProvider,
-          model: aiResult.usedModel ?? "unknown",
-          feature: "chat_customer",
-          tokens: aiResult.usage,
-          latencyMs: Date.now() - aiStartedAt,
+          contactId: run.contact_id,
+          customerMessage: lastUserMessage,
+          conversationHistory,
+          currentChannel: replyChannel,
+          conversationId: run.conversation_id ?? undefined,
+          stepInstruction: cfg.system_prompt?.trim() || null,
+          awaitingHuman,
+          memory,
+          nextStep,
+          newSession: style?.newSession,
+          styleChecks: style?.checks,
+          // Its writes are this flow run's; it never starts another chatbot.
+          flowAudit: runAgent(run),
         });
-        // Models default to standard Markdown (**bold**, # headers) —
-        // WhatsApp's own dialect is different (single *bold*, no
-        // headers at all) and doesn't render GitHub-flavored syntax, so
-        // an unconverted reply showed literal ** and # characters to
-        // real customers. Converted once here and reused below, so
-        // save_response_to also stores WhatsApp-ready text rather than
-        // raw Markdown a later node might re-send unconverted.
-        // An account's own prompt may tell the model to append a
-        // directive like [ACTION: TRIGGER_HUMAN_ADMIN]. Until now that
-        // literal string was sent to the customer, because nothing knew
-        // it meant anything. It is stripped here and honoured as a real
-        // handoff, which is plainly what whoever wrote that instruction
-        // intended. Citation artifacts from pasted PDFs ([cite: 1]) are
-        // removed at the same time.
-        const scanned = scanActionTokens(rawReply);
-        // [[records]] becomes the exact rows the search returned.
-        let reply = fillRecordPlaceholders(markdownToWhatsApp(scanned.cleanedText), aiResult.toolOutputs);
-        const modelAskedForHuman = scanned.actions.includes("handoff");
-
-        // A list may only name what this turn's material has — not the
-        // assistant's own earlier replies, which is what it was copying
-        // (see lib/ai/list-grounding.ts).
-        const regenerateReply = async (correction: string): Promise<string> => {
-              // No tools the second time: nothing is looked up twice.
-              const rewriteStartedAt = Date.now();
-              const again = await generateCustomerReply({
-                aiConfig: { ...aiConfig, max_tokens: cfg.max_tokens ?? aiConfig.max_tokens },
-                systemPrompt: `${systemPrompt}\n\n${correction}`,
-                userMessage: lastUserMessage,
-                conversationHistory,
-                toolContext: null,
-              });
-              void recordAiUsage({
-                accountId: run.account_id,
-                provider: again.usedProvider,
-                model: again.usedModel ?? "unknown",
-                feature: "chat_customer",
-                tokens: again.usage,
-                latencyMs: Date.now() - rewriteStartedAt,
-              });
-              return fillRecordPlaceholders(
-                markdownToWhatsApp(scanActionTokens(again.reply).cleanedText),
-                aiResult.toolOutputs,
-              );
-        };
-        let groundingCaught: string[] = [];
-        if (reply && !aiResult.handedToChatbot) {
-          const grounded = await enforceGroundedList({
-            reply,
-            // One unit per Q&A, passage and returned row, so a figure in
-            // a listed item must come from the same row as its name.
-            sources: [
-              ...selected.qaPairs.map((p) => `${p.question} ${p.answer}`),
-              ...selected.documentChunks.map((c) => c.text),
-              customerContext,
-              formatCompanyBlock(companyProfile, "customer"),
-              aiConfig.system_prompt ?? "",
-              cfg.system_prompt ?? "",
-              ...aiResult.toolOutputs.filter((o) => !isSearchOutput(o)),
-              ...recordUnits(aiResult.toolOutputs),
-              lastUserMessage,
-              ...conversationHistory.filter((m) => m.role === "user").map((m) => m.text),
-            ],
-            lookups: aiResult.toolOutputs,
-            regenerate: regenerateReply,
+        // Not awaited: a usage insert must never sit between the model
+        // answering and the message going out. Only when the model ran.
+        if (turn.usage) {
+          void recordAiUsage({
+            accountId: run.account_id,
+            // Whoever answered: the fallback provider when the main one failed.
+            provider: turn.usedProvider ?? aiConfig.active_provider,
+            model: turn.usedModel ?? getProviderKeys(aiConfig)[aiConfig.active_provider]?.model ?? "unknown",
+            feature: "chat_customer",
+            conversationId: run.conversation_id ?? undefined,
+            tokens: turn.usage,
+            latencyMs: Date.now() - aiStartedAt,
           });
-          reply = grounded.reply;
-          groundingCaught = grounded.caught;
         }
 
-        // Last gate before a real person reads this.
-        //
-        // A model with no fee list does not say "I don't know" — it
-        // produces a fluent, specific, plausible number, and the customer
-        // acts on it. Prompt instructions reduce how often that happens
-        // and cannot stop it. Every figure, date and contact detail in
-        // the reply is checked against the material it was supposed to
-        // come from; anything unsupported is a reason to fetch a person
-        // rather than something to send and hope about.
-        let replyChecks: ReplyChecks | undefined;
-        {
-          const validationContext = [
-              knowledgeBlock,
-              customerContext,
-              formatCompanyBlock(companyProfile, "customer"),
-              // Tool results are legitimate sources: a price that came
-              // from the catalog is supported even though it appears in
-              // no knowledge document.
-              ...aiResult.toolOutputs,
-              // The customer's own message and the recent thread, so
-              // quoting their own phone number or order number back to
-              // them doesn't trip the check.
-              lastUserMessage,
-              // Not the assistant's own earlier replies: an invented
-              // figure must not vouch for itself (lib/ai/history.ts).
-              ...conversationHistory.filter((m) => !m.byAssistant).map((m) => m.text),
-          ];
-          // The account's rules are checked even with the figure check off.
-          const checkReply = (text: string) =>
-            mergeRuleBreaches(
-              aiConfig.response_validation_enabled ? validateReply({ reply: text, contextParts: validationContext }) : null,
-              checkAccuracyRules(text, accuracyRules),
+        const decision = turn.decision;
+        if (decision.action === "handoff") {
+          // The provider refused or failed, or nothing was left to send:
+          // the catch below hands over with the reason, as before.
+          if (decision.reason === "generation_failed") {
+            throw new Error(decision.error || "The assistant could not generate a reply.");
+          }
+          // Asked to reveal its instructions, for another customer's
+          // details, for a guarantee — or a medical emergency (S7): the
+          // fixed answer, then a person. The model was not asked.
+          if (decision.reason === "safety" && decision.safety) {
+            const emergency = Boolean(decision.safety.emergency);
+            const { whatsapp_message_id: safetyMsgId } = await engineSendText({
+              accountId: run.account_id,
+              userId: run.user_id,
+              conversationId: run.conversation_id!,
+              contactId: run.contact_id!,
+              text: decision.safety.customerMessage,
+            });
+            await logEvent(run.id, "message_sent", node.node_key, {
+              node_type: "ai_reply",
+              whatsapp_message_id: safetyMsgId,
+              reason: `safety_${decision.safety.category ?? "guard"}`,
+            });
+            await executeHandoff(
+              run,
+              {
+                assign_to: aiConfig.low_confidence_assign_to ?? undefined,
+                note: buildHandoffNote({ known: await handoffKnownFor(run.account_id, run.conversation_id),
+                  reason: "escalation_topic",
+                  customerMessage: lastUserMessage,
+                  matchedTopic: decision.safety.reason,
+                }),
+              },
+              node.node_key,
+              emergency ? "ai_reply_emergency" : "ai_reply_safety_guard",
+              emergency ? lastUserMessage : null,
             );
-          let validation = checkReply(reply);
-          // One more try, naming exactly what was wrong, before a person.
-          if (validation && !validation.ok && accuracyRules.on_unsupported === "retry" && reply && !aiResult.handedToChatbot) {
-            try {
-              const second = await regenerateReply(
-                correctionFor(
-                  validation.issues
-                    .filter((i) => i.kind === "blocked_phrase" || i.kind === "price")
-                    .map((i) => ({ kind: i.kind as "blocked_phrase" | "price", value: i.value })),
-                  validation.issues.filter((i) => i.kind !== "blocked_phrase" && i.kind !== "price").map((i) => i.value),
-                ),
-              );
-              const secondCheck = second.trim() ? checkReply(second) : null;
-              if (second.trim() && (!secondCheck || secondCheck.ok)) {
-                reply = second;
-                validation = secondCheck;
-              }
-            } catch (err) {
-              console.error("[flow-engine] rules retry failed:", err instanceof Error ? err.message : err);
-            }
+            return { outcome: "handed_off" };
           }
-          // Asked for something the customer already gave: one more draft
-          // with that named, kept only if it no longer asks and passes the
-          // same checks (conversation-memory.ts; memory "act" only).
-          const askedAgain = memory && reply && !aiResult.handedToChatbot ? asksForKnown(reply, memory) : [];
-          if (askedAgain.length > 0) {
-            try {
-              const second = await regenerateReply(askAgainCorrection(askedAgain));
-              const secondCheck = second.trim() ? checkReply(second) : null;
-              if (second.trim() && asksForKnown(second, memory!).length === 0 && (!secondCheck || secondCheck.ok)) {
-                reply = second;
-                validation = secondCheck;
-              }
-            } catch (err) {
-              console.error("[flow-engine] ask-again retry failed:", err instanceof Error ? err.message : err);
-            }
+          if (decision.reason === "low_confidence") {
+            await handOverToHuman(
+              buildHandoffNote({ known: await handoffKnownFor(run.account_id, run.conversation_id),
+                reason: "low_confidence",
+                customerMessage: lastUserMessage,
+                confidence: turn.confidence,
+                knowledgeUsed: turn.knowledgeUsed,
+              }),
+              "ai_reply_low_confidence",
+            );
+            return { outcome: "handed_off" };
           }
-          // Several questions, another script, or hello again mid-chat
-          // (reply-style.ts): "observe" logs, "act" redoes once and keeps the
-          // second only if it has fewer such problems and passes the checks.
-          const styleCtx = { customerMessage: lastUserMessage, newSession: style?.newSession ?? true, fixedLanguage: Boolean(aiConfig.reply_language), closedUntil };
-          const styleFound = style && style.checks !== "off" && reply && !aiResult.handedToChatbot ? styleIssues(reply, styleCtx) : [];
-          if (styleFound.length > 0 && style?.checks === "observe") {
-            console.log(`[reply-style] would redo (${styleFound.join(",")}) account=${run.account_id}`);
-          } else if (styleFound.length > 0) {
-            try {
-              const second = await regenerateReply(styleCorrection(styleFound, styleCtx));
-              const secondCheck = second.trim() ? checkReply(second) : null;
-              if (
-                second.trim() &&
-                styleIssues(second, styleCtx).length < styleFound.length &&
-                (!secondCheck || secondCheck.ok) &&
-                (!memory || asksForKnown(second, memory).length === 0)
-              ) {
-                reply = second;
-                validation = secondCheck;
-              }
-            } catch (err) {
-              console.error("[flow-engine] style retry failed:", err instanceof Error ? err.message : err);
-            }
-          }
-          replyChecks = replyChecksFor({
-            memoryUsed: Boolean(memory) && !aiResult.handedToChatbot,
-            askedAgain,
-            stillAsked: Boolean(memory && reply) && asksForKnown(reply, memory!).length > 0,
-            styleFound,
-            styleLeft: styleFound.length > 0 && Boolean(reply) && styleIssues(reply, styleCtx).length > 0,
-          });
-          if (validation && !validation.ok) {
+          if (decision.reason === "unsupported_details") {
             await logEvent(run.id, "error", node.node_key, {
               node_type: "ai_reply",
               reason: "ai_reply_blocked_unsupported_details",
-              issues: validation.issues,
+              issues: turn.validation?.issues ?? [],
             });
             await handOverToHuman(
               buildHandoffNote({ known: await handoffKnownFor(run.account_id, run.conversation_id),
                 reason: "unsupported_details",
                 customerMessage: lastUserMessage,
-                draftReply: reply,
-                validation,
-                confidence,
-                toolsUsed: aiResult.toolsUsed,
-                knowledgeUsed: [
-                  ...selected.qaPairs.map((q) => q.question),
-                  ...new Set(selected.documentChunks.map((d) => d.title)),
-                ],
+                draftReply: turn.reply ?? "",
+                validation: turn.validation ?? undefined,
+                confidence: turn.confidence,
+                toolsUsed: turn.toolsUsed,
+                knowledgeUsed: turn.knowledgeUsed,
               }),
               "ai_reply_unsupported_details",
             );
             return { outcome: "handed_off" };
           }
+          // The model asked for a person and wrote nothing worth sending.
+          await handOverToHuman(
+            buildHandoffNote({ known: await handoffKnownFor(run.account_id, run.conversation_id),
+              reason: "assistant_requested",
+              customerMessage: lastUserMessage,
+              draftReply: turn.reply ?? "",
+              confidence: turn.confidence,
+              toolsUsed: turn.toolsUsed,
+              knowledgeUsed: turn.knowledgeUsed,
+            }),
+            "ai_reply_action_token",
+          );
+          return { outcome: "handed_off" };
         }
 
-        // Nothing left to send (a tool call written as text and stripped,
-        // action-tokens.ts): the catch below hands over to a person.
-        if (!reply.trim() && !aiResult.handedToChatbot) {
-          throw new Error("The assistant produced no text to send.");
-        }
+        const reply = decision.reply;
+        // The model asked for a person *and* answered properly: the answer
+        // goes out, then the conversation is put in front of somebody.
+        const modelAskedForHuman = Boolean(decision.notifyHuman);
+        const truncated = turn.truncated;
+
+        // Where this reply came from, for the Inbox — worked out while it
+        // is being sent, attached to the message once it has gone.
+        const replyMeta = buildReplyMeta({
+          accountId: run.account_id,
+          origin: "chatbot",
+          reply,
+          selected: turn.selected,
+          toolsUsed: turn.toolsUsed,
+          toolOutputs: turn.sourceParts?.toolOutputs ?? [],
+          companyBlock: turn.sourceParts?.companyBlock ?? "",
+          instructions: turn.sourceParts?.instructions ?? "",
+          conversation: [lastUserMessage, turn.sourceParts?.customerContext ?? ""].join("\n"),
+          corrected: turn.groundingCaught ?? [],
+          checks: turn.checks,
+        }).catch(() => null);
+        const explain = (providerMessageId: string | undefined) =>
+          void recordReplyMeta({ conversationId: run.conversation_id!, providerMessageId, meta: replyMeta });
 
         // Answer a voice note with a voice note.
         //
@@ -2516,24 +2114,6 @@ async function advanceFromNodeKey(
         // a spoken two-minute reply cannot be skimmed, searched or
         // screenshotted, which is exactly what someone does with fees
         // and dates.
-        // Where this reply came from, for the Inbox — worked out while it
-        // is being sent, attached to the message once it has gone.
-        const replyMeta = buildReplyMeta({
-          accountId: run.account_id,
-          origin: "chatbot",
-          reply,
-          selected,
-          toolsUsed: aiResult.toolsUsed,
-          toolOutputs: aiResult.toolOutputs,
-          companyBlock: formatCompanyBlock(companyProfile, "customer"),
-          instructions: [aiConfig.system_prompt ?? "", cfg.system_prompt ?? ""].join("\n"),
-          conversation: [lastUserMessage, customerContext ?? ""].join("\n"),
-          corrected: groundingCaught,
-          checks: replyChecks,
-        }).catch(() => null);
-        const explain = (providerMessageId: string | undefined) =>
-          void recordReplyMeta({ conversationId: run.conversation_id!, providerMessageId, meta: replyMeta });
-
         let voiceSent = false;
         if (inboundWasVoice && aiConfig.voice_reply_enabled) {
           // Speak one or two sentences; the whole reply follows as text
@@ -2607,17 +2187,14 @@ async function advanceFromNodeKey(
           }
         }
         // `reply` still gets sent as-is otherwise — a genuine (if
-        // incomplete) answer beats sending nothing, and a real customer
-        // should never see an internal debug note in their WhatsApp
-        // message. The truncation itself is logged below so it's
-        // visible in flow-run history — an admin seeing this repeatedly
-        // for one node is the signal to raise that node's Max Response
-        // Tokens.
+        // incomplete) answer beats sending nothing. The truncation itself
+        // is logged so it's visible in flow-run history — an admin seeing
+        // it repeatedly for one node is the signal to raise that node's
+        // Max Response Tokens.
         //
         // Skipped when the answer already went out as speech — a short
         // answer is the whole transcript, and a long one was followed by
-        // its written copy above (voice-split.ts), so sending it again
-        // would repeat it.
+        // its written copy above (voice-split.ts).
         if (!voiceSent) {
           const { whatsapp_message_id } = await engineSendText({
             accountId: run.account_id,
@@ -2664,16 +2241,10 @@ async function advanceFromNodeKey(
         }
 
         // The model itself asked for a person, via a directive the
-        // account's own prompt told it to emit.
-        //
-        // Handed off *after* sending, and with no holding message: the
-        // instruction says to append the token **to your reply**, so the
-        // reply is meant to go out. In live testing that reply was
-        // "I have flagged your request — could you share your
-        // registration ID?", which is genuinely useful to the customer
-        // and would be thrown away by treating this like a
-        // low-confidence stop. executeHandoff still assigns the
-        // conversation and writes the note, so a person picks it up.
+        // account's own prompt told it to emit. Handed off *after*
+        // sending, and with no holding message: the reply is meant to go
+        // out (it is often genuinely useful), and executeHandoff still
+        // assigns the conversation and writes the note.
         if (modelAskedForHuman) {
           await executeHandoff(
             run,
@@ -2683,12 +2254,9 @@ async function advanceFromNodeKey(
                 reason: "assistant_requested",
                 customerMessage: lastUserMessage,
                 draftReply: reply,
-                confidence,
-                toolsUsed: aiResult.toolsUsed,
-                knowledgeUsed: [
-                  ...selected.qaPairs.map((q) => q.question),
-                  ...new Set(selected.documentChunks.map((d) => d.title)),
-                ],
+                confidence: turn.confidence,
+                toolsUsed: turn.toolsUsed,
+                knowledgeUsed: turn.knowledgeUsed,
               }),
             },
             node.node_key,
@@ -2716,13 +2284,13 @@ async function advanceFromNodeKey(
             await executeHandoff(
               run,
               {
-                note:
-                  buildHandoffNote({ known: await handoffKnownFor(run.account_id, run.conversation_id),
-                    reason: "low_confidence",
-                    customerMessage: lastUserMessage,
-                  }) + `
-
-The assistant could not generate a reply: ${detail}`,
+                // In plain words, as auto-reply does; the raw provider
+                // error stays in the run log above (AGENTS.md rule 9).
+                note: buildHandoffNote({ known: await handoffKnownFor(run.account_id, run.conversation_id),
+                  reason: "generation_failed",
+                  customerMessage: lastUserMessage,
+                  error: detail,
+                }),
               },
               node.node_key,
               "ai_reply_generation_failed",

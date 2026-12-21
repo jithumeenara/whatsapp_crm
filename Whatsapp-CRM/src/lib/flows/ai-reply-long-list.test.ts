@@ -11,16 +11,20 @@ import { describe, expect, it } from 'vitest'
  * prompt and was left without it. Same rule, any business.
  */
 const engine = fs.readFileSync(path.join(process.cwd(), 'src/lib/flows/engine.ts'), 'utf8')
+// Since the rebuild's phase 1 the chatbot step runs the assistant's own
+// turn (runCustomerTurn), so the rule is checked where that prompt is built.
+const pipeline = fs.readFileSync(path.join(process.cwd(), 'src/lib/ai/customer-pipeline.ts'), 'utf8')
 
 describe("the chatbot's AI step gets the long-list rule", () => {
-  it('imports LONG_LIST_RULES from list-grounding', () => {
-    expect(engine).toMatch(/import \{[^}]*\bLONG_LIST_RULES\b[^}]*\} from "@\/lib\/ai\/list-grounding"/)
+  it('runs the assistant turn, which imports LONG_LIST_RULES from list-grounding', () => {
+    expect(engine).toMatch(/await runCustomerTurn\(\{/)
+    expect(pipeline).toMatch(/import \{[^}]*\bLONG_LIST_RULES\b[^}]*\} from '\.\/list-grounding'/)
   })
 
   it('adds it to the prompt when knowledge was found, beside the grounding rules', () => {
-    const at = engine.indexOf('promptParts.push(GROUNDING_RULES)')
+    const at = pipeline.indexOf('stable.push(GROUNDING_RULES)')
     expect(at).toBeGreaterThan(-1)
-    const near = engine.slice(at, at + 400)
-    expect(near).toMatch(/if \(knowledgeBlock\) promptParts\.push\(LONG_LIST_RULES\)/)
+    const near = pipeline.slice(at, at + 400)
+    expect(near).toMatch(/if \(knowledgeBlock\) stable\.push\(LONG_LIST_RULES\)/)
   })
 })

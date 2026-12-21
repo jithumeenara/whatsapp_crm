@@ -47,8 +47,10 @@ describe('next step wiring', () => {
   it('both AI paths load it for "act" and add the same block', () => {
     expect(read('src/lib/ai/auto-reply.ts')).toMatch(/nextStepForReply\(args\.accountId, args\.conversationId\)/)
     expect(read('src/lib/ai/auto-reply.ts')).toMatch(/runCustomerTurn\(\{\s*memory,\s*nextStep,/)
+    // The chatbot step runs the assistant's turn (rebuild phase 1).
     const engine = read('src/lib/flows/engine.ts')
     expect(engine).toMatch(/nextStepForReply\(run\.account_id, run\.conversation_id\)/)
-    expect(engine).toMatch(/nextStep \? nextStepBlock\(nextStep\)/)
+    expect(engine).toMatch(/await runCustomerTurn\(\{[\s\S]{0,1200}\bnextStep,/)
+    expect(read('src/lib/ai/customer-pipeline.ts')).toMatch(/args\.nextStep \? nextStepBlock\(args\.nextStep\)/)
   })
 })

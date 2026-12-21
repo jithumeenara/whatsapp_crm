@@ -103,10 +103,14 @@ describe('wiring', () => {
   })
 
   it('the chatbot AI step does the same, and its alert says emergency', () => {
+    // It runs the assistant's turn (rebuild phase 1), which checks first;
+    // the step itself checks before the budget so the budget never stops it.
     const src = read('src/lib/flows/engine.ts')
     expect(src).toMatch(/m\.emergencyFor\(run\.account_id, lastUserMessage\)/)
-    expect(src).toMatch(/emergencyMatch \? "ai_reply_emergency" : "ai_reply_safety_guard"/)
-    expect(src.indexOf('const emergencyMatch')).toBeLessThan(src.indexOf('(await aiBudgetState(run.account_id)).over'))
+    expect(src).toMatch(/emergency \? "ai_reply_emergency" : "ai_reply_safety_guard"/)
+    expect(src).toMatch(/const emergency = Boolean\(decision\.safety\.emergency\)/)
+    expect(src.indexOf('const emergencyNow')).toBeLessThan(src.indexOf('(await aiBudgetState(run.account_id)).over'))
+    expect(src).toMatch(/if \(!emergencyNow && !checkSafetyGuard\(lastUserMessage\) && \(await aiBudgetState\(run\.account_id\)\)\.over\)/)
     expect(read('src/lib/ai/handover-alert-send.ts')).toMatch(/ai_reply_emergency: 'emergency'/)
   })
 })

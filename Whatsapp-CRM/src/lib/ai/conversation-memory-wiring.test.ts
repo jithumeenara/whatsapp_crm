@@ -59,9 +59,12 @@ describe('both AI paths use the memory', () => {
   })
 
   it("the chatbot's AI step does the same", () => {
+    // It runs the assistant's turn (rebuild phase 1), which gives the memory
+    // to the prompt and redoes a draft that asks for it again.
     expect(engine).toMatch(/memoryForReply\(run\.account_id, run\.conversation_id\)/)
-    expect(engine).toMatch(/memoryPromptBlock\(memory\)/)
-    expect(engine).toMatch(/asksForKnown\(reply, memory\)/)
+    expect(engine).toMatch(/await runCustomerTurn\(\{[\s\S]{0,1200}\bmemory,/)
+    expect(pipeline).toMatch(/args\.memory \? memoryPromptBlock\(args\.memory\)/)
+    expect(pipeline).toMatch(/memory: args\.memory \?\? null/)
     expect(engine).toMatch(/refreshConversationMemory\(/)
   })
 })

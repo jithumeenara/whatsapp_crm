@@ -14,6 +14,11 @@ import { describe, expect, it } from 'vitest'
  * So: every named rule block the assistant's prompt pushes must also be
  * pushed by the chatbot step. A new block added to one and not the other
  * turns this red.
+ *
+ * Rebuild plan phase 1 (owner, 2026-12-21) ended the two copies: the
+ * chatbot step runs the assistant's own turn (runCustomerTurn) and builds
+ * no prompt of its own. Parity now means exactly that, so a second copy
+ * creeping back into engine.ts turns this red.
  */
 const root = process.cwd()
 const pipeline = fs.readFileSync(path.join(root, 'src/lib/ai/customer-pipeline.ts'), 'utf8')
@@ -32,16 +37,22 @@ describe("the chatbot's AI step uses the assistant's rule blocks", () => {
     }
   })
 
-  it.each([...new Set(named)])('chatbot step pushes %s too', (name) => {
-    expect(engine).toMatch(new RegExp(`promptParts\\.push\\([^;]*\\b${name}\\b`))
+  it('the chatbot step runs the assistant turn, so it gets every one of them', () => {
+    expect(engine).toMatch(/await runCustomerTurn\(\{/)
+    expect(pipeline).toMatch(/const assembly = await buildCustomerSystemPrompt\(\{/)
+  })
+
+  it.each([...new Set(named)])('the chatbot step keeps no copy of %s', (name) => {
+    expect(engine).not.toMatch(new RegExp(`\\b${name}\\b`))
   })
 
   it('fences the customer details and states today in the business zone', () => {
-    expect(engine).toMatch(/fenceCustomerContext\(customerContext\)/)
-    expect(engine).toMatch(/businessNowBlock\(/)
+    expect(pipeline).toMatch(/fenceCustomerContext\(customerContext\)/)
+    expect(pipeline).toMatch(/businessNowBlock\(/)
   })
 
   it("tells the chatbot step when a thread is waiting for a person", () => {
     expect(engine).toMatch(/status === "pending"/)
+    expect(engine).toMatch(/awaitingHuman,/)
   })
 })

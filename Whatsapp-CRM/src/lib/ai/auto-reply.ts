@@ -614,8 +614,9 @@ async function runAutoReply(args: AutoReplyArgs): Promise<AutoReplyOutcome> {
 
   void recordAiUsage({
     accountId: args.accountId,
-    provider: aiConfig.active_provider,
-    model,
+    // Whoever answered: the fallback provider when the main one failed.
+    provider: turn.usedProvider ?? aiConfig.active_provider,
+    model: turn.usedModel ?? model,
     feature: 'chat_customer',
     // Which conversation (so its channel and number are known); no person:
     // the assistant answered, not a team member.

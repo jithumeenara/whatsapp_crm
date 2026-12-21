@@ -37,10 +37,10 @@ describe('both AI paths use the customer hours', () => {
     expect(pipeline).toMatch(/styleCorrection\(styleFound, styleCtx\)/)
   })
   it("the chatbot's AI step", () => {
+    // It runs the assistant's turn (rebuild phase 1), which loads the hours
+    // and checks the reply against them (the test above).
     const engine = read('src/lib/flows/engine.ts')
-    expect(engine).toMatch(/customerHoursFor\(run\.account_id\)/)
-    expect(engine).toMatch(/customerHoursBlock\(hoursState\)/)
-    expect(engine).toMatch(/fixedLanguage: Boolean\(aiConfig\.reply_language\), closedUntil \}/)
-    expect(engine).toMatch(/styleCorrection\(styleFound, styleCtx\)/)
+    expect(engine).toMatch(/await runCustomerTurn\(\{/)
+    expect(engine).toMatch(/styleChecks: style\?\.checks/)
   })
 })

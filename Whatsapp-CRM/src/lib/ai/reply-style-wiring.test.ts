@@ -38,9 +38,14 @@ describe('both AI paths use the style rules', () => {
     expect(pipeline).toMatch(/args\.styleChecks === 'observe'/)
   })
   it("the chatbot's AI step", () => {
+    // It runs the assistant's turn (rebuild phase 1) with the same style
+    // settings, so greeting and the style checks are the assistant's.
     const engine = read('src/lib/flows/engine.ts')
+    const pipeline = read('src/lib/ai/customer-pipeline.ts')
     expect(engine).toMatch(/replyStyleFor\(run\.account_id, run\.conversation_id\)/)
-    expect(engine).toMatch(/greetingBlock\(\{ newSession: style\.newSession/)
-    expect(engine).toMatch(/styleIssues\(reply, styleCtx\)/)
+    expect(engine).toMatch(/newSession: style\?\.newSession/)
+    expect(engine).toMatch(/styleChecks: style\?\.checks/)
+    expect(pipeline).toMatch(/greetingBlock\(\{ newSession: args\.newSession/)
+    expect(pipeline).toMatch(/styleIssues\(reply, styleCtx\)/)
   })
 })

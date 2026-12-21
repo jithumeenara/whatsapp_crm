@@ -55,10 +55,13 @@ describe('every path reads the playbook', () => {
     expect(read('src/lib/ai/customer-pipeline.ts')).toMatch(/playbookFor\(args\.accountId\)/)
   })
   it("the chatbot's AI step", () => {
+    // It runs the assistant's turn (rebuild phase 1): the playbook comes
+    // with that turn's prompt sources, and what is still unknown from memory.
     const engine = read('src/lib/flows/engine.ts')
-    expect(engine).toMatch(/playbookFor\(run\.account_id\)/)
-    expect(engine).toMatch(/playbookPromptBlock\(playbook\)/)
-    expect(engine).toMatch(/playbookTurnBlock\(playbook, memory\)/)
+    const pipeline = read('src/lib/ai/customer-pipeline.ts')
+    expect(engine).toMatch(/await runCustomerTurn\(\{[\s\S]{0,1200}\bmemory,/)
+    expect(pipeline).toMatch(/stable\.push\(playbookPromptBlock\(playbook\)\)/)
+    expect(pipeline).toMatch(/playbookTurnBlock\(playbook, args\.memory\)/)
   })
   it('the memory notes use its keys', () => {
     expect(read('src/lib/ai/conversation-memory-update.ts')).toMatch(/buildMemoryPrompt\(previous, lines, playbookKeys\(playbook\)\)/)

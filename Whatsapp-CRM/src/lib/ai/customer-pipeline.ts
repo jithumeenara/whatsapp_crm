@@ -65,6 +65,7 @@ import { TEAM_MEMBER_RULE } from './history'
 import { expandedQuery, rewriteQuery } from './query-rewrite'
 import { isReplyToAssistant, shouldSkipRetrieval } from './small-talk'
 import { fenceCustomerContext } from './prompt-fence'
+import type { AgentAuditInfo } from '@/lib/audit/actors'
 
 /** The subset of AiConfig this module reads. Declared structurally so
  *  callers can pass a Prisma row or a per-node override of one. */
@@ -600,7 +601,14 @@ export type TurnDecision =
          *  the behaviour it exists to measure. */
         | 'generation_failed'
       /** Set for 'safety': what to tell the customer, and why. */
-      safety?: { reason: string; customerMessage: string; /** A possible medical emergency (S7, emergency.ts). */ emergency?: boolean }
+      safety?: {
+        reason: string
+        customerMessage: string
+        /** A possible medical emergency (S7, emergency.ts). */
+        emergency?: boolean
+        /** Which guard matched ('emergency', 'prompt_extraction', …), for logs. */
+        category?: string
+      }
       /** Set for 'generation_failed': the provider's own message. */
       error?: string
     }
@@ -664,6 +672,65 @@ export function decideTurn(args: {
  * overlap deliberately (see `runCustomerTurn`), so they do not sum to
  * the total and are not meant to.
  */
+/**
+ * The tools one turn may use, and whose name its writes go under.
+ *
+ * A live chat (auto-reply) knows its conversation and the number's owner,
+ * so it may also hand the chat to a guided chatbot. With no contact there
+ * is nobody to act for: business look-ups only for the accuracy tests,
+ * otherwise no tools at all.
+ */
+export function turnToolContext(args: {
+  accountId: string
+  contactId: string | null
+  conversationId?: string
+  userId?: string
+  noSideEffects?: boolean
+  anonymous: boolean
+  readOnlyTools?: boolean
+  startedAt: number
+  model: string
+  flowAudit?: AgentAuditInfo
+}): CustomerToolContext | null {
+  if (!args.contactId) {
+    // Nobody's conversation: business lookups only (customer-tools.ts).
+    return args.readOnlyTools ? { accountId: args.accountId, contactId: '', readOnly: true } : null
+  }
+  // A chatbot flow's AI step: the conversation is known (a lead's channel,
+  // notes in the chat) and writes are the flow run's. No userId, so it is
+  // never offered start_chatbot from inside a chatbot that is running.
+  if (args.flowAudit) {
+    return {
+      accountId: args.accountId,
+      contactId: args.contactId,
+      ...(args.conversationId ? { conversationId: args.conversationId } : {}),
+      ...(args.noSideEffects ? { noSideEffects: true } : {}),
+      ...(args.anonymous ? { anonymous: true } : {}),
+      audit: args.flowAudit,
+    }
+  }
+  return {
+    accountId: args.accountId,
+    contactId: args.contactId,
+    ...(args.conversationId && args.userId ? { conversationId: args.conversationId, userId: args.userId } : {}),
+    ...(args.noSideEffects ? { noSideEffects: true } : {}),
+    ...(args.anonymous ? { anonymous: true } : {}),
+    // One correlation id per turn, so every write of this turn groups.
+    audit: {
+      kind: 'ai_reply' as const,
+      conversationId: args.conversationId ?? null,
+      correlationId: `ai-turn:${args.conversationId ?? args.contactId}:${args.startedAt}`,
+      model: args.model,
+    },
+  }
+}
+
+/** The business's own words for this turn: its prompt, then a step's
+ *  extra instruction. Both are sources a reply may quote. */
+export function turnInstructions(systemPrompt: string | null | undefined, stepInstruction: string | null | undefined): string {
+  return [systemPrompt ?? '', stepInstruction ?? ''].filter((p) => p.trim()).join('\n')
+}
+
 export interface TurnTimings {
   /** Loading the knowledge base and finding what matches this message. */
   retrieval: number
@@ -728,6 +795,10 @@ export interface CustomerTurnResult {
    *  carried them out to the caller, so every customer reply was
    *  recorded as costing nothing. */
   usage: { inputTokens: number; outputTokens: number; totalTokens: number } | null
+  /** Who answered — the fallback provider when the main one failed — so
+   *  usage is priced as what was actually used. Absent before a model ran. */
+  usedProvider?: string
+  usedModel?: string
   /** The context pieces the reply may have drawn on, kept apart so the
    *  Inbox can say which one a line came from (see ai/reply-sources).
    *  Present only when a reply was generated. */
@@ -788,6 +859,9 @@ export async function runCustomerTurn(args: {
   newSession?: boolean
   /** The account's style checks (reply-style.ts): off, observe (log) or act (redo once). */
   styleChecks?: StyleMode
+  /** A chatbot flow's AI step: its writes are the flow run's, and it cannot
+   *  start another chatbot from inside a running one. */
+  flowAudit?: AgentAuditInfo
 }): Promise<CustomerTurnResult> {
   const startedAt = Date.now()
   const history = args.conversationHistory ?? []
@@ -820,7 +894,12 @@ export async function runCustomerTurn(args: {
       decision: {
         action: 'handoff',
         reason: 'safety',
-        safety: { reason: safety.reason, customerMessage: safety.customerMessage, ...(emergency ? { emergency: true } : {}) },
+        safety: {
+          reason: safety.reason,
+          customerMessage: safety.customerMessage,
+          category: emergency ? 'emergency' : 'category' in safety ? String(safety.category) : 'guard',
+          ...(emergency ? { emergency: true } : {}),
+        },
       },
       reply: null,
       confidence: assessConfidence({ retrievalConfidence: 0, customerMessage: args.customerMessage }),
@@ -845,27 +924,18 @@ export async function runCustomerTurn(args: {
   const anonymousVisitor =
     asksForNumber(args.currentChannel) && args.contactId ? await isAnonymousVisitor(args.contactId) : false
 
-  const toolContext: CustomerToolContext | null = args.contactId
-    ? {
-        accountId: args.accountId,
-        contactId: args.contactId,
-        ...(args.conversationId && args.userId
-          ? { conversationId: args.conversationId, userId: args.userId }
-          : {}),
-        ...(args.noSideEffects ? { noSideEffects: true } : {}),
-        ...(anonymousVisitor ? { anonymous: true } : {}),
-        // One correlation id per turn, so every write of this turn groups.
-        audit: {
-          kind: 'ai_reply' as const,
-          conversationId: args.conversationId ?? null,
-          correlationId: `ai-turn:${args.conversationId ?? args.contactId}:${startedAt}`,
-          model: args.aiConfig.active_provider,
-        },
-      }
-    : args.readOnlyTools
-      ? // Nobody's conversation: business lookups only (customer-tools.ts).
-        { accountId: args.accountId, contactId: '', readOnly: true }
-      : null
+  const toolContext = turnToolContext({
+    accountId: args.accountId,
+    contactId: args.contactId,
+    conversationId: args.conversationId,
+    userId: args.userId,
+    noSideEffects: args.noSideEffects,
+    anonymous: anonymousVisitor,
+    readOnlyTools: args.readOnlyTools,
+    startedAt,
+    model: args.aiConfig.active_provider,
+    flowAudit: args.flowAudit,
+  })
 
   // Tables it will search rather than read (table-search.ts) — only when
   // this reply runs with tools; otherwise they stay knowledge as before.
@@ -1086,7 +1156,7 @@ export async function runCustomerTurn(args: {
         ...selected.documentChunks.map((c) => c.text),
         assembly.companyBlock,
         assembly.customerContext,
-        args.aiConfig.system_prompt ?? '',
+        turnInstructions(args.aiConfig.system_prompt, args.stepInstruction),
         ...generated.toolOutputs.filter((o) => !isSearchOutput(o)),
         ...recordUnits(generated.toolOutputs),
         args.customerMessage,
@@ -1220,11 +1290,13 @@ export async function runCustomerTurn(args: {
     latencyMs: Date.now() - startedAt,
     timings: finish(),
     usage,
+    usedProvider: generated.usedProvider,
+    usedModel: generated.usedModel,
     groundingCaught,
     checks,
     sourceParts: {
       companyBlock: assembly.companyBlock,
-      instructions: args.aiConfig.system_prompt ?? '',
+      instructions: turnInstructions(args.aiConfig.system_prompt, args.stepInstruction),
       toolOutputs: generated.toolOutputs ?? [],
       customerContext: assembly.customerContext,
     },
