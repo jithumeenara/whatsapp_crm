@@ -297,9 +297,27 @@ async function runToolLoop(ran: ToolRun, args: {
 
   // A call written as text (action-tokens.ts) is sent back once.
   let nudged = false
+  // A call Gemini could not form (MALFORMED_FUNCTION_CALL) is tried once more.
+  let retriedMalformed = false
   for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
     const calls = result.response.functionCalls()
     if (!calls || calls.length === 0) {
+      // Gemini tried to call a tool and produced arguments it could not
+      // parse: no call and no text come back (rebuild plan, phase 0).
+      // One more try with a note; a second failure leaves the reply
+      // empty, and an empty reply goes to a person (decideTurn).
+      const candidate = result.response.candidates?.[0] as { finishReason?: string; finishMessage?: string } | undefined
+      if (candidate?.finishReason === 'MALFORMED_FUNCTION_CALL' && !retriedMalformed) {
+        retriedMalformed = true
+        console.warn('[customer-agent] malformed function call, trying once more:', candidate.finishMessage ?? '')
+        const note = { text: 'SYSTEM NOTE: your last function call could not be read and was not run. Make it again with simple arguments, or answer without it.' }
+        const last = contents[contents.length - 1]
+        if (last?.role === 'user') last.parts = [...last.parts, note]
+        else contents.push({ role: 'user', parts: [note] })
+        result = await generate(contents)
+        addUsage(result.response.usageMetadata)
+        continue
+      }
       const said = textOf(result)
       const turn = result.response.candidates?.[0]?.content
       if (nudged || !turn || !looksLikeLeakedToolCall(said)) break
