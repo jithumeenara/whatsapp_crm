@@ -86,7 +86,18 @@ export interface SearchFilter {
 
 export interface SearchArgs {
   table?: unknown
+  /** Old shape, a list of {column, match, value}: still read (saved evals, sheets). */
   filters?: unknown
+  /** Flat conditions, what the model is offered (a list of objects made Gemini write the call as text). */
+  filter1_column?: unknown
+  filter1_match?: unknown
+  filter1_value?: unknown
+  filter2_column?: unknown
+  filter2_match?: unknown
+  filter2_value?: unknown
+  filter3_column?: unknown
+  filter3_match?: unknown
+  filter3_value?: unknown
   words?: unknown
   upcoming_only?: unknown
   limit?: unknown
@@ -541,9 +552,15 @@ const NOTHING_TO_COME_NOTE =
 
 // ── The search ──────────────────────────────────────────────────────
 
-function asFilters(value: unknown): SearchFilter[] {
-  if (!Array.isArray(value)) return []
-  return value
+export const FLAT_FILTERS = 3
+
+function asFilters(args: SearchArgs): SearchFilter[] {
+  const listed = Array.isArray(args.filters) ? args.filters : []
+  const flat = Array.from({ length: FLAT_FILTERS }, (_, i) => {
+    const a = args as Record<string, unknown>
+    return { column: a[`filter${i + 1}_column`], match: a[`filter${i + 1}_match`], value: a[`filter${i + 1}_value`] }
+  })
+  return [...listed, ...flat]
     .filter((f): f is Record<string, unknown> => Boolean(f) && typeof f === 'object')
     .map((f) => ({ column: String(f.column ?? ''), match: String(f.match ?? 'is'), value: String(f.value ?? '') }))
     .filter((f) => f.column && f.value)
@@ -564,7 +581,7 @@ export function searchTable(
   }
 
   const dates = new Set(dateFields(table).map((f) => f.key))
-  const filters = asFilters(args.filters)
+  const filters = asFilters(args)
   const conditions: Array<{ field: SearchField; match: Match; value: string }> = []
   for (const f of filters) {
     const field = findColumn(table, f.column)

@@ -37,6 +37,7 @@
 import {
   SchemaType,
   type FunctionDeclaration,
+  type FunctionDeclarationSchemaProperty,
 } from '@/lib/ai/genai'
 import { prisma } from '@/lib/db'
 import { usablePhone } from '@/lib/contacts/validate'
@@ -47,7 +48,7 @@ import { zonedInstant } from '@/lib/agents/zoned-time'
 import { anyOwner } from '@/lib/agents/ask-callback'
 import { leadOrigin } from '@/lib/leads/origin'
 import { recordContactHandover } from './handover-contact'
-import { MATCHES, textHas, type LoadedTable } from './table-search'
+import { FLAT_FILTERS, MATCHES, textHas, type LoadedTable } from './table-search'
 import { describeTables, runTableSearch } from './table-search-store'
 import { agentRecordWritten, agentToolCalled, type AgentAuditInfo } from '@/lib/audit/actors'
 import { notifyMember } from '@/lib/notifications/notify-member'
@@ -206,6 +207,28 @@ async function callbackActivity(ctx: CustomerToolContext, leadId: string | null,
   await prisma.leadActivity
     .create({ data: { account_id: ctx.accountId, lead_id: leadId, contact_id: ctx.contactId, user_id: null, type: 'follow_up', title, description, metadata } })
     .catch((err: unknown) => console.error('[callback-change] activity not written:', err instanceof Error ? err.message : err))
+}
+
+/** search_records' conditions as plain fields: filter1_column, filter1_match, filter1_value … */
+function flatFilterProperties(): Record<string, FunctionDeclarationSchemaProperty> {
+  const out: Record<string, FunctionDeclarationSchemaProperty> = {}
+  for (let i = 1; i <= FLAT_FILTERS; i++) {
+    const which = i === 1 ? 'A condition every returned row must meet; leave out for all rows.' : `Another condition, like filter1.`
+    out[`filter${i}_column`] = { type: SchemaType.STRING, description: `${which} A column of that table.` }
+    out[`filter${i}_match`] = {
+      type: SchemaType.STRING,
+      format: 'enum',
+      enum: [...MATCHES],
+      description: i === 1
+        ? 'is: equals (a month written as a word counts). contains: has these words. in_month: a date or month in that month. before/after/from/until: dates. less_than/more_than/at_most/at_least: numbers. has_value: the column has a real entry, not empty or N/A (value: "yes") — use it for "who is available on Monday" with that day\'s column.'
+        : 'As filter1_match.',
+    }
+    out[`filter${i}_value`] = {
+      type: SchemaType.STRING,
+      description: i === 1 ? 'In the customer\'s terms: "October", "next_month", "2026-10-15", "today", "3000", "gold loan".' : 'As filter1_value.',
+    }
+  }
+  return out
 }
 
 const TOOLS: Record<string, CustomerToolImpl> = {
@@ -385,29 +408,10 @@ const TOOLS: Record<string, CustomerToolImpl> = {
         type: SchemaType.OBJECT,
         properties: {
           table: { type: SchemaType.STRING, description: 'The table name, as listed under BUSINESS TABLES.' },
-          filters: {
-            type: SchemaType.ARRAY,
-            description: 'Conditions every returned row must meet. Leave out for all rows.',
-            items: {
-              type: SchemaType.OBJECT,
-              properties: {
-                column: { type: SchemaType.STRING, description: 'A column of that table.' },
-                match: {
-                  type: SchemaType.STRING,
-                  format: 'enum',
-                  enum: [...MATCHES],
-                  description:
-                    'is: equals (a month written as a word counts). contains: has these words. in_month: a date or month in that month. before/after/from/until: dates. less_than/more_than/at_most/at_least: numbers. has_value: the column has a real entry, not empty or N/A (value: "yes") — use it for "who is available on Monday" with that day\'s column.',
-                },
-                value: {
-                  type: SchemaType.STRING,
-                  description:
-                    'In the customer\'s terms: "October", "next_month", "2026-10-15", "today", "3000", "gold loan".',
-                },
-              },
-              required: ['column', 'match', 'value'],
-            },
-          },
+          // Up to three flat conditions, not a list of objects: that shape
+          // made Gemini write the call out as text, which reached a customer
+          // (Hospital, 2026-12-20). table-search.ts still reads the old list.
+          ...flatFilterProperties(),
           words: { type: SchemaType.STRING, description: 'Words to find anywhere in a row, such as a name.' },
           upcoming_only: { type: SchemaType.BOOLEAN, description: 'Only rows whose date is today or later.' },
           limit: { type: SchemaType.INTEGER, description: 'Rows to return, at most 25. Default 10.' },
@@ -1236,6 +1240,8 @@ async function startableChatbots(accountId: string): Promise<Array<{ name: strin
   const flows = await prisma.flow.findMany({
     where: { account_id: accountId, flow_type: 'chatbot', ai_can_start: true, status: 'active' },
     select: { id: true, name: true, description: true },
+    // A fixed order, so the prompt prefix stays byte-identical and cached.
+    orderBy: [{ name: 'asc' }, { id: 'asc' }],
   })
   if (flows.length === 0) return []
 

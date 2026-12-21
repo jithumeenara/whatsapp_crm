@@ -80,7 +80,7 @@ The rebuild changes how one reply is produced, not the features around it.
 - On a Pending thread, "a colleague will be in touch" is said once, not on every reply. Test
   `awaiting-human-once.test.ts`.
 - To add:
-  - Flatten the `search_records.filters` argument. The list-of-objects shape is the trigger
+  - DONE 2026-12-21: flatten the `search_records.filters` argument (now filter1_*…filter3_*; test `flat-search-filters.test.ts`). The list-of-objects shape is the trigger
     shown in a Gemini 3.8 repro.
   - Treat `finishReason: MALFORMED_FUNCTION_CALL` as a failure, then retry or hand over.
 

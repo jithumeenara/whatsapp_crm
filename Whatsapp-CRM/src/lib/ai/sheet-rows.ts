@@ -282,7 +282,7 @@ async function businessToday(accountId: string): Promise<string> {
 }
 
 /** Exact search over the account's sheets, same arguments and results as
- *  search_records: `table` names the sheet, `filters`, `words`, `limit`.
+ *  search_records: `table` names the sheet, `filter1_*`…`filter3_*` (or the old `filters` list), `words`, `limit`.
  *  `matched` is the exact count. */
 export async function searchSheetRows(accountId: string, args: SearchArgs): Promise<SearchOutcome> {
   const sheets = await loadSearchableSheets(accountId)
