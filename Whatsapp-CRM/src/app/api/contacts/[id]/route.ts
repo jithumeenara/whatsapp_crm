@@ -78,6 +78,14 @@ export async function GET(
  * only — removes the person and their history for good (a data-removal
  * request: archive first, then delete for good).
  */
+/** A deadlock, write conflict or transaction timeout: nothing was changed,
+ *  and the same request can simply be tried again. */
+function isBusyError(err: unknown): boolean {
+  const e = err as { code?: unknown; meta?: { code?: unknown } } | null
+  if (!e || typeof e !== "object") return false
+  return e.code === "P2034" || e.code === "P2028" || e.code === "40P01" || e.meta?.code === "40P01"
+}
+
 export async function DELETE(
   req: NextRequest,
   { params }: { params: Promise<{ id: string }> },
@@ -121,7 +129,9 @@ export async function DELETE(
     // Collected inside the transaction, announced outside it.
     let removedLeadIds: string[] = []
 
-    const deleted = await prisma.$transaction(async (tx) => {
+    let deleted: "gone" | "active" | "deleted" | undefined
+    try {
+    deleted = await prisma.$transaction(async (tx) => {
       // ── Hold the contact still while it is taken apart ────────────
       //
       // The ownership check above runs outside the transaction, and the
@@ -153,6 +163,15 @@ export async function DELETE(
       // messaged back is active again (migration 146 trigger); checked here,
       // under the lock, so that message cannot land between check and delete.
       if (locked[0].archived_at === null) return "active" as const
+      // Their conversations too, now rather than in the cascade at the
+      // end: a customer message inserted meanwhile then waits here and
+      // fails on its foreign key after commit, instead of deadlocking with
+      // the cascade (security review 2026-12-21).
+      await tx.$queryRaw`
+        SELECT id FROM conversations
+        WHERE contact_id = ${id}::uuid AND account_id = ${ctx.accountId}::uuid
+        FOR UPDATE
+      `
 
       // FlowRun.last_prompt_message_id is a nullable FK to Message with
       // onDelete:SetNull, but the database-level cascade order can race:
@@ -206,6 +225,16 @@ export async function DELETE(
       return "deleted" as const
       // Years of messages can take longer than Prisma's 5-second default.
     }, { timeout: 30_000 })
+    } catch (err) {
+      if (isBusyError(err)) {
+        console.error("[contacts] delete for good: contact busy", err)
+        return NextResponse.json(
+          { error: "This contact was busy (a message may have just arrived). Nothing was deleted; try again." },
+          { status: 503 },
+        )
+      }
+      throw err
+    }
     if (deleted === "gone") {
       return NextResponse.json({ error: "Not found" }, { status: 404 })
     }
