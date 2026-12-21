@@ -30,6 +30,8 @@
  * and ignored after a day.
  */
 
+import { scheduleDateKeys, todayIn } from '@/lib/data-store/schedule-dates'
+import { businessTimezone } from './human-date'
 import { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/db'
 import { usablePhone } from '@/lib/contacts/validate'
@@ -160,17 +162,22 @@ async function choicesFor(accountId: string, tableId: string, field: Registratio
   const dates = new Map<string, string>()
   try {
     const def = await prisma.dataField.findFirst({
-      where: { table_id: tableId, field_key: field.key },
+      where: { table_id: tableId, account_id: accountId, field_key: field.key },
       select: { options: true },
     })
     const config = getFieldConfig((def?.options ?? null) as FieldConfig | SelectOption[] | null)
     if (config.source_table_id && config.source_field_key) {
       const dateField = await prisma.dataField.findFirst({
-        where: { table_id: config.source_table_id, field_type: { in: ['date', 'datetime'] } },
+        where: { table_id: config.source_table_id, account_id: accountId, field_type: { in: ['date', 'datetime'] } },
         orderBy: { sort_order: 'asc' },
-        select: { field_key: true },
+        select: { field_key: true, label: true },
       })
-      if (dateField) {
+      // Only a schedule column dates a choice (schedule-dates.ts): a
+      // "Joined on" first in a Doctors table must not hide every doctor.
+      const isSchedule =
+        !!dateField &&
+        scheduleDateKeys([{ field_key: dateField.field_key, label: dateField.label ?? '', field_type: 'date' }]).length > 0
+      if (dateField && isSchedule) {
         const rows = await prisma.dataRecord.findMany({
           where: { table_id: config.source_table_id, account_id: accountId },
           select: { data: true },
@@ -190,7 +197,8 @@ async function choicesFor(accountId: string, tableId: string, field: Registratio
   } catch {
     // Without dates the choices are simply listed.
   }
-  const today = new Date().toISOString().slice(0, 10)
+  // The business's today, not the server's UTC date (AGENTS.md rule 10).
+  const today = todayIn(await businessTimezone(accountId))
   return upcoming(options.map((value) => ({ value, date: dates.get(value) ?? null })), today)
 }
 
