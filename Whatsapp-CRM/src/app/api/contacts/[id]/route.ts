@@ -74,8 +74,9 @@ export async function GET(
  * and payment kept. A message from them brings the contact back
  * (migration 146 trigger); so does Restore (POST …/restore).
  *
- * DELETE /api/contacts/[id]?permanent=1 — owner only — removes the
- * person and their history for good (a data-removal request).
+ * DELETE /api/contacts/[id]?permanent=1 — owner only, archived contacts
+ * only — removes the person and their history for good (a data-removal
+ * request: archive first, then delete for good).
  */
 export async function DELETE(
   req: NextRequest,
@@ -120,7 +121,7 @@ export async function DELETE(
     // Collected inside the transaction, announced outside it.
     let removedLeadIds: string[] = []
 
-    await prisma.$transaction(async (tx) => {
+    const deleted = await prisma.$transaction(async (tx) => {
       // ── Hold the contact still while it is taken apart ────────────
       //
       // The ownership check above runs outside the transaction, and the
@@ -140,12 +141,18 @@ export async function DELETE(
       // It also re-checks account_id inside the transaction, so the
       // authorisation and the deletion are no longer two separate
       // moments.
-      const locked = await tx.$queryRaw<Array<{ id: string }>>`
-        SELECT id FROM contacts
+      const locked = await tx.$queryRaw<Array<{ id: string; archived_at: Date | null }>>`
+        SELECT id, archived_at FROM contacts
         WHERE id = ${id}::uuid AND account_id = ${ctx.accountId}::uuid
         FOR UPDATE
       `
-      if (locked.length === 0) return
+      // Already gone (another tab, a double request): nothing to delete
+      // and nothing to audit.
+      if (locked.length === 0) return "gone" as const
+      // For good is only for archived contacts (owner, 2026-12-21). One who
+      // messaged back is active again (migration 146 trigger); checked here,
+      // under the lock, so that message cannot land between check and delete.
+      if (locked[0].archived_at === null) return "active" as const
 
       // FlowRun.last_prompt_message_id is a nullable FK to Message with
       // onDelete:SetNull, but the database-level cascade order can race:
@@ -196,7 +203,18 @@ export async function DELETE(
       await tx.leadActivity.deleteMany({ where: { contact_id: id } })
 
       await tx.contact.delete({ where: { id } })
-    })
+      return "deleted" as const
+      // Years of messages can take longer than Prisma's 5-second default.
+    }, { timeout: 30_000 })
+    if (deleted === "gone") {
+      return NextResponse.json({ error: "Not found" }, { status: 404 })
+    }
+    if (deleted === "active") {
+      return NextResponse.json(
+        { error: "This contact is active again (they messaged after being archived). Archive them first, then delete for good." },
+        { status: 409 },
+      )
+    }
 
     await audit(auditCtx(req, ctx), {
       action: "record.deleted",

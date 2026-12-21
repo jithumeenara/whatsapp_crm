@@ -38,7 +38,7 @@ export async function GET(
 
     const contact = await prisma.contact.findFirst({
       where: { id, account_id: ctx.accountId },
-      select: { id: true, name: true, phone: true },
+      select: { id: true, name: true, phone: true, archived_at: true },
     })
     if (!contact) return NextResponse.json({ error: 'Not found' }, { status: 404 })
 
@@ -65,7 +65,7 @@ export async function GET(
       ? { OR: [{ contact_id: id }, { lead_id: { in: leadIds } }] }
       : { contact_id: id }
 
-    const [wonLeads, messages, notes, followUps, tasks, deals] = await Promise.all([
+    const [wonLeads, messages, notes, followUps, tasks, deals, wonDeals, people] = await Promise.all([
       // Closed and converted. The half of the count worth hesitating
       // over.
       prisma.lead.count({ where: { contact_id: id, converted_at: { not: null } } }),
@@ -78,6 +78,10 @@ export async function GET(
       prisma.followUp.count({ where: orLeadOrContact }),
       prisma.task.count({ where: orLeadOrContact }),
       prisma.deal.count({ where: { contact_id: id } }),
+      // Won deals carry the money in the pipeline; deleting them lowers it.
+      prisma.deal.count({ where: { contact_id: id, OR: [{ status: 'won' }, { won_at: { not: null } }] } }),
+      // Everyone saved on this number (patients, family; migration 178).
+      prisma.contactPerson.count({ where: { contact_id: id, account_id: ctx.accountId } }),
     ])
     const leads = leadIds.length
 
@@ -91,6 +95,11 @@ export async function GET(
       follow_ups: followUps,
       tasks,
       deals,
+      won_deals: wonDeals,
+      people,
+      // A message brings an archived contact back (migration 146): the
+      // Archived list may be older than that.
+      archived: contact.archived_at !== null,
     })
   } catch (err) {
     return toErrorResponse(err)

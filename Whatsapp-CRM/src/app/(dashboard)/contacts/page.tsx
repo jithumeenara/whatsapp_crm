@@ -15,6 +15,7 @@ import { ContactDetailViewV2 } from "@/components/contacts/contact-detail-view-v
 import { ImportModal } from "@/components/contacts/import-modal"
 import { MergeContactsDialog } from "@/components/contacts/merge-contacts-dialog"
 import { FindDuplicatesDialog } from "@/components/contacts/find-duplicates-dialog"
+import { PermanentDeleteDialog, type PermanentDeleteResult } from "@/components/contacts/permanent-delete-dialog"
 import { useAuth } from "@/hooks/use-auth"
 import { hasMinRole } from "@/lib/auth/roles"
 import { formatDistanceToNow } from "date-fns"
@@ -284,6 +285,8 @@ function BulkDeleteConfirm({ count, deleting, onCancel, onConfirm }: {
 export default function ContactsV2() {
   const { accountRole } = useAuth()
   const canManage = hasMinRole(accountRole ?? "viewer", "agent")
+  // Deleting for good is owner-only on the server too (DELETE ?permanent=1).
+  const isOwner = accountRole === "owner"
   const searchParams = useSearchParams()
 
   const [contacts, setContacts] = useState<ContactWithTags[]>([])
@@ -315,6 +318,8 @@ export default function ContactsV2() {
   const [checkedIds, setCheckedIds] = useState<Set<string>>(new Set())
   const [bulkDeleting, setBulkDeleting] = useState(false)
   const [bulkDeleteConfirm, setBulkDeleteConfirm] = useState(false)
+  // Archived contacts to delete for good (one from the row menu, or the ticked ones).
+  const [forGoodIds, setForGoodIds] = useState<string[] | null>(null)
 
   // Merge contacts (IG·04) — mergeTarget is the contact "Merge with…" was
   // opened from; mergeSecondary is set only via the bulk-select path
@@ -371,7 +376,11 @@ export default function ContactsV2() {
       setContacts(cr.contacts ?? [])
       setTotal(cr.total ?? 0)
       setAllTags(tagsArr)
-    } catch {
+    } catch (err) {
+      console.error("[contacts] load failed:", err)
+      // Not the previous list: after switching to Archived it would show
+      // active contacts with "Delete for good" beside them.
+      if (seq === loadSeq.current) { setContacts([]); setTotal(0) }
       toast.error("Failed to load contacts")
     } finally {
       setLoading(false)
@@ -418,6 +427,18 @@ export default function ContactsV2() {
     } finally {
       setRestoringId(null)
     }
+  }
+
+  function afterDeleteForGood(result: PermanentDeleteResult) {
+    setForGoodIds(null)
+    setCheckedIds(new Set())
+    if (result.deleted.length > 0) {
+      toast.success(`${result.deleted.length} contact${result.deleted.length !== 1 ? "s" : ""} deleted for good`)
+    }
+    if (result.failed.length > 0) {
+      toast.error(`${result.failed.length} could not be deleted: ${result.failed[0].reason}`)
+    }
+    loadContacts()
   }
 
   async function handleBulkDelete() {
@@ -486,7 +507,17 @@ export default function ContactsV2() {
                 Merge These 2
               </button>
             )}
-            {checkedIds.size > 0 && (
+            {checkedIds.size > 0 && showArchived && isOwner && (
+              <button
+                type="button"
+                onClick={() => setForGoodIds([...checkedIds])}
+                className="flex items-center gap-1.5 rounded-lg border border-rose-300 bg-rose-600 px-3 py-2 text-[13px] font-semibold text-white shadow-sm hover:bg-rose-700 transition-colors"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                Delete {checkedIds.size} for good
+              </button>
+            )}
+            {checkedIds.size > 0 && !showArchived && (
               <button
                 type="button"
                 onClick={() => setBulkDeleteConfirm(true)}
@@ -894,7 +925,17 @@ export default function ContactsV2() {
                                 >
                                   <ArchiveRestore className="h-3.5 w-3.5" /> Restore
                                 </button>
-                              ) : (
+                              ) : null}
+                              {showArchived && isOwner && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => { e.stopPropagation(); setOpenMenuId(null); setForGoodIds([contact.id]) }}
+                                  className="flex w-full items-center gap-2 px-3 py-2.5 text-[13px] text-rose-700 hover:bg-rose-50 transition-colors"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" /> Delete for good
+                                </button>
+                              )}
+                              {!showArchived && (
                                 <button
                                   type="button"
                                   onClick={(e) => { e.stopPropagation(); setDeleteId(contact.id); setOpenMenuId(null) }}
@@ -1001,6 +1042,16 @@ export default function ContactsV2() {
           deleting={bulkDeleting}
           onCancel={() => setBulkDeleteConfirm(false)}
           onConfirm={handleBulkDelete}
+        />
+      )}
+
+      {/* Delete archived contacts for good */}
+      {forGoodIds && forGoodIds.length > 0 && (
+        <PermanentDeleteDialog
+          ids={forGoodIds}
+          label={forGoodIds.length === 1 ? (contacts.find((c) => c.id === forGoodIds[0])?.name || contacts.find((c) => c.id === forGoodIds[0])?.phone || undefined) : undefined}
+          onCancel={() => setForGoodIds(null)}
+          onFinished={afterDeleteForGood}
         />
       )}
 
