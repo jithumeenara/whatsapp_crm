@@ -1,0 +1,70 @@
+/**
+ * Rebuild phase 2, step 2: DECIDE what this reply does, in code
+ * (docs/plans/customer-ai-engine-rebuild-plan.md).
+ *
+ * Input: what the understand call read in this message (turn-understand.ts),
+ * code's own emergency check, whether the thread already waits for a person,
+ * and the next step the conversation notes suggested (next-step.ts, S6).
+ * Output: exactly one plan from a fixed list, plus at most one question.
+ *
+ * The rules, in order:
+ *  1. Danger to life or health → emergency (code's check, or the model's).
+ *  2. Already waiting for a person → answer only: no new offers and no
+ *     repeated promise.
+ *  3. They asked for a person → offer one.
+ *  4. Angry → calm acknowledgement, then offer a person.
+ *  5. Thanks or goodbye → close warmly, push nothing.
+ *  6. Otherwise the conversation's next step: ask one detail, offer the
+ *     business's next step, or offer a call back; else just answer.
+ *
+ * Pure: no database, no model. Works for any business.
+ */
+
+import type { NextStep } from './next-step'
+import type { Understanding } from './turn-understand'
+
+export const REPLY_PLANS = ['emergency', 'answer', 'answer_and_ask', 'offer_step', 'offer_person', 'calm_and_offer_person', 'close'] as const
+export type ReplyPlanAction = (typeof REPLY_PLANS)[number]
+
+export interface ReplyPlan {
+  action: ReplyPlanAction
+  /** answer_and_ask: the one detail to ask for. */
+  ask: string | null
+  /** offer_step: the business's next step ("Book a test drive"). */
+  step: string | null
+  /** Which rule decided it, for the log and for staff. */
+  rule: 'emergency_code' | 'emergency_model' | 'awaiting_person' | 'wants_person' | 'angry' | 'thanks_or_bye' | 'next_step' | 'default'
+}
+
+export interface DecideContext {
+  /** detectEmergency() on the newest message found something. */
+  emergencyByCode: boolean
+  /** The thread is already handed over / pending a person. */
+  awaitingHuman: boolean
+  /** The stored next step for this conversation, or null. */
+  nextStep: NextStep | null
+}
+
+export function decideReply(u: Understanding | null, ctx: DecideContext): ReplyPlan {
+  const plan = (action: ReplyPlanAction, rule: ReplyPlan['rule'], extra: Partial<Pick<ReplyPlan, 'ask' | 'step'>> = {}): ReplyPlan => ({ action, ask: null, step: null, rule, ...extra })
+
+  if (ctx.emergencyByCode) return plan('emergency', 'emergency_code')
+  if (u?.redFlag) return plan('emergency', 'emergency_model')
+  if (ctx.awaitingHuman) return plan('answer', 'awaiting_person')
+  if (!u) return plan('answer', 'default')
+  if (u.wantsPerson) return plan('offer_person', 'wants_person')
+  if (u.emotion === 'angry') return plan('calm_and_offer_person', 'angry')
+  if (u.intent === 'thanks_or_bye') return plan('close', 'thanks_or_bye')
+
+  const n = ctx.nextStep
+  if (n?.action === 'ask_detail' && n.detail) return plan('answer_and_ask', 'next_step', { ask: n.detail })
+  if (n?.action === 'offer_step' && n.step) return plan('offer_step', 'next_step', { step: n.step })
+  if (n?.action === 'callback' || n?.action === 'handover') return plan('offer_person', 'next_step')
+  return plan('answer', 'default')
+}
+
+/** One log line, no customer words: what was read and what code decided. */
+export function planLogLine(u: Understanding | null, p: ReplyPlan): string {
+  const read = u ? `intent=${u.intent} emotion=${u.emotion} redFlag=${u.redFlag} person=${u.wantsPerson} tables=${u.tables.length}` : 'not-understood'
+  return `${read} → ${p.action} (${p.rule})`
+}
