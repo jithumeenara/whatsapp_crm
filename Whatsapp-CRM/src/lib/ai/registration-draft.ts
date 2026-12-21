@@ -167,17 +167,27 @@ async function choicesFor(accountId: string, tableId: string, field: Registratio
     })
     const config = getFieldConfig((def?.options ?? null) as FieldConfig | SelectOption[] | null)
     if (config.source_table_id && config.source_field_key) {
-      const dateField = await prisma.dataField.findFirst({
+      const first = await prisma.dataField.findFirst({
         where: { table_id: config.source_table_id, account_id: accountId, field_type: { in: ['date', 'datetime'] } },
         orderBy: { sort_order: 'asc' },
         select: { field_key: true, label: true },
       })
       // Only a schedule column dates a choice (schedule-dates.ts): a
-      // "Joined on" first in a Doctors table must not hide every doctor.
-      const isSchedule =
-        !!dateField &&
-        scheduleDateKeys([{ field_key: dateField.field_key, label: dateField.label ?? '', field_type: 'date' }]).length > 0
-      if (dateField && isSchedule) {
+      // "Joined on" first in a Doctors table must not hide every doctor,
+      // and when the first one is not a schedule, the next one that is
+      // ("Date from" after "Joined on") is used instead.
+      const isSchedule = (f: { field_key: string; label: string | null }) =>
+        scheduleDateKeys([{ field_key: f.field_key, label: f.label ?? '', field_type: 'date' }]).length > 0
+      let dateField = first && isSchedule(first) ? first : null
+      if (first && !dateField) {
+        const all = await prisma.dataField.findMany({
+          where: { table_id: config.source_table_id, account_id: accountId, field_type: { in: ['date', 'datetime'] } },
+          orderBy: { sort_order: 'asc' },
+          select: { field_key: true, label: true },
+        })
+        dateField = all.find(isSchedule) ?? null
+      }
+      if (dateField) {
         const rows = await prisma.dataRecord.findMany({
           where: { table_id: config.source_table_id, account_id: accountId },
           select: { data: true },

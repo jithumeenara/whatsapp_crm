@@ -309,13 +309,20 @@ async function runToolLoop(ran: ToolRun, args: {
       const candidate = result.response.candidates?.[0] as { finishReason?: string; finishMessage?: string } | undefined
       if (candidate?.finishReason === 'MALFORMED_FUNCTION_CALL' && !retriedMalformed) {
         retriedMalformed = true
-        console.warn('[customer-agent] malformed function call, trying once more:', candidate.finishMessage ?? '')
-        const note = { text: 'SYSTEM NOTE: your last function call could not be read and was not run. Make it again with simple arguments, or answer without it.' }
-        const last = contents[contents.length - 1]
-        if (last?.role === 'user') last.parts = [...last.parts, note]
-        else contents.push({ role: 'user', parts: [note] })
+        // Only the tool's name: the message repeats the arguments, which
+        // can hold the customer's name or symptoms (security review).
+        const tool = /(?:default_api[.:])?([a-z][a-z0-9_]*)\s*[({]/i.exec(candidate.finishMessage ?? '')?.[1] ?? 'unknown'
+        console.warn(`[customer-agent] malformed function call (${tool}), trying once more`)
+        // Its own turn: two user turns in a row are accepted, a text part
+        // beside function responses is not documented either way.
+        contents.push({
+          role: 'user',
+          parts: [{ text: 'SYSTEM NOTE: your last function call could not be read and was not run. Make it again with simple arguments, or answer without it.' }],
+        })
         result = await generate(contents)
         addUsage(result.response.usageMetadata)
+        // The retry is not one of the tool rounds; still bounded by the flag.
+        round--
         continue
       }
       const said = textOf(result)
