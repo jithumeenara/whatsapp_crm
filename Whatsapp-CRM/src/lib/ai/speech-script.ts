@@ -41,6 +41,11 @@ export function scriptPrompt(text: string): string {
 }
 
 /** The reply in Malayalam script, or null to speak the original. */
+/** The digits in a text, in order; Malayalam digits (U+0D66–U+0D6F) read as 0–9. */
+function digitsOf(text: string): string {
+  return text.replace(/[൦-൯]/g, (d) => String(d.charCodeAt(0) - 0x0d66)).replace(/\D/g, '')
+}
+
 export async function toMalayalamScript(apiKey: string, text: string, accountId?: string): Promise<string | null> {
   const startedAt = Date.now()
   try {
@@ -71,6 +76,9 @@ export async function toMalayalamScript(apiKey: string, text: string, accountId?
     const malayalam = (out.match(MALAYALAM) ?? []).length
     if (!out || letters === 0 || malayalam / letters < 0.6) return null
     if (out.length < text.length * 0.4 || out.length > text.length * 2.5) return null
+    // A voice-only reply has no written copy to check: a time, price or
+    // phone number must be spoken exactly as written, or not rewritten at all.
+    if (digitsOf(out) !== digitsOf(text)) return null
     console.log(`[speech] Manglish written in Malayalam script · ${Date.now() - startedAt}ms`)
     return out
   } catch (err) {

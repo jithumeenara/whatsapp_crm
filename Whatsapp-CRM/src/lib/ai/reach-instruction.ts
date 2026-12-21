@@ -54,7 +54,7 @@ const WANTS_SOMETHING_DONE = [
 ]
 
 /** An assistant turn that asked for the customer's number. */
-const ASKED_FOR_NUMBER = /(\b(whats\s?app|phone|mobile|contact)\s*(number|no\b)|നമ്പർ)/i
+const ASKED_FOR_NUMBER = /(\b(whats\s?app|phone|mobile|contact)\s*(number|no\b)|നമ്പർ|नंबर|எண்)/i
 const IS_A_REQUEST = /(\?|\bshare\b|\bsend\b|\bgive\b|തരാമോ|തരൂ|അയക്ക)/i
 
 export function numberAskAllowed(args: { history: ReadonlyArray<{ role: 'user' | 'model'; text: string }>; customerMessage: string }): boolean {

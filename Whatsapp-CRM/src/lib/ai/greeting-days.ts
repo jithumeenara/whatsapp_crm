@@ -83,7 +83,7 @@ export function isIsoDate(value: unknown): value is string {
 }
 
 function cleanName(value: unknown): string {
-  return typeof value === 'string' ? value.replace(/[\u0000-\u001f<>]/g, '').replace(/\s+/g, ' ').trim().slice(0, MAX_NAME) : ''
+  return typeof value === 'string' ? value.replace(/[\u0000-\u001f<>"“”]/g, '').replace(/\s+/g, ' ').trim().slice(0, MAX_NAME) : ''
 }
 
 /** Whatever is stored, read safely. Anything odd is dropped, never thrown. */
@@ -203,14 +203,16 @@ export function checkFestivalBody(body: unknown, saved: FestivalSettings): Festi
   if (b.custom !== undefined) {
     if (!Array.isArray(b.custom) || b.custom.length > MAX_CUSTOM_DAYS) return { ok: false, error: `Add at most ${MAX_CUSTOM_DAYS} days of your own.` }
     custom = []
+    const used = new Set<string>()
     for (const raw of b.custom) {
       const c = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : null
-      const name = typeof c?.name === 'string' ? c.name.replace(/[\u0000-\u001f<>]/g, '').replace(/\s+/g, ' ').trim() : ''
+      const name = typeof c?.name === 'string' ? c.name.replace(/[\u0000-\u001f<>"“”]/g, '').replace(/\s+/g, ' ').trim() : ''
       if (!name) return { ok: false, error: 'Give each of your own days a name.' }
       if (name.length > MAX_NAME) return { ok: false, error: `Keep each name under ${MAX_NAME} characters.` }
       if (!isIsoDate(c?.date)) return { ok: false, error: `Use a real date for "${name}".` }
       if (c?.on !== undefined && typeof c.on !== 'boolean') return { ok: false, error: 'Say whether each day is on or off.' }
-      const key = typeof c?.key === 'string' && /^own-[a-z0-9]{1,36}$/.test(c.key) ? c.key : `own-${crypto.randomUUID().slice(0, 8)}`
+      const key = typeof c?.key === 'string' && /^own-[a-z0-9]{1,36}$/.test(c.key) && !used.has(c.key) ? c.key : `own-${crypto.randomUUID().slice(0, 8)}`
+      used.add(key)
       custom.push({ key, name, date: c!.date as string, on: c?.on !== false })
     }
   }
