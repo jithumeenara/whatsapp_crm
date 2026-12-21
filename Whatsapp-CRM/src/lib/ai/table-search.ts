@@ -23,6 +23,7 @@
  * it can be tested without a database. table-search-store.ts loads.
  */
 
+import { scheduleDateKeys } from '@/lib/data-store/schedule-dates'
 import { englishFor, monthOf, normalizeMalayalam, MONTH_ENGLISH } from './term-bridge'
 
 export interface SearchField {
@@ -479,6 +480,39 @@ export function renderRow(table: LoadedTable, row: LoadedTable['rows'][number], 
   return { line, raw: rawParts.join(' | ') }
 }
 
+// ── Ended rows ──────────────────────────────────────────────────────
+
+/**
+ * Whether a row has already ended, on the business's today.
+ *
+ * Owner, 2026-12-21: asked about a month's programmes, the assistant must
+ * never offer one that has happened, and should say it ended — for every
+ * business. Only schedule columns decide (the shared rule in
+ * src/lib/data-store/schedule-dates.ts), so a doctor's "Joined on" or a
+ * product's "Offer ends" never makes a row look over. Every readable
+ * schedule date must be before today: a batch running now is not ended.
+ */
+function endedChecker(table: LoadedTable, today: string): (row: LoadedTable['rows'][number]) => boolean {
+  const keys = scheduleDateKeys(
+    dateFields(table).map((f) => ({ field_key: f.key, label: f.label, field_type: 'date' })),
+  )
+  if (keys.length === 0) return () => false
+  return (row) => {
+    const dates = keys.map((k) => asDate(row.data[k])).filter((d): d is string => d !== null)
+    return dates.length > 0 && dates.every((d) => d < today)
+  }
+}
+
+/** "Ended" beside the row's first line, which the customer sees too. */
+function markEnded(record: FoundRecord): FoundRecord {
+  const nl = record.line.indexOf('\n')
+  const line = nl < 0 ? `${record.line} · Ended` : `${record.line.slice(0, nl)} · Ended${record.line.slice(nl)}`
+  return { ...record, line }
+}
+
+const ENDED_NOTE =
+  'Rows marked "Ended" have already finished (their dates are before today). Never offer them, and never ask for details to register for one. If the customer asked about one, say plainly that it has ended and when. If no row in the list is still to come, say new dates are not announced yet and offer to let them know.'
+
 // ── The search ──────────────────────────────────────────────────────
 
 function asFilters(value: unknown): SearchFilter[] {
@@ -576,7 +610,14 @@ export function searchTable(
   const view: ShortView | undefined = short
     ? { asked, known: new Set(conditions.filter((c) => c.match !== 'has_value').map((c) => c.field.key)) }
     : undefined
-  const records = shown.map((r) => renderRow(table, r, view))
+  const isEnded = endedChecker(table, today)
+  let anyEnded = false
+  const records = shown.map((r) => {
+    const record = renderRow(table, r, view)
+    if (!isEnded(r)) return record
+    anyEnded = true
+    return markEnded(record)
+  })
 
   const outcome: Extract<SearchOutcome, { kind: 'records' }> = {
     kind: 'records',
@@ -624,6 +665,7 @@ export function searchTable(
   if (table.truncated) {
     outcome.note = `${outcome.note ? `${outcome.note} ` : ''}This table is very large and only its first rows were searched.`
   }
+  if (anyEnded) outcome.note = `${outcome.note ? `${outcome.note} ` : ''}${ENDED_NOTE}`
   return outcome
 }
 
