@@ -33,7 +33,7 @@ import { retrievalSettingsFor } from './retrieval-settings'
 import { geminiReranker } from './rerank'
 import { buildLanguageBlock, LANGUAGE_INSTRUCTION } from './language'
 import { isAnonymousVisitor } from '@/lib/contacts/update-field'
-import { anonymousInstruction, asksForNumber, isSocialChannel, numberAskAllowed } from './reach-instruction'
+import { anonymousInstruction, asksForNumber, isSocialChannel, numberAskAllowed, shareButtonWanted, telegramReachInstruction } from './reach-instruction'
 import { prisma } from '@/lib/db'
 
 /** A turn whose message is what was read from a customer's image. */
@@ -168,6 +168,8 @@ export async function loadPromptSources(args: {
   /** Instagram/Messenger: whether this reply may ask for their number
    *  (numberAskAllowed — trust first). Undefined keeps the ask. */
   numberAsk?: boolean
+  /** A Telegram customer with no phone yet: asked once, with the button. */
+  telegramNoNumber?: boolean
 }): Promise<PromptSources> {
   const [companyProfile, customerContext, toolInstruction, accuracyRules, chosen, team, playbook, customerHours] = await Promise.all([
     loadCompanyProfile(args.accountId).catch(() => null),
@@ -231,7 +233,9 @@ export async function loadPromptSources(args: {
     customerContext,
     toolInstruction: args.anonymousVisitor && toolInstruction
       ? `${toolInstruction}\n\n${anonymousInstruction(args.currentChannel, whatsappLink, { ask: args.numberAsk ?? true })}`
-      : toolInstruction,
+      : args.telegramNoNumber
+        ? [toolInstruction, telegramReachInstruction({ ask: args.numberAsk ?? true })].filter(Boolean).join('\n\n')
+        : toolInstruction,
     nowBlock: [nowBlock, teamBlock, hoursBlock].filter(Boolean).join('\n\n'),
     closedUntil: hoursState?.closedRestOfToday ? hoursState.next ?? 'the next working day' : null,
     timezone,
@@ -800,6 +804,8 @@ export interface CustomerTurnResult {
    *  carried them out to the caller, so every customer reply was
    *  recorded as costing nothing. */
   usage: { inputTokens: number; outputTokens: number; totalTokens: number } | null
+  /** Telegram: send this reply with the "Share my number" button. */
+  offerShareNumber?: boolean
   /** Who answered — the fallback provider when the main one failed — so
    *  usage is priced as what was actually used. Absent before a model ran. */
   usedProvider?: string
@@ -928,6 +934,12 @@ export async function runCustomerTurn(args: {
   // could never be called (reach-instruction.ts).
   const anonymousVisitor =
     asksForNumber(args.currentChannel) && args.contactId ? await isAnonymousVisitor(args.contactId) : false
+  // Telegram with no phone yet (a tg: placeholder): asked once, with the
+  // share button — nothing withheld. Not in a draft for an agent.
+  const telegramNoNumber =
+    args.currentChannel === 'telegram' && args.contactId && !args.noSideEffects ? await isAnonymousVisitor(args.contactId) : false
+  // Trust first: never in the first reply, never again unprompted (reach-instruction.ts).
+  const numberAsk = numberAskAllowed({ history, customerMessage: args.customerMessage })
 
   const toolContext = turnToolContext({
     accountId: args.accountId,
@@ -976,8 +988,8 @@ export async function runCustomerTurn(args: {
     // No "ask for their number" when save_my_details is withheld (AI drafts,
     // private-reply suggestions) — it would claim a save it cannot do.
     anonymousVisitor: anonymousVisitor && !args.noSideEffects,
-    // Trust first: never in the first reply, never again unprompted (reach-instruction.ts).
-    numberAsk: numberAskAllowed({ history, customerMessage: args.customerMessage }),
+    numberAsk,
+    telegramNoNumber,
   }).then((sources) => {
     timings.promptSources = Date.now() - sourcesStartedAt
     return sources
@@ -1297,6 +1309,7 @@ export async function runCustomerTurn(args: {
     latencyMs: Date.now() - startedAt,
     timings: finish(),
     usage,
+    offerShareNumber: shareButtonWanted({ channel: args.currentChannel, noNumber: telegramNoNumber, numberAsk, reply }),
     usedProvider: generated.usedProvider,
     usedModel: generated.usedModel,
     groundingCaught,

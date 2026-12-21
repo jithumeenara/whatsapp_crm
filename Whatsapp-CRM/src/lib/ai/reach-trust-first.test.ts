@@ -80,6 +80,7 @@ describe('the Instagram / Messenger note', () => {
 
   it('the turn decides it from the conversation, in code', () => {
     const pipeline = fs.readFileSync(path.join(process.cwd(), 'src/lib/ai/customer-pipeline.ts'), 'utf8')
-    expect(pipeline).toMatch(/numberAsk: numberAskAllowed\(\{ history, customerMessage: args\.customerMessage \}\)/)
+    expect(pipeline).toMatch(/const numberAsk = numberAskAllowed\(\{ history, customerMessage: args\.customerMessage \}\)/)
+    expect(pipeline).toMatch(/anonymousVisitor: anonymousVisitor && !args\.noSideEffects,\s*numberAsk,/)
   })
 })

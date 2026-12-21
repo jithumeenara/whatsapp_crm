@@ -64,6 +64,42 @@ export function numberAskAllowed(args: { history: ReadonlyArray<{ role: 'user' |
   return said.length >= 2
 }
 
+// ── Telegram (owner, 2026-12-13) ─────────────────────────────────────
+//
+// A Telegram customer has no phone number until they share it. Nothing is
+// withheld (Telegram identity is the user id), but a good lead should be
+// callable: the AI asks once, trust first, and the reply carries Telegram's
+// own "Share my number" button, which shares a number Telegram verified.
+
+export function telegramReachInstruction(opts: { ask: boolean }): string {
+  if (!opts.ask) {
+    return [
+      'TELEGRAM CUSTOMER WITHOUT A NUMBER:',
+      '- The team has no phone number for this customer yet. Answer their question and help them well.',
+      '- Do not ask for their phone number in this reply.',
+    ].join('\n')
+  }
+  return [
+    'TELEGRAM CUSTOMER WITHOUT A NUMBER:',
+    '- The team has no phone number for this customer, so nobody can call them back yet.',
+    '- Always answer their question first, from the knowledge above.',
+    '- When they show real interest — fees or prices, an appointment or booking, admission, course or training details, or something they want done for them — then, after answering, ask once whether they would share their phone number so the team can follow up, and tell them to tap the "Share my number" button below this message.',
+    '- Never ask them to type the number: the button shares it safely.',
+    '- Ask at most once in this conversation. If they decline or ignore it, do not ask again — keep helping.',
+  ].join('\n')
+}
+
+/** This reply asks for the customer's number (not just mentions one). */
+export function asksForNumberIn(text: string): boolean {
+  return ASKED_FOR_NUMBER.test(text) && IS_A_REQUEST.test(text)
+}
+
+/** The "Share my number" button goes with this reply: Telegram, no number
+ *  on file, the ask was allowed this turn, and the reply actually asks. */
+export function shareButtonWanted(args: { channel: string | null | undefined; noNumber: boolean; numberAsk: boolean; reply: string }): boolean {
+  return args.channel === 'telegram' && args.noNumber && args.numberAsk && asksForNumberIn(args.reply)
+}
+
 export function socialReachInstruction(channel: string, whatsappLink: string | null, opts: { ask: boolean } = { ask: true }): string {
   const where = SOCIAL_LABEL[channel] ?? 'social media'
   if (!opts.ask) {

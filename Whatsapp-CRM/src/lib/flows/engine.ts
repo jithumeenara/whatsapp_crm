@@ -2202,6 +2202,8 @@ async function advanceFromNodeKey(
             conversationId: run.conversation_id!,
             contactId: run.contact_id!,
             text: reply,
+            // Telegram: the reply asks for their number — Telegram's own share button.
+            askForNumber: turn.offerShareNumber,
           });
           explain(whatsapp_message_id);
           await logEvent(run.id, "message_sent", node.node_key, {

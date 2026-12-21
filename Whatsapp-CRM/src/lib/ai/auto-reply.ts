@@ -995,6 +995,8 @@ async function runAutoReply(args: AutoReplyArgs): Promise<AutoReplyOutcome> {
       conversationId: args.conversationId,
       contactId: args.contactId,
       text: reply,
+      // Telegram: the reply asks for their number — Telegram's own share button.
+      askForNumber: turn.offerShareNumber,
     })
     await markAsAssistantReply(sent.whatsapp_message_id)
     explain(sent.whatsapp_message_id)

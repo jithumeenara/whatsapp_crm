@@ -41,6 +41,8 @@ interface SendTextEngineArgs {
   conversationId: string
   contactId: string
   text: string
+  /** Telegram only: attach the "Share my number" button (ignored elsewhere). */
+  askForNumber?: boolean
 }
 
 interface SendMediaEngineArgs {
@@ -395,7 +397,7 @@ async function websiteSend(
 
 async function telegramSend(
   args: { accountId: string; conversationId: string },
-  content: { text: string; buttons?: Array<{ id: string; title: string }>; media?: { url: string; mimeType?: string | null; filename?: string | null } | null; contentType?: string; link?: { label: string; url: string } | null },
+  content: { text: string; buttons?: Array<{ id: string; title: string }>; media?: { url: string; mimeType?: string | null; filename?: string | null } | null; contentType?: string; link?: { label: string; url: string } | null; askForNumber?: boolean },
 ): Promise<{ whatsapp_message_id: string }> {
   const { sendToTelegram } = await import('@/lib/telegram/outbound')
   const row = await sendToTelegram({ accountId: args.accountId, conversationId: args.conversationId, senderType: 'bot', ...content })
@@ -469,7 +471,7 @@ export async function engineSendText(
   if (channel === 'rcs') return engineSendTextRcs(args)
   if (channel === 'email') return engineSendTextEmail(args)
   if (channel === 'website') return websiteSend(args, { text: args.text })
-  if (channel === 'telegram') return telegramSend(args, { text: args.text })
+  if (channel === 'telegram') return telegramSend(args, { text: args.text, askForNumber: args.askForNumber })
 
   // Safety net: if channel is NULL, check if contact phone looks like an IGSID
   // (pure numeric, no '+' prefix — won't collide with valid E.164 numbers)
