@@ -125,7 +125,13 @@ export interface PromptSources {
   /** The zone those dates are in — IANA, e.g. "Asia/Kolkata". */
   timezone: string
   customerContext: string
+  /** The business's tool rules (forms, chatbots, searchable tables): the
+   *  same for every customer, so part of the shared, cacheable opening. */
   toolInstruction: string
+  /** This customer's own reach line (anonymous visitor / Telegram without a
+   *  number; the WhatsApp link carries a one-time code for this contact).
+   *  Per customer, so it goes after the shared opening. */
+  toolReach?: string
   /** The account's accuracy rules (accuracy-rules.ts). */
   accuracyRules: AccuracyRules
   /** The language the customer chose (contacts.preferred_language —
@@ -232,11 +238,12 @@ export async function loadPromptSources(args: {
   return {
     companyBlock: formatCompanyBlock(companyProfile, 'customer') || '',
     customerContext,
-    toolInstruction: args.anonymousVisitor && toolInstruction
-      ? `${toolInstruction}\n\n${anonymousInstruction(args.currentChannel, whatsappLink, { ask: args.numberAsk ?? true })}`
+    toolInstruction,
+    toolReach: args.anonymousVisitor && toolInstruction
+      ? anonymousInstruction(args.currentChannel, whatsappLink, { ask: args.numberAsk ?? true })
       : args.telegramNoNumber
-        ? [toolInstruction, telegramReachInstruction({ ask: args.numberAsk ?? true })].filter(Boolean).join('\n\n')
-        : toolInstruction,
+        ? telegramReachInstruction({ ask: args.numberAsk ?? true })
+        : '',
     nowBlock: [nowBlock, teamBlock, hoursBlock].filter(Boolean).join('\n\n'),
     closedUntil: hoursState?.closedRestOfToday ? hoursState.next ?? 'the next working day' : null,
     timezone,
@@ -302,7 +309,7 @@ export async function buildCustomerSystemPrompt(args: {
   const stylePromise = replyFormatFor(args.accountId).catch(() => DEFAULT_REPLY_FORMAT)
   const knowledgeBlock = formatKnowledgeBlock(args.selected)
 
-  const { companyBlock, customerContext, toolInstruction, nowBlock, timezone, accuracyRules, preferredLanguage, playbook, closedUntil } = await (args.sources ??
+  const { companyBlock, customerContext, toolInstruction, toolReach, nowBlock, timezone, accuracyRules, preferredLanguage, playbook, closedUntil } = await (args.sources ??
     loadPromptSources({
       aiConfig,
       accountId: args.accountId,
@@ -356,12 +363,23 @@ ${args.numberPersona.trim().slice(0, 1000)}` : ''
   // Its own earlier replies are not a source (see list-grounding.ts,
   // which also checks the reply's list in code).
   stable.push(GROUNDING_RULES)
-  // Names first, details on request (list-grounding.ts).
-  if (knowledgeBlock) stable.push(LONG_LIST_RULES)
+  // Names first, details on request (list-grounding.ts). Only when knowledge
+  // was found, so it goes with this message's parts: added to `stable` it made
+  // a message with knowledge and one without part ways mid-opening.
+  if (knowledgeBlock) parts.push(LONG_LIST_RULES)
 
   // The business's own rules: prices, promises, regulated topics,
   // phrases it never uses. Checked again in code on the reply.
   stable.push(accuracyPromptBlock(accuracyRules ?? DEFAULT_ACCURACY_RULES))
+
+  // The business's tool rules - its forms, chatbots and searchable tables -
+  // are the same for every customer, and usually the longest block here, so
+  // they belong in the shared opening. Built per account rather than pinned:
+  // the registration half only applies to a business that opened a form, and
+  // telling every other assistant how to take a registration is how one gets
+  // offered where none exists. A line for this one customer (toolReach) goes
+  // with this message's parts below.
+  if (toolInstruction) stable.push(toolInstruction)
 
   // Prompt-level guidance, not code-enforced — a model can ignore an
   // instruction. The validator below is the part that cannot be ignored.
@@ -467,11 +485,8 @@ ${args.numberPersona.trim().slice(0, 1000)}` : ''
     parts.push(buildLanguageBlock(args.customerMessage, preferredLanguage))
   }
 
-  // Built per account rather than pinned: the registration half of
-  // this instruction only applies to a business that has actually
-  // opened a form, and telling every other assistant how to take a
-  // registration is how one gets offered where none exists.
-  if (toolInstruction) parts.push(toolInstruction)
+  // How to reach this customer (anonymous visitor / Telegram without a number).
+  if (toolReach) parts.push(toolReach)
 
   stable.push(TEAM_MEMBER_RULE)
   // No "a colleague will contact you" tacked onto an answer (reply-rules.ts).

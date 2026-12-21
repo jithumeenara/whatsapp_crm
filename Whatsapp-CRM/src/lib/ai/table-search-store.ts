@@ -58,6 +58,9 @@ export async function loadSearchableTables(accountId: string): Promise<LoadedTab
   if (entries.length > 0) {
     const tables = await prisma.dataTable.findMany({
       where: { account_id: accountId, id: { in: entries.map((e) => e.tableId) } },
+      // A fixed order: these tables are described in the shared, cacheable
+      // opening of the prompt, which must be byte-identical between requests.
+      orderBy: [{ name: 'asc' }, { id: 'asc' }],
       select: {
         id: true,
         name: true,
