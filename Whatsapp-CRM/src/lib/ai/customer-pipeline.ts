@@ -639,8 +639,14 @@ export function decideTurn(args: {
   validation: ValidationResult | null
   modelAskedForHuman: boolean
   reply: string
+  /** A chatbot took over and already messaged the customer. */
+  handedToChatbot?: boolean
 }): TurnDecision {
   if (args.validation && !args.validation.ok) return { action: 'handoff', reason: 'unsupported_details' }
+  // Nothing left to send (for example a tool call written as text and
+  // stripped, action-tokens.ts): a person takes over rather than the
+  // customer getting silence or an empty message.
+  if (!args.handedToChatbot && !args.reply.trim()) return { action: 'handoff', reason: 'generation_failed', error: 'The assistant produced no text to send.' }
   if (args.modelAskedForHuman) {
     // Short enough to be a bare acknowledgement rather than an answer:
     // nothing worth sending, so this is a real handoff.
@@ -1200,7 +1206,7 @@ export async function runCustomerTurn(args: {
   })
 
   return {
-    decision: decideTurn({ validation, modelAskedForHuman, reply }),
+    decision: decideTurn({ validation, modelAskedForHuman, reply, handedToChatbot: generated.handedToChatbot }),
     reply,
     confidence,
     effectiveConfidence,

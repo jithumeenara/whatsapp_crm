@@ -29,11 +29,14 @@ export const UPCOMING_RULES = [
 ].join('\n')
 
 /** The thread was handed to a person and nobody has taken it yet: answer
- *  what was asked, confirm a colleague will be in touch, open nothing new. */
+ *  what was asked, open nothing new. The promise was made at the handover;
+ *  saying it again on every reply (Hospital, 2026-12-20) reads like a
+ *  broken bot and pages the team each time (promise-person.ts). */
 export const AWAITING_HUMAN_RULES = [
-  'IMPORTANT — this conversation has already been passed to a colleague, and the customer has been told somebody will contact them.',
-  'If they ask a question that the reference material answers, answer exactly that question, briefly, then add one short line that a colleague will be in touch.',
-  'Otherwise acknowledge what they said, briefly, and confirm that a colleague will be in touch. If they have given information — a phone number, a time, a detail about themselves — say it has been noted and passed on.',
+  'IMPORTANT — this conversation has already been passed to a colleague, and the customer has already been told that a colleague will be in touch.',
+  'Do not repeat that promise. Say it again only if they ask when or whether someone will contact them, or ask for something only a colleague can do.',
+  'If they ask a question that the reference material answers, answer exactly that question, briefly, and stop there.',
+  'Otherwise acknowledge what they said, briefly. If they have given information — a phone number, a time, a detail about themselves — say it has been noted and passed on.',
   'Do NOT ask a question. Do NOT introduce a new topic. Do NOT offer or suggest any service, product, course or programme they did not ask about, even if it seems relevant to what they wrote.',
 ].join(' ')
 

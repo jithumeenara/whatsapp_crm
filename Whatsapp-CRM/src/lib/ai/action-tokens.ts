@@ -61,6 +61,34 @@ const ACTION_TOKEN = /[[{<]{1,2}\s*ACTION\s*[:=]\s*([A-Z0-9_ -]+?)\s*[\]}>]{1,2}
  */
 const CITATION_ARTIFACT = /\[\s*cite(?:_start|_end|ation)?\s*[:\s][^\]]*\]|\[\s*cite(?:_start|_end)\s*\]/gi
 
+/**
+ * A tool call the model wrote as text instead of making it (SP Fort
+ * Hospital, 2026-12-20): "default_api:search_records{filters:[...]}"
+ * reached an angry customer. Gemini also writes "print(default_api.x(...))"
+ * and ```tool_code blocks. Never customer text.
+ *
+ * Accepted false positives: a line that really mentions "default_api.x"
+ * is dropped, and an unclosed ```tool_code fence drops the rest of the
+ * reply. Both are far rarer than the leak and safer than sending it.
+ */
+const TOOL_CODE_BLOCK = /```\s*tool_code[\s\S]*?(?:```|$)/gi
+const DEFAULT_API_LINE = /^.*\bdefault_api\s*[.:]\s*\w+.*$/gim
+// A whole line that is only a call: "search_records{table:Doctors}",
+// "call:book_appointment{...}". Tool names always have an underscore.
+const BARE_CALL_LINE = /^[ \t]*(?:call:[ \t]*)?[a-z][a-z0-9]*(?:_[a-z0-9]+)+[ \t]*\{.*\}[ \t]*$/gim
+
+export function looksLikeLeakedToolCall(text: string): boolean {
+  const t = text || ''
+  BARE_CALL_LINE.lastIndex = 0
+  const bare = BARE_CALL_LINE.test(t)
+  BARE_CALL_LINE.lastIndex = 0
+  return bare || /\bdefault_api\s*[.:]\s*\w+|```\s*tool_code/i.test(t)
+}
+
+export function stripLeakedToolCalls(text: string): string {
+  return (text || '').replace(TOOL_CODE_BLOCK, '').replace(DEFAULT_API_LINE, '').replace(BARE_CALL_LINE, '').replace(/\n{3,}/g, '\n\n').trim()
+}
+
 export function scanActionTokens(text: string): ActionScan {
   const rawTokens: string[] = []
   const actions: DetectedAction[] = []
@@ -72,7 +100,7 @@ export function scanActionTokens(text: string): ActionScan {
     return ''
   })
 
-  cleaned = cleaned.replace(CITATION_ARTIFACT, '')
+  cleaned = stripLeakedToolCalls(cleaned.replace(CITATION_ARTIFACT, ''))
 
   // Removing a token from the end usually leaves a trailing blank line,
   // and removing an inline one leaves a double space.

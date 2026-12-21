@@ -11,6 +11,7 @@ import { toast } from 'sonner';
 import { Gauge } from 'lucide-react';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { apiFetch, errorText } from '@/lib/api-fetch';
+import { MEMORY_MODE_CHANGED } from './memory-setting';
 
 type Mode = 'off' | 'observe' | 'act';
 type State = { mode: Mode; memoryOn: boolean; ready: boolean };
@@ -39,6 +40,13 @@ export function TemperatureSetting() {
   }, []);
 
   useEffect(() => { void load(); }, [load]);
+  // Memory switched on or off in the card above: "Switch on Conversation
+  // memory first" must not stay until the page is reloaded.
+  useEffect(() => {
+    const again = () => { void load(); };
+    window.addEventListener(MEMORY_MODE_CHANGED, again);
+    return () => window.removeEventListener(MEMORY_MODE_CHANGED, again);
+  }, [load]);
 
   async function change(mode: Mode) {
     if (saving || !state || mode === state.mode) return;

@@ -22,6 +22,7 @@
  */
 
 import { GoogleGenerativeAI, type Content } from '@/lib/ai/genai'
+import { looksLikeLeakedToolCall, stripLeakedToolCalls } from './action-tokens'
 import {
   generateAiReplyWithFallback,
   getProviderKeys,
@@ -149,6 +150,15 @@ export async function generateCustomerReply(args: {
       totalTokens: (plain.usage?.totalTokens ?? 0) + spent.inputTokens + spent.outputTokens,
     }
     return { ...plain, usage, ...found }
+  }
+}
+
+/** The reply text for the leak check only; text() throws on a safety block. */
+function textOf(result: { response: { text?: () => string | undefined } }): string {
+  try {
+    return result.response.text?.() ?? ''
+  } catch {
+    return ''
   }
 }
 
@@ -285,9 +295,24 @@ async function runToolLoop(ran: ToolRun, args: {
   let result = await generate(contents)
   addUsage(result.response.usageMetadata)
 
+  // A call written as text (action-tokens.ts) is sent back once.
+  let nudged = false
   for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
     const calls = result.response.functionCalls()
-    if (!calls || calls.length === 0) break
+    if (!calls || calls.length === 0) {
+      const said = textOf(result)
+      const turn = result.response.candidates?.[0]?.content
+      if (nudged || !turn || !looksLikeLeakedToolCall(said)) break
+      nudged = true
+      contents.push(turn)
+      contents.push({
+        role: 'user',
+        parts: [{ text: 'SYSTEM NOTE: your last message wrote a tool call as text, and the customer must never see that. If you need a look-up, make it as a real function call. Otherwise write only the reply to the customer.' }],
+      })
+      result = await generate(contents)
+      addUsage(result.response.usageMetadata)
+      continue
+    }
 
     // Verbatim, not rebuilt from `calls` — see this file's header for
     // why (thought signatures).
@@ -347,7 +372,8 @@ async function runToolLoop(ran: ToolRun, args: {
   const finishReason = result.response.candidates?.[0]?.finishReason
 
   return {
-    reply: result.response.text() ?? '',
+    // text() itself here: a safety block still throws into the fallback.
+    reply: stripLeakedToolCalls(result.response.text() ?? ''),
     usedProvider: 'gemini',
     usedFallback: false,
     usedModel: args.model,

@@ -22,6 +22,9 @@ const OPTIONS: Array<{ value: Mode; label: string; hint: string }> = [
   { value: 'act', label: 'Use in replies', hint: 'The assistant reads the notes and never asks for the same detail twice.' },
 ];
 
+/** Fired after the memory mode is saved. */
+export const MEMORY_MODE_CHANGED = 'ai-memory-mode-changed';
+
 export function MemorySetting() {
   const [state, setState] = useState<State | null>(null);
   const [saving, setSaving] = useState(false);
@@ -47,6 +50,9 @@ export function MemorySetting() {
         body: JSON.stringify({ mode }),
       });
       setState((await res.json()) as State);
+      // Lead temperature and Next step read whether memory is on; tell them
+      // to look again rather than keep the value from when the page opened.
+      window.dispatchEvent(new Event(MEMORY_MODE_CHANGED));
       toast.success(mode === 'off' ? 'Conversation memory turned off' : mode === 'observe' ? 'Conversation memory: observing' : 'Conversation memory in use');
     } catch (err) {
       console.error('[memory-setting] save failed:', err);

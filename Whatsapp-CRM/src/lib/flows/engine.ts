@@ -2502,6 +2502,12 @@ async function advanceFromNodeKey(
           }
         }
 
+        // Nothing left to send (a tool call written as text and stripped,
+        // action-tokens.ts): the catch below hands over to a person.
+        if (!reply.trim() && !aiResult.handedToChatbot) {
+          throw new Error("The assistant produced no text to send.");
+        }
+
         // Answer a voice note with a voice note.
         //
         // Best-effort by design: if speech synthesis fails for any
