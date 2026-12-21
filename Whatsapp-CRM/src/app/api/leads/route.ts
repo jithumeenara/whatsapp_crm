@@ -217,10 +217,21 @@ export async function GET(req: NextRequest) {
 
     // Best score first: the same filters pick the leads (newest 5,000 at most),
     // the stored score orders them, then the page is loaded in that order.
+    // Agents never get hidden leads, so they are left out of the ordering too (no short pages).
+    // score_sort tells the screen what happened: 'on', 'capped' (only the newest 5,000 were ordered)
+    // or 'unavailable' (newest first instead).
     let scorePage: string[] | null = null
+    let scoreSort: 'on' | 'capped' | 'unavailable' | undefined
     if (sortByScore && scoresOn) {
-      const matching = await prisma.lead.findMany({ where, orderBy: { created_at: 'desc' }, take: SORT_CAP, select: { id: true } })
-      scorePage = await pageByScore(ctx.accountId, matching.map((m) => m.id), page * limit, limit)
+      const matching = await prisma.lead.findMany({
+        where: isPrivileged ? where : { ...where, is_hidden: false },
+        orderBy: { created_at: 'desc' },
+        take: SORT_CAP + 1,
+        select: { id: true },
+      })
+      const capped = matching.length > SORT_CAP
+      scorePage = await pageByScore(ctx.accountId, matching.slice(0, SORT_CAP).map((m) => m.id), page * limit, limit)
+      scoreSort = scorePage === null ? 'unavailable' : capped ? 'capped' : 'on'
     }
 
     const [leads, total] = await Promise.all([
@@ -286,7 +297,9 @@ export async function GET(req: NextRequest) {
       ? withReturning.map((l) => (points.has(l.id) ? { ...l, score_points: points.get(l.id) } : l))
       : withReturning
 
-    return NextResponse.json(withCallablePhones({ leads: withPoints, total, scores_on: scoresOn }))
+    // Past the cap, "Load more" can only reach the ordered leads, so the count says so.
+    const shownTotal = scoreSort === 'capped' ? Math.min(total, SORT_CAP) : total
+    return NextResponse.json(withCallablePhones({ leads: withPoints, total: shownTotal, scores_on: scoresOn, ...(scoreSort ? { score_sort: scoreSort } : {}) }))
   } catch (err) {
     return toErrorResponse(err)
   }

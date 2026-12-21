@@ -25,6 +25,7 @@ import { capabilitiesOf, normalizeMode } from './modes'
 import { buildDeps, gatherFacts, LEAD_SELECT } from './deps'
 import { runLead } from './run'
 import { claimAction, getAgentSettings } from './store'
+import { refreshAccountPoints } from '@/lib/leads/lead-points-store'
 
 export const ACCOUNTS_PER_RUN = 20
 export const LEADS_PER_ACCOUNT = 25
@@ -113,7 +114,6 @@ export async function sweepAccount(accountId: string, now: Date, started = Date.
   // Step 2: the 0-100 score for the leads list, and one "going quiet" alert per silence
   // (sent only inside working hours). Arithmetic only, no AI.
   if (Date.now() - started <= RUN_BUDGET_MS) {
-    const { refreshAccountPoints } = await import('@/lib/leads/lead-points-store')
     const r = await refreshAccountPoints({ accountId, now, tz, teamOpen })
     actions += r.warned
   }

@@ -41,12 +41,17 @@ interface LeadScoreRow {
   contact_id: string | null
   assigned_to: string | null
   score_history: unknown
+  /** When the sweep last scored it; null = never (first run on this lead). */
+  score_at?: Date | null
 }
 
 type StageFacts = { stage: Stage; signals: Signal[] }
 
-/** The newest chat reading per contact, among this account's conversations. */
-async function stagesFor(accountId: string, contactIds: string[]): Promise<Map<string, StageFacts>> {
+/** A chat reading older than this says little about today, so it no longer counts. */
+export const READING_MAX_AGE_MS = 30 * 86_400_000
+
+/** The newest chat reading per contact, among this account's conversations; old readings are left out. */
+async function stagesFor(accountId: string, contactIds: string[], now: Date): Promise<Map<string, StageFacts>> {
   const out = new Map<string, StageFacts>()
   if (!contactIds.length) return out
   try {
@@ -61,7 +66,10 @@ async function stagesFor(accountId: string, contactIds: string[]): Promise<Map<s
     `)
     for (const r of rows) {
       const reading = readStoredStage(r.stage)
-      if (reading) out.set(r.contact_id, { stage: reading.stage, signals: reading.signals })
+      if (!reading) continue
+      const at = Date.parse(reading.at)
+      if (!Number.isFinite(at) || now.getTime() - at > READING_MAX_AGE_MS) continue
+      out.set(r.contact_id, { stage: reading.stage, signals: reading.signals })
     }
   } catch (err) {
     // No chat readings (S5 never switched on, or an older server): the score works without them.
@@ -100,7 +108,10 @@ function inputOf(row: LeadScoreRow, ladder: string[], stage: StageFacts | undefi
 
 const SELECT_COLUMNS = Prisma.sql`
   id, title, status, score, lead_quality, call_outcome, ai_verdict, last_customer_at,
-  converted_at, lost_at, contact_id, assigned_to, score_history`
+  converted_at, lost_at, contact_id, assigned_to, score_history, score_at`
+
+/** Leads that never carry a score. Used both when clearing and when reading, so a stale value is never shown or sorted. */
+const NOT_SCORED = Prisma.sql`status = 'closed' OR converted_at IS NOT NULL OR lost_at IS NOT NULL OR is_hidden = true OR ai_suggested = true`
 
 let refreshWarned = false
 
@@ -120,11 +131,11 @@ export async function refreshAccountPoints(args: {
   const { accountId, now, tz, teamOpen } = args
   const result: RefreshResult = { scored: 0, warned: 0 }
   try {
-    // Closed, won and lost leads carry no score (so they never sort to the top).
+    // Closed, won, lost, hidden and not-yet-accepted leads carry no score (so they never sort to the top).
     await prisma.$executeRaw(Prisma.sql`
       UPDATE leads SET score_points = NULL, score_reasons = NULL
       WHERE account_id = ${accountId}::uuid AND score_points IS NOT NULL
-        AND (status = 'closed' OR converted_at IS NOT NULL OR lost_at IS NOT NULL)
+        AND (${NOT_SCORED})
     `)
     const stale = new Date(now.getTime() - REFRESH_EVERY_MS)
     const rows = await prisma.$queryRaw<LeadScoreRow[]>(Prisma.sql`
@@ -140,7 +151,7 @@ export async function refreshAccountPoints(args: {
 
     const ladder = await scoreOptions(accountId)
     const contactIds = [...new Set(rows.map((r) => r.contact_id).filter((v): v is string => !!v))]
-    const [stages, overdue] = await Promise.all([stagesFor(accountId, contactIds), overdueFor(accountId, rows.map((r) => r.id), now)])
+    const [stages, overdue] = await Promise.all([stagesFor(accountId, contactIds, now), overdueFor(accountId, rows.map((r) => r.id), now)])
     const day = dayKey(now, tz)
 
     for (const row of rows) {
@@ -156,7 +167,8 @@ export async function refreshAccountPoints(args: {
         WHERE id = ${row.id}::uuid AND account_id = ${accountId}::uuid
       `)
       result.scored++
-      if (teamOpen && row.assigned_to && row.last_customer_at) {
+      // Never on the first scoring of a lead: switching this on must not flood owners with every old silence.
+      if (teamOpen && row.score_at && row.assigned_to && row.last_customer_at) {
         if (await warnGoingCold(accountId, row, pts, now)) result.warned++
       }
     }
@@ -203,7 +215,7 @@ export async function pageByScore(accountId: string, ids: string[], offset: numb
       SELECT id FROM leads
       WHERE account_id = ${accountId}::uuid
         AND id IN (${Prisma.join(ids.map((id) => Prisma.sql`${id}::uuid`))})
-      ORDER BY score_points DESC NULLS LAST, created_at DESC
+      ORDER BY (CASE WHEN ${NOT_SCORED} THEN NULL ELSE score_points END) DESC NULLS LAST, created_at DESC, id
       OFFSET ${Math.max(0, offset)} LIMIT ${Math.max(1, Math.min(limit, 100))}
     `)
     return rows.map((r) => r.id)
@@ -223,6 +235,7 @@ export async function storedPoints(accountId: string, ids: string[]): Promise<Ma
       WHERE account_id = ${accountId}::uuid
         AND id IN (${Prisma.join(ids.map((id) => Prisma.sql`${id}::uuid`))})
         AND score_points IS NOT NULL
+        AND NOT (${NOT_SCORED})
     `)
     for (const r of rows) if (typeof r.score_points === 'number') out.set(r.id, r.score_points)
   } catch {
@@ -261,7 +274,7 @@ export async function livePoints(accountId: string, leadId: string, now: Date, t
   const row: LeadScoreRow = { ...base, score_history: history }
   const [ladder, stages, overdue] = await Promise.all([
     scoreOptions(accountId),
-    base.contact_id ? stagesFor(accountId, [base.contact_id]) : Promise.resolve(new Map<string, StageFacts>()),
+    base.contact_id ? stagesFor(accountId, [base.contact_id], now) : Promise.resolve(new Map<string, StageFacts>()),
     overdueFor(accountId, [leadId], now),
   ])
   const pts = leadPoints(inputOf(row, ladder, base.contact_id ? stages.get(base.contact_id) : undefined, overdue.get(leadId) ?? 0), now)

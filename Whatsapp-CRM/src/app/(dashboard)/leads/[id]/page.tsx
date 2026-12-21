@@ -999,7 +999,7 @@ export default function LeadDetailPage() {
           <LeadAgentCard leadId={id} />
 
           {/* The Lead AI 0-100 score and why (step 2); nothing while the agent is off. */}
-          <LeadScoreCard leadId={id} refreshKey={`${lead.score}|${lead.status}|${lead.lead_quality ?? ""}|${lead.call_outcome ?? ""}`} />
+          <LeadScoreCard key={id} leadId={id} refreshKey={`${lead.score}|${lead.status}|${lead.lead_quality ?? ""}|${lead.call_outcome ?? ""}|${lead.updated_at}`} />
 
           {/* How far along the customer is, and why (lead temperature, S5). */}
           <LeadAiReadingCard leadId={id} refreshKey={lead.score} />

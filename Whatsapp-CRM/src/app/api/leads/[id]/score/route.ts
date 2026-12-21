@@ -28,8 +28,9 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
     const { id } = await params
     if (!UUID_RE.test(id)) return NextResponse.json({ error: 'Lead not found.' }, { status: 404 })
 
-    const lead = await prisma.lead.findFirst({ where: { id, account_id: ctx.accountId }, select: { assigned_to: true } })
-    if (!lead) return NextResponse.json({ error: 'Lead not found.' }, { status: 404 })
+    const lead = await prisma.lead.findFirst({ where: { id, account_id: ctx.accountId }, select: { assigned_to: true, is_hidden: true } })
+    // A lead hidden from agents stays hidden here too.
+    if (!lead || (lead.is_hidden && !canViewAllLeads(ctx.role))) return NextResponse.json({ error: 'Lead not found.' }, { status: 404 })
     if (!canViewAllLeads(ctx.role) && lead.assigned_to && lead.assigned_to !== ctx.userId) {
       return NextResponse.json({ error: 'This lead belongs to somebody else.' }, { status: 403 })
     }

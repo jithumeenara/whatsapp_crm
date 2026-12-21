@@ -53,6 +53,8 @@ function lead(over: Row = {}): Row {
   return {
     id: 'l1', title: 'Ravi - car loan', status: 'visited', score: 'Hot', lead_quality: null, call_outcome: null, ai_verdict: null,
     last_customer_at: daysAgo(1), converted_at: null, lost_at: null, contact_id: 'c1', assigned_to: 'u1', score_history: null,
+    // Scored on an earlier pass (the usual case); the first-run test sets null.
+    score_at: daysAgo(1),
     ...over,
   }
 }
@@ -98,8 +100,26 @@ describe('refreshAccountPoints', () => {
     expect(updates()[0].values[0]).toBe(40) // 80 - 25 - 15
   })
 
-  it('a good lead quiet for 10 days: one alert to its owner, with a dedupe key per silence', async () => {
-    h.rows = [lead({ last_customer_at: daysAgo(10) })]
+  it('the first time a workspace is scored, quiet leads are scored but nobody is flooded with alerts', async () => {
+    h.rows = [lead({ last_customer_at: daysAgo(10), score_at: null }), lead({ id: 'l2', last_customer_at: daysAgo(12), score_at: null })]
+    const r = await refreshAccountPoints({ accountId: ACC, now: NOW, tz: 'Asia/Kolkata', teamOpen: true })
+    expect(r.scored).toBe(2)
+    expect(h.notify).toHaveLength(0)
+  })
+
+  it('a chat reading older than 30 days no longer counts', async () => {
+    h.stages = [{ contact_id: 'c1', stage: { stage: 'not_interested', reason: 'r', evidence: ['no thanks'], signals: ['said_no'], proposed: null, at: daysAgo(31).toISOString() } }]
+    await refreshAccountPoints({ accountId: ACC, now: NOW, tz: 'Asia/Kolkata', teamOpen: true })
+    expect(updates()[0].values[0]).toBe(80)
+  })
+
+  it('hidden and not-yet-accepted leads lose a stored score too, not only closed ones', async () => {
+    await refreshAccountPoints({ accountId: ACC, now: NOW, tz: 'Asia/Kolkata', teamOpen: true })
+    expect(h.executed[0].sql).toMatch(/is_hidden = true OR ai_suggested = true/)
+  })
+
+  it('a good lead quiet for 10 days, already scored before: one alert to its owner, with a dedupe key per silence', async () => {
+    h.rows = [lead({ last_customer_at: daysAgo(10), score_at: daysAgo(1) })]
     await refreshAccountPoints({ accountId: ACC, now: NOW, tz: 'Asia/Kolkata', teamOpen: true })
     expect(h.notify).toHaveLength(1)
     expect(h.notify[0]).toMatchObject({
@@ -136,7 +156,7 @@ describe('list helpers', () => {
   it('pageByScore orders only the given ids of this account, page size capped at 100', async () => {
     await pageByScore(ACC, ['l1', 'l2'], 0, 1000)
     const q = h.queried[0]
-    expect(q.sql).toMatch(/ORDER BY score_points DESC NULLS LAST, created_at DESC/)
+    expect(q.sql).toMatch(/ORDER BY \(CASE WHEN [\s\S]*is_hidden = true[\s\S]*THEN NULL ELSE score_points END\) DESC NULLS LAST, created_at DESC, id/)
     expect(q.values).toEqual([ACC, 'l1', 'l2', 0, 100])
   })
 

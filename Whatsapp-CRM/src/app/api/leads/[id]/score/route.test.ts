@@ -9,7 +9,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const h = vi.hoisted(() => ({
   role: 'owner' as string,
   userId: 'me',
-  lead: { assigned_to: 'me' } as { assigned_to: string | null } | null,
+  lead: { assigned_to: 'me' } as { assigned_to: string | null; is_hidden?: boolean } | null,
   mode: 'assist',
   findArgs: [] as unknown[],
   liveArgs: [] as unknown[],
@@ -83,6 +83,15 @@ describe('GET /api/leads/[id]/score', () => {
     h.lead = { assigned_to: null }
     expect((await get()).status).toBe(200)
     h.lead = { assigned_to: 'me' }
+    expect((await get()).status).toBe(200)
+  })
+
+  it('a lead hidden from agents is 404 for an agent; a supervisor still sees it', async () => {
+    h.role = 'agent'
+    h.lead = { assigned_to: 'me', is_hidden: true }
+    expect((await get()).status).toBe(404)
+    expect(h.liveArgs).toHaveLength(0)
+    h.role = 'supervisor'
     expect((await get()).status).toBe(200)
   })
 

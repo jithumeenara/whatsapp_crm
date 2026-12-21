@@ -1260,6 +1260,7 @@ function LeadsV2() {
   const [aiLeadEnabled, setAiLeadEnabled] = useState(false)
   // Lead AI step 2: the 0-100 score, sortable only while the agent is on (the list says so).
   const [scoresOn, setScoresOn] = useState(false)
+  const [scoreSortNote, setScoreSortNote] = useState<"capped" | "unavailable" | null>(null)
   const [sortByScore, setSortByScore] = useState(() => searchParams.get("sort") === "score")
   const [scoringMode, setScoringMode] = useState("score")
   const [scoreOptions, setScoreOptions] = useState<{ icon: string; label: string }[]>([
@@ -1364,6 +1365,7 @@ function LeadsV2() {
         setPage(0)
         setTotal(typeof lr?.total === "number" ? lr.total : list.length)
         setScoresOn(lr?.scores_on === true)
+        setScoreSortNote(lr?.score_sort === "capped" || lr?.score_sort === "unavailable" ? lr.score_sort : null)
         setTags(Array.isArray(tr?.tags) ? tr.tags : [])
         if (Array.isArray(sr?.districts)) {
           setDistricts((sr.districts as unknown[]).map((d) => (typeof d === "string" ? d : (d as { label?: string })?.label ?? "")).filter(Boolean))
@@ -1876,6 +1878,11 @@ function LeadsV2() {
                 <option value="">Newest first</option>
                 <option value="score">Best score first</option>
               </select>
+            )}
+            {scoresOn && sortByScore && scoreSortNote && (
+              <span className="shrink-0 text-[11px] text-slate-500" role="status">
+                {scoreSortNote === "capped" ? "Ordered among the newest 5,000 leads" : "Score order not ready yet, showing newest first"}
+              </span>
             )}
 
             {(districts.length > 0 || districtFilter) && (
