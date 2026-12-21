@@ -531,6 +531,8 @@ export default function ContactsV2() {
               type="button"
               onClick={() => { setPage(0); setShowArchived((v) => !v) }}
               aria-pressed={showArchived}
+              aria-label={showArchived ? "Showing archived" : "Archived"}
+              title={showArchived ? "Showing archived" : "Archived"}
               className={`flex items-center gap-1.5 rounded-lg border px-3 py-2 text-[13px] font-medium shadow-sm transition-colors ${showArchived ? "border-primary bg-primary/10 text-primary" : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"}`}
             >
               <Archive className="h-3.5 w-3.5" aria-hidden />
