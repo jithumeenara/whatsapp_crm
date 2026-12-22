@@ -18,7 +18,8 @@
  *  - each message is looked at once per mode (lead_agent_actions); a budget
  *    stop or an AI outage records nothing and ends the pass, so it is tried
  *    again later; an answer that cannot be read, or a message that fails,
- *    only skips that message, and after MAX_TRIES it is logged as skipped,
+ *    only skips that message, and after MAX_TRIES it is logged as skipped
+ *    (an error before the AI answered, such as a database outage, never counts),
  *    so one bad message never blocks the rest;
  *  - the follow-up is written first and logged after, so the log never says
  *    "added" for one that does not exist;
@@ -128,6 +129,7 @@ export async function scanCustomerPromises(
     const words = (m.content_text ?? '').trim() || (m.transcript ?? '').trim()
     if (!hasTimeWord(words)) continue
     // One message failing must not stop the rest.
+    let answered = false
     try {
       let open = openByContact.get(m.contact_id)
       if (open === undefined) {
@@ -139,6 +141,7 @@ export async function scanCustomerPromises(
       const rows = await contextFor(m)
       result.checked++
       const out = await deps.read({ accountId, rows, messageDate: dayText(m.created_at, tz), conversationId: m.conversation_id, now })
+      answered = out.ok
       if (!out.ok) {
         if (out.reason === 'empty') {
           await log(accountId, m, action, 'skipped', 'The message has no words to read.')
@@ -189,7 +192,8 @@ export async function scanCustomerPromises(
       }
     } catch (err) {
       console.error(`[promise-words] message ${m.id} failed:`, err instanceof Error ? err.message : err)
-      if (failedTry(m)) {
+      // Only a message that fails after the AI answered counts: a database outage gives up on nothing.
+      if (answered && failedTry(m)) {
         await log(accountId, m, action, 'skipped', 'Failed twice; given up.').catch((e: unknown) =>
           console.error('[promise-words] give-up not logged:', e instanceof Error ? e.message : e))
       }

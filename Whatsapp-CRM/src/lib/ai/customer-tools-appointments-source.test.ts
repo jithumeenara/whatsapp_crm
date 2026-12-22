@@ -15,6 +15,7 @@ const db = {
   sourced: [] as string[],
   columnMissing: false,
   transient: false,
+  missingCodeOnly: false,
   findArgs: [] as Array<Record<string, unknown>>,
 }
 
@@ -28,6 +29,7 @@ vi.mock('@/lib/db', () => ({
       const text = q.strings.join('?')
       if (/source IS NOT NULL/.test(text)) {
         if (db.columnMissing) throw new Error('column "source" does not exist')
+        if (db.missingCodeOnly) throw Object.assign(new Error('Raw query failed. Code: 42703. Message: kolumne existiert nicht'), { code: 'P2010', meta: { code: '42703' } })
         if (db.transient) throw new Error('Timed out fetching a new connection from the connection pool')
         return db.sourced.map((id) => ({ id }))
       }
@@ -57,6 +59,7 @@ beforeEach(() => {
   db.sourced = ['f-promise']
   db.columnMissing = false
   db.transient = false
+  db.missingCodeOnly = false
   db.findArgs = []
 })
 
@@ -82,6 +85,13 @@ describe('my_appointments', () => {
     expect(JSON.stringify(out)).not.toContain('Customer said')
     expect(out.found).toBe(false)
     expect(String(out.note)).toMatch(/could not be checked/i)
+  })
+
+  it('a missing column reported in another language (error code 42703) still lists everything', async () => {
+    db.missingCodeOnly = true
+    db.rows = [db.rows[0]]
+    const out = (await runCustomerTool('my_appointments', {}, ctx)) as { found: boolean; scheduled: Array<{ what: string }> }
+    expect(out.found).toBe(true)
   })
 
   it('only this customer, this account', async () => {

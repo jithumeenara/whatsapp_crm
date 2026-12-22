@@ -16,6 +16,7 @@ const h = vi.hoisted(() => ({
   inserted: [] as Array<{ values: unknown[] }>,
   insertReturns: [{ id: 'new-f' }] as Array<{ id: string }>,
   insertThrows: false,
+  countThrows: false,
   claims: [] as Array<Record<string, unknown>>,
   claimTaken: false,
   activeMembers: [] as string[],
@@ -33,7 +34,10 @@ vi.mock('@/lib/db', () => ({
         h.inserted.push({ values: q.values })
         return h.insertReturns
       }
-      if (/count\(\*\)/i.test(text)) return [{ n: h.pending }]
+      if (/count\(\*\)/i.test(text)) {
+        if (h.countThrows) throw new Error('connection reset')
+        return [{ n: h.pending }]
+      }
       if (/FROM follow_ups/.test(text)) return h.overlap
       if (/FROM messages m/.test(text)) return h.candidates
       return []
@@ -96,6 +100,7 @@ beforeEach(() => {
   h.inserted = []
   h.insertReturns = [{ id: 'new-f' }]
   h.insertThrows = false
+  h.countThrows = false
   h.claims = []
   h.claimTaken = false
   h.activeMembers = [OWNER, CREATOR]
@@ -261,6 +266,14 @@ describe('customer promises become follow-ups', () => {
     await run('assist')
     await run('assist')
     expect(h.claims).toEqual([expect.objectContaining({ dayKey: 'mThrow', status: 'skipped' })])
+  })
+
+  it('a database outage before the AI answered does not use up tries: nothing is given up on', async () => {
+    h.countThrows = true
+    await run('assist')
+    await run('assist')
+    await run('assist')
+    expect(h.claims).toHaveLength(0)
   })
 
   it('the open-promise count is read once per customer per pass', async () => {

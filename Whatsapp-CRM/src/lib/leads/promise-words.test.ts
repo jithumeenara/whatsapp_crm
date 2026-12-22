@@ -108,6 +108,10 @@ describe('readPromiseAnswer: a real "no" is not the same as an unreadable answer
     }
   })
 
+  it('a title with Dr. or St. written without a space is not taken for a link', () => {
+    expect(readPromiseAnswer(JSON.stringify({ found: true, kind: 'visit', what: 'visit Dr.Rao', date: '2026-12-23', time: null }))).toMatchObject({ status: 'promise' })
+  })
+
   it('found given as a string still counts', () => {
     expect(readPromiseAnswer('{"found":"false"}')).toEqual({ status: 'none' })
     expect(readPromiseAnswer('{"found":"true","kind":"pay","what":"pay","date":"2026-12-23","time":null}')).toMatchObject({ status: 'promise' })

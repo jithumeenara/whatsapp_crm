@@ -295,7 +295,9 @@ const TOOLS: Record<string, CustomerToolImpl> = {
           AND status = 'pending' AND source IS NOT NULL
       `).then((rows) => rows, (err: unknown) => {
         // Only a missing column (migration 243 not applied) means there is nothing to hide.
-        if (/column .*source.* does not exist/i.test(err instanceof Error ? err.message : String(err))) return [] as Array<{ id: string }>
+        const code = (err as { meta?: { code?: string }; code?: string } | null)?.meta?.code ?? (err as { code?: string } | null)?.code
+        const text = err instanceof Error ? err.message : String(err)
+        if (code === '42703' || /42703|column .*source.* does not exist/i.test(text)) return [] as Array<{ id: string }>
         console.error('[my_appointments] tracking check failed:', err instanceof Error ? err.message : err)
         return null
       })

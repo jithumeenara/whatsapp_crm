@@ -103,6 +103,7 @@ export type PromiseAnswer =
   | { status: 'unreadable' }
 
 // Any "name.tld" (Telegram links .co, .xyz, .shop ... too), a scheme, www or an @handle.
+const TITLE_DOT = /\b(dr|mr|mrs|ms|st|sr|fr|rs|smt|sri|prof)\./gi
 const LINK_OR_HANDLE = /https?:|www\.|\b[\w-]+\.[a-z]{2,}\b|@\w/i
 
 /** The AI's answer, telling a real "no" apart from an answer that could not be read. */
@@ -124,7 +125,8 @@ export function readPromiseAnswer(raw: string): PromiseAnswer {
   if (!(PROMISE_KINDS as readonly string[]).includes(kind)) return { status: 'none' }
   const what = typeof o.what === 'string' ? cleanLine(maskPhones(o.what.replace(/\s+/g, ' ')), 100) : ''
   // A link or @handle never goes into a title that staff alerts carry.
-  if (!what || LINK_OR_HANDLE.test(what)) return { status: 'none' }
+  // "Dr.Rao", "St.Mary": a title written without a space is not a link.
+  if (!what || LINK_OR_HANDLE.test(what.replace(TITLE_DOT, '$1 '))) return { status: 'none' }
   const date = typeof o.date === 'string' ? o.date.trim() : ''
   if (!/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(date)) return { status: 'none' }
   // A time it cannot read is dropped; the day still holds (10:00 is used).
