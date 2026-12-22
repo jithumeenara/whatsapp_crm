@@ -68,3 +68,24 @@ export function planLogLine(u: Understanding | null, p: ReplyPlan): string {
   const read = u ? `intent=${u.intent} emotion=${u.emotion} redFlag=${u.redFlag} person=${u.wantsPerson} tables=${u.tables.length}` : 'not-understood'
   return `${read} → ${p.action} (${p.rule})`
 }
+
+// ── Words for staff (Inbox → Sources, Practice box). Client-safe: types only above. ──
+
+export const PLAN_LABEL: Record<ReplyPlanAction, string> = {
+  emergency: 'Treat as an emergency',
+  answer: 'Just answer',
+  answer_and_ask: 'Answer, then ask one thing',
+  offer_step: 'Answer, then offer the next step',
+  offer_person: 'Offer a colleague',
+  calm_and_offer_person: 'Calm them first, then offer a colleague',
+  close: 'Close warmly, push nothing',
+}
+
+export const INTENT_LABEL: Record<string, string> = {
+  question: 'a question',
+  wants_action: 'wants something done',
+  complaint: 'a complaint',
+  small_talk: 'small talk',
+  thanks_or_bye: 'thanks or goodbye',
+  other: 'other',
+}

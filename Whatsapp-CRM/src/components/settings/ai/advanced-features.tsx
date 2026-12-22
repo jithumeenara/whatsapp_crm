@@ -22,6 +22,7 @@ import { RerankSetting } from './rerank-setting';
 import { MemorySetting } from './memory-setting';
 import { StyleChecksSetting } from './style-setting';
 import { FestivalSetting } from './festival-setting';
+import { UnderstandSetting } from './understand-setting';
 import { PlaybookSetting } from './playbook-setting';
 import { TemperatureSetting } from './temperature-setting';
 import { NextStepSetting } from './next-step-setting';
@@ -556,6 +557,9 @@ export function AdvancedFeatures(props: AdvancedFeaturesProps) {
               {/* How far along each customer is, with their words as proof (S5). */}
               <TemperatureSetting />
               <NextStepSetting />
+
+              {/* Rebuild phase 2: read the message, then one plan (Practice first). */}
+              <UnderstandSetting />
 
               {/* One question, the customer's script, no hello mid-chat. */}
               <StyleChecksSetting />

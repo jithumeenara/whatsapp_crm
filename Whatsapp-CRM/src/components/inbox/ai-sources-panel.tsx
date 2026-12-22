@@ -12,8 +12,9 @@
 import { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle, BookOpen, Flag, Check, Building2, ChevronDown, Database, ExternalLink, FileText, Globe, Loader2,
-  MessageSquareQuote, MessagesSquare, ScrollText, Search, Sheet, ShieldCheck, Workflow, X,
+  MessageSquareQuote, MessagesSquare, ScrollText, Search, Sheet, ShieldCheck, Sparkles, Workflow, X,
 } from "lucide-react";
+import { INTENT_LABEL, PLAN_LABEL } from "@/lib/ai/turn-decide";
 import { cn } from "@/lib/utils";
 import { apiFetch, errorText } from "@/lib/api-fetch";
 import { useAuth } from "@/hooks/use-auth";
@@ -40,6 +41,54 @@ interface Meta {
   checked_lines: number;
   unsupported: string[];
   corrected?: string[];
+  /** Rebuild phase 2, Practice (lib/ai/turn-practice.ts). Read defensively: stored JSON. */
+  plan?: {
+    understood?: unknown;
+    error?: unknown;
+    action?: unknown;
+    ask?: unknown;
+    step?: unknown;
+    intent?: unknown;
+    emotion?: unknown;
+    red_flag?: unknown;
+    wants_person?: unknown;
+    want?: unknown;
+  };
+}
+
+const text = (v: unknown, max = 120) => (typeof v === "string" ? v.slice(0, max) : "");
+
+/** What the new way (rebuild phase 2) would have done with this message. The reply itself was not changed. */
+function PracticePlan({ plan }: { plan: NonNullable<Meta["plan"]> }) {
+  if (plan.understood !== true) {
+    return (
+      <p className="rounded-lg bg-slate-50 px-3 py-2 text-[11.5px] text-slate-500">
+        Practice: the message could not be read in time{text(plan.error, 20) ? ` (${text(plan.error, 20)})` : ""}. The reply went as usual.
+      </p>
+    );
+  }
+  const action = PLAN_LABEL[text(plan.action, 30) as keyof typeof PLAN_LABEL] ?? PLAN_LABEL.answer;
+  const extra = text(plan.ask) || text(plan.step);
+  const read = [
+    INTENT_LABEL[text(plan.intent, 30)] ?? null,
+    text(plan.emotion, 10) || null,
+    plan.red_flag === true ? "danger right now" : null,
+    plan.wants_person === true ? "asked for a person" : null,
+  ].filter(Boolean);
+  return (
+    <div className="rounded-lg bg-indigo-50 px-3 py-2 text-indigo-950 ring-1 ring-indigo-200">
+      <p className="flex items-center gap-1.5 font-semibold">
+        <Sparkles className="h-3.5 w-3.5" aria-hidden="true" /> Practice: the new way would…
+      </p>
+      <p className="mt-0.5 break-words">
+        {action}
+        {extra ? ` — ${extra}` : ""}
+      </p>
+      {read.length > 0 && <p className="mt-0.5 break-words text-[11.5px] text-indigo-800">Read as: {read.join(", ")}</p>}
+      {text(plan.want) && <p className="mt-0.5 break-words text-[11.5px] text-indigo-800">Wants: {text(plan.want)}</p>}
+      <p className="mt-1 text-[11px] text-indigo-700/80">This reply was not changed. Practice only shows what would have happened.</p>
+    </div>
+  );
 }
 
 const KIND: Record<string, { label: string; icon: React.ComponentType<{ className?: string }> }> = {
@@ -185,6 +234,8 @@ function MetaView({ meta }: { meta: Meta }) {
           </span>
         )}
       </div>
+
+      {meta.plan && typeof meta.plan === "object" && <PracticePlan plan={meta.plan} />}
 
       {meta.unsupported.length > 0 && (
         <div className="rounded-lg bg-amber-50 px-3 py-2 text-amber-900 ring-1 ring-amber-200">

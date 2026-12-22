@@ -58,6 +58,7 @@ import { WHATSAPP_REPLY_STYLE } from '@/lib/whatsapp/markdown-to-whatsapp'
 import { DEFAULT_REPLY_FORMAT, replyFormatBlock, replyFormatFor } from './reply-format'
 import { markdownToWhatsApp } from '@/lib/whatsapp/markdown-to-whatsapp'
 import { getProviderKeys } from './providers/registry'
+import { startPractice, type StoredPlan } from './turn-practice'
 import { decrypt } from '@/lib/whatsapp/encryption'
 import { GROUNDING_RULES, LONG_LIST_RULES, enforceGroundedList } from './list-grounding'
 import { accuracyPromptBlock, accuracyRulesFor, checkAccuracyRules, correctionFor, DEFAULT_ACCURACY_RULES, mergeRuleBreaches, type AccuracyRules } from './accuracy-rules'
@@ -843,6 +844,8 @@ export interface CustomerTurnResult {
   groundingCaught?: string[]
   /** What the memory and style checks found (S9), stored in ai_meta. */
   checks?: ReplyChecks
+  /** Rebuild phase 2, Practice: what the new engine read and would do. Stored in ai_meta; the reply is unchanged. */
+  plan?: StoredPlan
 }
 
 /**
@@ -953,6 +956,20 @@ export async function runCustomerTurn(args: {
       usage: null,
     }
   }
+
+  // Rebuild phase 2 in Practice (turn-practice.ts): the message is read and
+  // a plan decided BESIDE this reply, in parallel, so it costs no waiting
+  // on a normal reply. Live chats only; the reply does not change.
+  const practiceKey = getProviderKeys(args.aiConfig).gemini?.api_key
+  const practice = startPractice({
+    accountId: args.accountId,
+    geminiApiKey: practiceKey ? decrypt(practiceKey) : null,
+    live: Boolean(args.conversationId) && !args.noSideEffects,
+    history,
+    customerMessage: args.customerMessage,
+    awaitingHuman: args.awaitingHuman === true,
+    nextStep: args.nextStep ?? null,
+  })
 
   // A website visitor is anonymous until they give a number; then the
   // assistant can register and book for them, as on WhatsApp.
@@ -1321,6 +1338,9 @@ export async function runCustomerTurn(args: {
     styleLeft: styleFound.length > 0 && Boolean(reply) && styleIssues(reply, styleCtx).length > 0,
   })
 
+  // Rebuild phase 2, Practice: started beside this reply, collected here.
+  const plan = await practice
+
   return {
     decision: decideTurn({ validation, modelAskedForHuman, reply, handedToChatbot: generated.handedToChatbot }),
     reply,
@@ -1328,6 +1348,7 @@ export async function runCustomerTurn(args: {
     effectiveConfidence,
     validation,
     selected,
+    ...(plan ? { plan } : {}),
     systemPrompt: assembly.systemPrompt,
     toolsUsed: generated.toolsUsed,
     knowledgeUsed,

@@ -1,0 +1,111 @@
+/**
+ * Rebuild phase 2 in Practice mode: read the message (turn-understand.ts)
+ * and decide a plan (turn-decide.ts) BESIDE the normal reply, so the owner
+ * can compare for a week what the new engine would do with what the
+ * assistant did. The reply does not change. The plan is kept with the
+ * reply in messages.ai_meta, for staff (Sources) and the quality figures.
+ *
+ * Runs only on a live chat, with the switch on (turn-plan-store.ts) and a
+ * Gemini key. Never throws; a failed reading is kept as "not understood".
+ * Customer words kept: only the short "want" (120 characters), which staff
+ * can see in the chat anyway; it never goes into another prompt.
+ */
+
+import { loadSearchableTables } from './table-search-store'
+import { understandSettingsFor } from './turn-plan-store'
+import { understandTurn, INTENTS, EMOTIONS, type Intent, type Emotion } from './turn-understand'
+import { decideReply, planLogLine, REPLY_PLANS, type ReplyPlan, type ReplyPlanAction } from './turn-decide'
+import type { NextStep } from './next-step'
+
+const RULES: ReadonlyArray<ReplyPlan['rule']> = ['emergency_code', 'emergency_model', 'awaiting_person', 'wants_person', 'angry', 'thanks_or_bye', 'next_step', 'default']
+
+/** What is stored in ai_meta.plan. */
+export interface StoredPlan {
+  mode: 'observe'
+  understood: boolean
+  /** Why it was not understood (timeout, malformed, failed), when not. */
+  error?: string
+  action: ReplyPlanAction
+  rule: ReplyPlan['rule']
+  ask: string | null
+  step: string | null
+  intent: Intent | null
+  emotion: Emotion | null
+  red_flag: boolean
+  wants_person: boolean
+  tables: string[]
+  want: string
+  ms: number
+}
+
+export async function startPractice(args: {
+  accountId: string
+  geminiApiKey: string | null
+  /** A live chat (auto-reply or a chatbot step), not a draft, test or eval. */
+  live: boolean
+  history: ReadonlyArray<{ role: 'user' | 'model'; text: string }>
+  customerMessage: string
+  awaitingHuman: boolean
+  nextStep: NextStep | null
+}): Promise<StoredPlan | null> {
+  try {
+    if (!args.live || !args.geminiApiKey) return null
+    const { mode } = await understandSettingsFor(args.accountId)
+    if (mode === 'off') return null
+    const tables = await loadSearchableTables(args.accountId).catch(() => [])
+    const read = await understandTurn({
+      accountId: args.accountId,
+      apiKey: args.geminiApiKey,
+      history: args.history,
+      customerMessage: args.customerMessage,
+      tableNames: tables.map((t) => t.name),
+    })
+    const u = read.ok ? read.understanding : null
+    // The code's emergency check already ran before this turn could reach
+    // here: a message it caught never gets a reply, so it is false here.
+    const plan = decideReply(u, { emergencyByCode: false, awaitingHuman: args.awaitingHuman, nextStep: args.nextStep })
+    console.log(`[turn-plan] practice · ${planLogLine(u, plan)} · ${read.latencyMs}ms`)
+    return {
+      mode: 'observe',
+      understood: Boolean(u),
+      ...(read.ok ? {} : { error: read.error }),
+      action: plan.action,
+      rule: plan.rule,
+      ask: plan.ask,
+      step: plan.step,
+      intent: u?.intent ?? null,
+      emotion: u?.emotion ?? null,
+      red_flag: u?.redFlag ?? false,
+      wants_person: u?.wantsPerson ?? false,
+      tables: u?.tables ?? [],
+      want: u?.want ?? '',
+      ms: read.latencyMs,
+    }
+  } catch (err) {
+    console.warn('[turn-plan] practice skipped:', err instanceof Error ? err.message : err)
+    return null
+  }
+}
+
+/** Read back from stored ai_meta; anything unknown becomes the harmless value. */
+export function readStoredPlan(raw: unknown): StoredPlan | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const o = raw as Record<string, unknown>
+  const str = (v: unknown, max: number) => (typeof v === 'string' ? v.slice(0, max) : '')
+  return {
+    mode: 'observe',
+    understood: o.understood === true,
+    ...(typeof o.error === 'string' ? { error: str(o.error, 20) } : {}),
+    action: REPLY_PLANS.find((a) => a === o.action) ?? 'answer',
+    rule: RULES.find((r) => r === o.rule) ?? 'default',
+    ask: str(o.ask, 120) || null,
+    step: str(o.step, 120) || null,
+    intent: INTENTS.find((i) => i === o.intent) ?? null,
+    emotion: EMOTIONS.find((e) => e === o.emotion) ?? null,
+    red_flag: o.red_flag === true,
+    wants_person: o.wants_person === true,
+    tables: Array.isArray(o.tables) ? o.tables.filter((t): t is string => typeof t === 'string').slice(0, 3).map((t) => t.slice(0, 60)) : [],
+    want: str(o.want, 120),
+    ms: typeof o.ms === 'number' && Number.isFinite(o.ms) ? o.ms : 0,
+  }
+}

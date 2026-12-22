@@ -2103,6 +2103,7 @@ async function advanceFromNodeKey(
           conversation: [lastUserMessage, turn.sourceParts?.customerContext ?? ""].join("\n"),
           corrected: turn.groundingCaught ?? [],
           checks: turn.checks,
+          plan: turn.plan,
         }).catch(() => null);
         const explain = (providerMessageId: string | undefined) =>
           void recordReplyMeta({ conversationId: run.conversation_id!, providerMessageId, meta: replyMeta });
