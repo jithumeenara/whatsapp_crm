@@ -23,7 +23,7 @@
  *  - never throws: a server without migration 243 just never reminds.
  * No next/server imports: reachable from the sweeps started by server.ts.
  */
-import { Prisma } from '@prisma/client'
+import { Prisma, type AccountRole } from '@prisma/client'
 import { prisma } from '@/lib/db'
 
 /** Grace after the due time before its owner is told. */
@@ -281,7 +281,7 @@ async function contactNames(accountId: string, rows: ClaimedRow[]): Promise<Map<
 
 /** Supervisors; with none, owners and admins. */
 async function escalationPeople(accountId: string): Promise<string[]> {
-  const pick = async (roles: string[]) =>
+  const pick = async (roles: AccountRole[]) =>
     (await prisma.profile.findMany({
       where: { account_id: accountId, account_role: { in: roles } },
       select: { user_id: true },
