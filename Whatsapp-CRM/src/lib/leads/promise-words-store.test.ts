@@ -128,6 +128,7 @@ describe('customer promises become follow-ups', () => {
     expect(q.text).toMatch(/converted_at IS NULL/)
     expect(q.text).toMatch(/is_hidden = false/)
     expect(q.text).toMatch(/~\*/)
+    expect(q.text).toMatch(/NULLIF\(btrim\(m\.content_text\), ''\)/)
     expect(q.text).toMatch(/NOT EXISTS \(\s*SELECT 1 FROM lead_agent_actions/)
     expect(q.values).toContain(':promise_scan:')
   })
@@ -235,12 +236,37 @@ describe('customer promises become follow-ups', () => {
     expect(h.claims).toHaveLength(0)
   })
 
-  it('AI failed (outage, unreadable answer): stops, records nothing', async () => {
+  it('AI failed (outage): stops, records nothing', async () => {
     h.candidates = [msg(), msg({ id: 'm2', conversation_id: 'cv2' })]
     const d = deps(friday, false, 'failed')
     await run('assist', d)
     expect(d.calls).toHaveLength(1)
     expect(h.claims).toHaveLength(0)
+  })
+
+  it('an answer the AI keeps getting wrong does not block the messages after it, and is given up on after two tries', async () => {
+    h.candidates = [msg({ id: 'mBad' }), msg({ id: 'mGood', conversation_id: 'cv2', contact_id: 'c2' })]
+    const d = deps(friday, false, 'unreadable')
+    await run('assist', d)
+    expect(d.calls).toHaveLength(2)
+    expect(h.claims).toHaveLength(0)
+    await run('assist', d)
+    expect(h.claims.map((c) => c.dayKey).sort()).toEqual(['mBad', 'mGood'])
+    expect(h.claims.every((c) => c.status === 'skipped')).toBe(true)
+  })
+
+  it('a message that throws every pass is given up on after two tries', async () => {
+    h.candidates = [msg({ id: 'mThrow' })]
+    h.insertThrows = true
+    await run('assist')
+    await run('assist')
+    expect(h.claims).toEqual([expect.objectContaining({ dayKey: 'mThrow', status: 'skipped' })])
+  })
+
+  it('the open-promise count is read once per customer per pass', async () => {
+    h.candidates = [msg({ content_text: 'ok' }), msg({ id: 'm2', content_text: 'fine' }), msg({ id: 'm3', conversation_id: 'cv9' })]
+    await run('assist', deps(null))
+    expect(h.sql.filter((q) => /count\(\*\)/i.test(q.text))).toHaveLength(1)
   })
 
   it('a message with no words for the AI: recorded as skipped', async () => {

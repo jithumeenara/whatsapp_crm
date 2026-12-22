@@ -16,8 +16,10 @@
  *     its own key, so switching to Assist later still makes it.
  * Rules:
  *  - each message is looked at once per mode (lead_agent_actions); a budget
- *    stop, an AI outage or an unreadable answer records nothing and ends the
- *    pass, so it is tried again later;
+ *    stop or an AI outage records nothing and ends the pass, so it is tried
+ *    again later; an answer that cannot be read, or a message that fails,
+ *    only skips that message, and after MAX_TRIES it is logged as skipped,
+ *    so one bad message never blocks the rest;
  *  - the follow-up is written first and logged after, so the log never says
  *    "added" for one that does not exist;
  *  - at most one message per chat per pass, and none for a customer who
@@ -52,6 +54,11 @@ const CONTEXT_MESSAGES = 8
 const OVERLAP_MS = 3 * 3_600_000
 const ACTION_WRITE = 'promise_scan'
 const ACTION_SUGGEST = 'promise_scan_suggest'
+/** Passes one message may fail (unreadable answer, an error) before it is given up on. */
+const MAX_TRIES = 2
+const TRIES_KEPT = 5_000
+/** Failed tries per message, kept in memory (a restart only gives a message more tries). */
+const tries = new Map<string, number>()
 
 export interface ScanResult {
   checked: number
@@ -102,6 +109,19 @@ export async function scanCustomerPromises(
   }
 
   const chatsThisPass = new Set<string>()
+  const openByContact = new Map<string, number>()
+  /** Counts a failed try; true when the message has had its last one. */
+  const failedTry = (m: Candidate): boolean => {
+    const key = `${accountId}:${action}:${m.id}`
+    const n = (tries.get(key) ?? 0) + 1
+    if (n >= MAX_TRIES) {
+      tries.delete(key)
+      return true
+    }
+    if (tries.size >= TRIES_KEPT) tries.clear()
+    tries.set(key, n)
+    return false
+  }
   for (const m of candidates) {
     if (result.checked >= SCAN_PER_PASS) break
     if (chatsThisPass.has(m.conversation_id)) continue
@@ -109,7 +129,12 @@ export async function scanCustomerPromises(
     if (!hasTimeWord(words)) continue
     // One message failing must not stop the rest.
     try {
-      if ((await openPromises(accountId, m.contact_id)) >= MAX_OPEN_PER_CONTACT) continue
+      let open = openByContact.get(m.contact_id)
+      if (open === undefined) {
+        open = await openPromises(accountId, m.contact_id)
+        openByContact.set(m.contact_id, open)
+      }
+      if (open >= MAX_OPEN_PER_CONTACT) continue
       chatsThisPass.add(m.conversation_id)
       const rows = await contextFor(m)
       result.checked++
@@ -119,7 +144,12 @@ export async function scanCustomerPromises(
           await log(accountId, m, action, 'skipped', 'The message has no words to read.')
           continue
         }
-        // Budget, no AI, an outage or an unreadable answer: nothing learned; try again next pass.
+        if (out.reason === 'unreadable') {
+          // This answer only: the next message is still read.
+          if (failedTry(m)) await log(accountId, m, action, 'skipped', 'The AI answer could not be read twice; given up.')
+          continue
+        }
+        // Budget, no AI or an outage: nothing learned; try again next pass.
         break
       }
       const p = out.value
@@ -153,11 +183,16 @@ export async function scanCustomerPromises(
       if (made) {
         await log(accountId, m, action, 'done', `Added a follow-up: ${title} (${when}).`, payload)
         result.made++
+        openByContact.set(m.contact_id, open + 1)
       } else {
         await log(accountId, m, action, 'skipped', 'A follow-up from this message already exists.', payload)
       }
     } catch (err) {
       console.error(`[promise-words] message ${m.id} failed:`, err instanceof Error ? err.message : err)
+      if (failedTry(m)) {
+        await log(accountId, m, action, 'skipped', 'Failed twice; given up.').catch((e: unknown) =>
+          console.error('[promise-words] give-up not logged:', e instanceof Error ? e.message : e))
+      }
     }
   }
   return result
@@ -168,7 +203,7 @@ async function hasPromiseColumns(): Promise<boolean> {
   if (columnsKnown) return true
   const rows = await prisma.$queryRaw<Array<{ ok: number }>>(Prisma.sql`
     SELECT 1 AS ok FROM information_schema.columns
-    WHERE table_name = 'follow_ups' AND column_name = 'source_message_id'
+    WHERE table_schema = current_schema() AND table_name = 'follow_ups' AND column_name = 'source_message_id'
     LIMIT 1
   `)
   if (rows.length) {
@@ -200,7 +235,7 @@ async function loadCandidates(accountId: string, now: Date, action: string): Pro
     ) l ON true
     WHERE m.sender_type = 'customer' AND m.deleted_at IS NULL
       AND m.created_at > ${since}::timestamptz
-      AND COALESCE(NULLIF(m.content_text, ''), m.transcript, '') ~* ${SQL_TIME_HINT}
+      AND COALESCE(NULLIF(btrim(m.content_text), ''), m.transcript, '') ~* ${SQL_TIME_HINT}
       AND NOT EXISTS (
         SELECT 1 FROM lead_agent_actions a
         WHERE a.account_id = ${accountId}::uuid

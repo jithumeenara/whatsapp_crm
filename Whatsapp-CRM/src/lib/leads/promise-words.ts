@@ -76,16 +76,12 @@ export function hasTimeWord(text: string | null | undefined): boolean {
 }
 
 /**
- * A rough superset of hasTimeWord for SQL (Postgres ~*), so the newest-first
- * candidate list is not filled up by messages that name no time at all.
+ * The same test for SQL (Postgres ~*), so the newest-first candidate list
+ * holds only messages hasTimeWord would pass and is not filled up by "money",
+ * "maybe" or a price. ASCII_TIME uses nothing Postgres lacks; its \b becomes
+ * Postgres's word edge \y.
  */
-export const SQL_TIME_HINT = [
-  '[0-9]', 'today', 'tonight', 'tomorrow', 'tmr', 'tomo', 'day after', 'week', 'month', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun',
-  'morning', 'evening', 'afternoon', 'night', 'jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec',
-  'clock', 'salary', 'days', 'naal', 'nale', 'nalae', 'mattan', 'innu', 'adutha', 'azhcha', 'masam', 'maasam', 'divas', 'dhivas',
-  'kazhinj', 'vaiku', 'vaikit', 'ravile', 'raavile', 'uchak', 'thinkal', 'chovva', 'budhan', 'vyazham', 'velli', 'shani', 'njayar',
-  'shambal', 'sambal', 'kal', 'parso', 'agle', 'subah', 'shaam', ...MALAYALAM_TIME,
-].join('|')
+export const SQL_TIME_HINT = [ASCII_TIME.source.replace(/\\b/g, '\\y'), ...MALAYALAM_TIME].join('|')
 
 export function promiseSystemPrompt(): string {
   return [
@@ -106,7 +102,8 @@ export type PromiseAnswer =
   /** Empty, cut off or not JSON: nothing was learned, ask again later. */
   | { status: 'unreadable' }
 
-const LINK_OR_HANDLE = /https?:|www\.|\.(com|in|net|org|io|me|ly)\b|@\w/i
+// Any "name.tld" (Telegram links .co, .xyz, .shop ... too), a scheme, www or an @handle.
+const LINK_OR_HANDLE = /https?:|www\.|\b[\w-]+\.[a-z]{2,}\b|@\w/i
 
 /** The AI's answer, telling a real "no" apart from an answer that could not be read. */
 export function readPromiseAnswer(raw: string): PromiseAnswer {
@@ -118,8 +115,10 @@ export function readPromiseAnswer(raw: string): PromiseAnswer {
   } catch {
     return { status: 'unreadable' }
   }
-  if (typeof o.found !== 'boolean') return { status: 'unreadable' }
-  if (o.found !== true) return { status: 'none' }
+  // Some models write the boolean as a string.
+  const found = o.found === 'true' ? true : o.found === 'false' ? false : o.found
+  if (typeof found !== 'boolean') return { status: 'unreadable' }
+  if (found !== true) return { status: 'none' }
   const kind = typeof o.kind === 'string' ? o.kind.trim().toLowerCase() : ''
   // call_back: the customer assistant's schedule_callback books that one.
   if (!(PROMISE_KINDS as readonly string[]).includes(kind)) return { status: 'none' }

@@ -293,7 +293,15 @@ const TOOLS: Record<string, CustomerToolImpl> = {
         SELECT id FROM follow_ups
         WHERE account_id = ${ctx.accountId}::uuid AND contact_id = ${ctx.contactId}::uuid
           AND status = 'pending' AND source IS NOT NULL
-      `).catch(() => [] as Array<{ id: string }>)
+      `).then((rows) => rows, (err: unknown) => {
+        // Only a missing column (migration 243 not applied) means there is nothing to hide.
+        if (/column .*source.* does not exist/i.test(err instanceof Error ? err.message : String(err))) return [] as Array<{ id: string }>
+        console.error('[my_appointments] tracking check failed:', err instanceof Error ? err.message : err)
+        return null
+      })
+      if (tracking === null) {
+        return { found: false, note: 'The schedule could not be checked just now. Do not guess a date; say a team member will confirm.' }
+      }
       const followUps = await prisma.followUp.findMany({
         where: {
           account_id: ctx.accountId, contact_id: ctx.contactId, status: 'pending',

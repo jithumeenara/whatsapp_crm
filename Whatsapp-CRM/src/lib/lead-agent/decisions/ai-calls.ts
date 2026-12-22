@@ -41,7 +41,7 @@ export function parseVerdict(raw: string): EnquiryVerdict | null {
   return { isEnquiry: is, confidence: Math.min(100, Math.max(0, Math.round(c))), why }
 }
 
-export type AiOutcome<T> = { ok: true; value: T } | { ok: false; reason: 'budget' | 'no_ai' | 'empty' | 'failed' }
+export type AiOutcome<T> = { ok: true; value: T } | { ok: false; reason: 'budget' | 'no_ai' | 'empty' | 'failed' | 'unreadable' }
 
 async function oneCall(args: { accountId: string; system: string; user: string; maxTokens: number; conversationId: string | null; now: Date }) {
   const budget = await aiBudgetState(args.accountId, args.now)
@@ -114,7 +114,8 @@ export async function briefFor(args: { accountId: string; rows: TranscriptRow[];
  * Lead AI step 3 part B: did the customer's newest message promise something
  * on a day ("I'll pay on Friday")? rows end with that message; the chat is
  * masked before it leaves. ok + null = the AI read it and found no usable
- * promise; an empty, cut-off or non-JSON answer is 'failed' (asked again later).
+ * promise; an empty, cut-off or non-JSON answer is 'unreadable' (that message is
+ * asked again later; the AI itself is fine, so the pass goes on).
  */
 export async function readCustomerPromise(args: { accountId: string; rows: TranscriptRow[]; messageDate: string; conversationId: string; now: Date }): Promise<AiOutcome<CustomerPromise | null>> {
   const t = buildSummaryTranscript(args.rows)
@@ -123,6 +124,6 @@ export async function readCustomerPromise(args: { accountId: string; rows: Trans
   const r = await oneCall({ accountId: args.accountId, system: promiseSystemPrompt(), user, maxTokens: 150, conversationId: args.conversationId, now: args.now })
   if (!r.ok) return r
   const a = readPromiseAnswer(r.reply)
-  if (a.status === 'unreadable') return { ok: false, reason: 'failed' }
+  if (a.status === 'unreadable') return { ok: false, reason: 'unreadable' }
   return { ok: true, value: a.status === 'promise' ? a.value : null }
 }

@@ -14,6 +14,7 @@ const db = {
   rows: [] as Array<{ id: string; title: string; due_at: Date; note: string | null }>,
   sourced: [] as string[],
   columnMissing: false,
+  transient: false,
   findArgs: [] as Array<Record<string, unknown>>,
 }
 
@@ -27,6 +28,7 @@ vi.mock('@/lib/db', () => ({
       const text = q.strings.join('?')
       if (/source IS NOT NULL/.test(text)) {
         if (db.columnMissing) throw new Error('column "source" does not exist')
+        if (db.transient) throw new Error('Timed out fetching a new connection from the connection pool')
         return db.sourced.map((id) => ({ id }))
       }
       return []
@@ -54,6 +56,7 @@ beforeEach(() => {
   ]
   db.sourced = ['f-promise']
   db.columnMissing = false
+  db.transient = false
   db.findArgs = []
 })
 
@@ -71,6 +74,14 @@ describe('my_appointments', () => {
     db.rows = [db.rows[0]]
     const out = (await runCustomerTool('my_appointments', {}, ctx)) as { found: boolean; scheduled: Array<{ what: string }> }
     expect(out.scheduled.map((s) => s.what)).toEqual(['Call back - JITHU'])
+  })
+
+  it('the tracking check failing for another reason (pool timeout): no titles are read back, the assistant is told to have the team confirm', async () => {
+    db.transient = true
+    const out = (await runCustomerTool('my_appointments', {}, ctx)) as Record<string, unknown>
+    expect(JSON.stringify(out)).not.toContain('Customer said')
+    expect(out.found).toBe(false)
+    expect(String(out.note)).toMatch(/could not be checked/i)
   })
 
   it('only this customer, this account', async () => {

@@ -102,6 +102,17 @@ describe('promiseTitle', () => {
 })
 
 describe('readPromiseAnswer: a real "no" is not the same as an unreadable answer', () => {
+  it('a link in any domain (.co, .shop, .xyz) never reaches a title', () => {
+    for (const what of ['pay at paynow.co', 'order from best.shop', 'visit deal.xyz']) {
+      expect(readPromiseAnswer(JSON.stringify({ found: true, kind: 'pay', what, date: '2026-12-23', time: null }))).toEqual({ status: 'none' })
+    }
+  })
+
+  it('found given as a string still counts', () => {
+    expect(readPromiseAnswer('{"found":"false"}')).toEqual({ status: 'none' })
+    expect(readPromiseAnswer('{"found":"true","kind":"pay","what":"pay","date":"2026-12-23","time":null}')).toMatchObject({ status: 'promise' })
+  })
+
   it('found:false and a call-back request are a real no', () => {
     expect(readPromiseAnswer('{"found":false}')).toEqual({ status: 'none' })
     expect(readPromiseAnswer('{"found":true,"kind":"call_back","what":"call","date":"2026-12-23","time":null}')).toEqual({ status: 'none' })
