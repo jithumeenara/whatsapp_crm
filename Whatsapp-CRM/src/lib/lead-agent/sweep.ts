@@ -27,6 +27,7 @@ import { runLead } from './run'
 import { claimAction, getAgentSettings } from './store'
 import { refreshAccountPoints } from '@/lib/leads/lead-points-store'
 import { remindOverdueFollowUps } from '@/lib/leads/promise-reminders'
+import { scanCustomerPromises } from '@/lib/leads/promise-words-store'
 
 export const ACCOUNTS_PER_RUN = 20
 export const LEADS_PER_ACCOUNT = 25
@@ -127,6 +128,13 @@ export async function sweepAccount(accountId: string, now: Date, started = Date.
     actions += r.warned
   }
 
+
+  // Step 3B: a customer's own promise with a day ("I'll pay on Friday") becomes a follow-up for the lead's
+  // owner (Suggest only logs it). A few small AI calls, only for messages that name a time.
+  if (Date.now() - started <= RUN_BUDGET_MS) {
+    const r = await scanCustomerPromises({ accountId, mode, now, tz })
+    actions += r.made + r.suggested
+  }
 
   // "Ask the owner when stuck": new chats that may be leads (one cheap AI call each, once per chat, ever).
   if (settings.decisions?.enabled && settings.decisions.askNewChatLeads !== 'off') {
