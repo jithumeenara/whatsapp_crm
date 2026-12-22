@@ -26,6 +26,7 @@ import { buildDeps, gatherFacts, LEAD_SELECT } from './deps'
 import { runLead } from './run'
 import { claimAction, getAgentSettings } from './store'
 import { refreshAccountPoints } from '@/lib/leads/lead-points-store'
+import { remindOverdueFollowUps } from '@/lib/leads/promise-reminders'
 
 export const ACCOUNTS_PER_RUN = 20
 export const LEADS_PER_ACCOUNT = 25
@@ -116,6 +117,13 @@ export async function sweepAccount(accountId: string, now: Date, started = Date.
   if (Date.now() - started <= RUN_BUDGET_MS) {
     const r = await refreshAccountPoints({ accountId, now, tz, teamOpen })
     actions += r.warned
+  }
+
+  // Step 3: a follow-up past its time tells its owner, and a supervisor a day later
+  // (working hours only; Suggest sends nothing).
+  if (Date.now() - started <= RUN_BUDGET_MS) {
+    const r = await remindOverdueFollowUps({ accountId, now, tz, teamOpen, canAlert: capabilitiesOf(mode).writesInternally })
+    actions += r.reminded + r.escalated
   }
 
   // "Ask the owner when stuck": new chats that may be leads (one cheap AI call each, once per chat, ever).
