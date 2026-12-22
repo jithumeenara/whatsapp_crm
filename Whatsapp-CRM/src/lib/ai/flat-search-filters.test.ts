@@ -55,9 +55,36 @@ describe('search_records takes flat conditions', () => {
     expect(names(out)).not.toMatch(/Arun|Meera/)
   })
 
-  it('a condition with no column or value is ignored, the match defaults to is', () => {
-    const out = searchTable([TABLE], { table: 'Doctors', filter1_column: 'Speciality', filter1_value: 'GENERAL MEDICINE', filter2_column: 'Doctor' }, '2026-12-21')
+  it('the match defaults to is; an empty condition is skipped, a half-filled one is an error', () => {
+    const out = searchTable([TABLE], { table: 'Doctors', filter1_column: 'Speciality', filter1_value: 'GENERAL MEDICINE', filter2_column: '', filter2_value: '' }, '2026-12-21')
     expect(names(out)).toMatch(/Meera/)
     expect(names(out)).not.toMatch(/Shibu/)
+    expect(searchTable([TABLE], { table: 'Doctors', filter1_column: 'Speciality', filter1_value: 'GENERAL MEDICINE', filter2_column: 'Doctor' }, '2026-12-21').kind).toBe('error')
+  })
+})
+
+// Local attack tests (pre-push, 2026-12-22): a customer can steer the
+// model's tool arguments, so hostile flat arguments must fail safely.
+describe('hostile flat arguments fail safely', () => {
+  const run = (args: Record<string, unknown>) => searchTable([TABLE], { table: 'Doctors', ...args }, '2026-12-21')
+  it('a table the account has not made searchable is refused', () => {
+    expect(searchTable([TABLE], { table: 'Patients', filter1_column: 'Phone', filter1_value: '9' }, '2026-12-21').kind).toBe('error')
+  })
+  it('an unknown column is an error, never all rows', () => {
+    expect(run({ filter1_column: 'password_hash', filter1_value: 'x' }).kind).toBe('error')
+  })
+  it('an unknown match falls back to "is"', () => {
+    const out = run({ filter1_column: 'Speciality', filter1_match: "contains'; DROP TABLE x;--", filter1_value: 'ORTHOPAEDICS' })
+    expect(names(out)).toMatch(/Shibu/)
+    expect(names(out)).not.toMatch(/Meera/)
+  })
+  it('objects, numbers and huge values do not crash', () => {
+    expect(() => run({ filter1_column: { toString: 1 }, filter1_match: 5, filter1_value: ['a'] })).not.toThrow()
+    expect(() => run({ filter1_column: 'Doctor', filter1_match: 'contains', filter1_value: 'a'.repeat(100_000) })).not.toThrow()
+  })
+  it('no more than 8 conditions, whichever shape they come in', () => {
+    const list = Array.from({ length: 10 }, () => ({ column: 'nope', match: 'is', value: 'x' }))
+    // The 8 listed ones are read first and fail on the unknown column; the flat ones past the cap are never read.
+    expect(run({ filters: list, filter1_column: 'Speciality', filter1_value: 'ORTHOPAEDICS' }).kind).toBe('error')
   })
 })

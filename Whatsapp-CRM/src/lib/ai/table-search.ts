@@ -554,17 +554,34 @@ const NOTHING_TO_COME_NOTE =
 
 export const FLAT_FILTERS = 3
 
-function asFilters(args: SearchArgs): SearchFilter[] {
-  const listed = Array.isArray(args.filters) ? args.filters : []
-  const flat = Array.from({ length: FLAT_FILTERS }, (_, i) => {
-    const a = args as Record<string, unknown>
-    return { column: a[`filter${i + 1}_column`], match: a[`filter${i + 1}_match`], value: a[`filter${i + 1}_value`] }
-  })
-  return [...listed, ...flat]
+const plain = (v: unknown): string => (typeof v === 'string' ? v : typeof v === 'number' && Number.isFinite(v) ? String(v) : '')
+
+/** has_value needs no value of its own: "who is free on Monday" is the column alone. */
+function withDefaultValue(f: SearchFilter): SearchFilter {
+  return f.match === 'has_value' && f.column && !f.value ? { ...f, value: 'yes' } : f
+}
+
+function asFilters(args: SearchArgs): { filters: SearchFilter[]; error: string | null } {
+  // Only strings and numbers: a model-sent object such as {"toString":1}
+  // would throw inside String() (found by the pre-push attack tests).
+  const read = (f: Record<string, unknown>): SearchFilter => withDefaultValue({ column: plain(f.column), match: plain(f.match) || 'is', value: plain(f.value) })
+  // The old list: incomplete items dropped, as they always were.
+  const listed = (Array.isArray(args.filters) ? args.filters : [])
     .filter((f): f is Record<string, unknown> => Boolean(f) && typeof f === 'object')
-    .map((f) => ({ column: String(f.column ?? ''), match: String(f.match ?? 'is'), value: String(f.value ?? '') }))
+    .map(read)
     .filter((f) => f.column && f.value)
-    .slice(0, 8)
+  // Flat conditions: a half-filled one is an error the model can correct,
+  // never silently dropped (dropping it returns every row).
+  const flat: SearchFilter[] = []
+  const a = args as Record<string, unknown>
+  for (let i = 1; i <= FLAT_FILTERS; i++) {
+    const f = read({ column: a[`filter${i}_column`], match: a[`filter${i}_match`], value: a[`filter${i}_value`] })
+    if (!f.column && !f.value) continue
+    if (!f.column) return { filters: [], error: `filter${i} needs a column as well as a value.` }
+    if (!f.value) return { filters: [], error: `filter${i} needs a value for "${f.column}".` }
+    flat.push(f)
+  }
+  return { filters: [...listed, ...flat].slice(0, 8), error: null }
 }
 
 export function searchTable(
@@ -581,7 +598,8 @@ export function searchTable(
   }
 
   const dates = new Set(dateFields(table).map((f) => f.key))
-  const filters = asFilters(args)
+  const { filters, error: filterError } = asFilters(args)
+  if (filterError) return { kind: 'error', error: filterError }
   const conditions: Array<{ field: SearchField; match: Match; value: string }> = []
   for (const f of filters) {
     const field = findColumn(table, f.column)
