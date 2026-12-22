@@ -13,7 +13,7 @@ describe('Practice wiring', () => {
   it('runCustomerTurn starts it on live chats only and returns the plan', () => {
     expect(pipeline).toMatch(/const practice = startPractice\(/)
     expect(pipeline).toMatch(/live: Boolean\(args\.conversationId\) && !args\.noSideEffects/)
-    expect(pipeline).toMatch(/const plan = await practice/)
+    expect(pipeline).toMatch(/const plan = await practiceWithin\(practice, PRACTICE_GRACE_MS\)/)
     expect(pipeline).toMatch(/\.\.\.\(plan \? \{ plan \} : \{\}\)/)
   })
   it('it starts before the reply is generated, so it runs beside it', () => {

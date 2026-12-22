@@ -40,7 +40,9 @@ export interface StoredPlan {
 
 export async function startPractice(args: {
   accountId: string
-  geminiApiKey: string | null
+  /** Read only when Practice is on, inside the guard: decrypting can throw
+   *  (a key saved under an older secret), and that must never stop a reply. */
+  geminiApiKey: () => string | null
   /** A live chat (auto-reply or a chatbot step), not a draft, test or eval. */
   live: boolean
   history: ReadonlyArray<{ role: 'user' | 'model'; text: string }>
@@ -49,14 +51,18 @@ export async function startPractice(args: {
   nextStep: NextStep | null
 }): Promise<StoredPlan | null> {
   try {
-    if (!args.live || !args.geminiApiKey) return null
+    if (!args.live) return null
     const { mode } = await understandSettingsFor(args.accountId)
     if (mode === 'off') return null
+    const apiKey = args.geminiApiKey()
+    if (!apiKey) return null
+    // The history already ends with this message: send it once.
+    const history = args.history.at(-1)?.role === 'user' && args.history.at(-1)?.text.trim() === args.customerMessage.trim() ? args.history.slice(0, -1) : args.history
     const tables = await loadSearchableTables(args.accountId).catch(() => [])
     const read = await understandTurn({
       accountId: args.accountId,
-      apiKey: args.geminiApiKey,
-      history: args.history,
+      apiKey,
+      history,
       customerMessage: args.customerMessage,
       tableNames: tables.map((t) => t.name),
     })
@@ -108,4 +114,14 @@ export function readStoredPlan(raw: unknown): StoredPlan | null {
     want: str(o.want, 120),
     ms: typeof o.ms === 'number' && Number.isFinite(o.ms) ? o.ms : 0,
   }
+}
+
+/** How long a finished reply waits for a reading still running. Usually it is long done. */
+export const PRACTICE_GRACE_MS = 400
+
+/** The plan if it is ready within the grace, else null: Practice never holds up a customer for long. */
+export function practiceWithin(practice: Promise<StoredPlan | null>, ms: number): Promise<StoredPlan | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), ms) })
+  return Promise.race([practice, late]).finally(() => clearTimeout(timer))
 }

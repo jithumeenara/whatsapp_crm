@@ -61,7 +61,9 @@ export interface UnderstandInput {
 
 export type UnderstandResult = { ok: true; understanding: Understanding; latencyMs: number } | { ok: false; error: 'timeout' | 'malformed' | 'failed'; latencyMs: number }
 
-const RESPONSE_SCHEMA: ResponseSchema = {
+// Built when the call runs, not when the module loads: the pipeline imports
+// this file, and test files that mock genai without SchemaType must still load.
+const responseSchema = (): ResponseSchema => ({
   type: SchemaType.OBJECT,
   properties: {
     want: { type: SchemaType.STRING, description: 'What the customer wants now, in at most 12 plain English words. Empty if nothing.' },
@@ -73,7 +75,7 @@ const RESPONSE_SCHEMA: ResponseSchema = {
     look_for: { type: SchemaType.STRING, description: 'Words to find in those tables: a name, course, product, place or date from the message. Empty if none.' },
   },
   required: ['want', 'intent', 'emotion', 'red_flag', 'wants_person', 'tables', 'look_for'],
-}
+})
 
 const CONTROL = /[\u0000-\u001f\u007f]+/g
 function clean(v: unknown, max: number): string {
@@ -139,7 +141,7 @@ export async function understandTurn(input: UnderstandInput): Promise<Understand
         generationConfig: {
           temperature: 0,
           responseMimeType: 'application/json',
-          responseSchema: RESPONSE_SCHEMA,
+          responseSchema: responseSchema(),
           ...(thinkingConfigFor(UNDERSTAND_MODEL, 'minimal') ?? {}),
         },
       },

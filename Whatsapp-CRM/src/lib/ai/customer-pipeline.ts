@@ -58,7 +58,7 @@ import { WHATSAPP_REPLY_STYLE } from '@/lib/whatsapp/markdown-to-whatsapp'
 import { DEFAULT_REPLY_FORMAT, replyFormatBlock, replyFormatFor } from './reply-format'
 import { markdownToWhatsApp } from '@/lib/whatsapp/markdown-to-whatsapp'
 import { getProviderKeys } from './providers/registry'
-import { startPractice, type StoredPlan } from './turn-practice'
+import { PRACTICE_GRACE_MS, practiceWithin, startPractice, type StoredPlan } from './turn-practice'
 import { decrypt } from '@/lib/whatsapp/encryption'
 import { GROUNDING_RULES, LONG_LIST_RULES, enforceGroundedList } from './list-grounding'
 import { accuracyPromptBlock, accuracyRulesFor, checkAccuracyRules, correctionFor, DEFAULT_ACCURACY_RULES, mergeRuleBreaches, type AccuracyRules } from './accuracy-rules'
@@ -960,10 +960,15 @@ export async function runCustomerTurn(args: {
   // Rebuild phase 2 in Practice (turn-practice.ts): the message is read and
   // a plan decided BESIDE this reply, in parallel, so it costs no waiting
   // on a normal reply. Live chats only; the reply does not change.
-  const practiceKey = getProviderKeys(args.aiConfig).gemini?.api_key
+  // A handover before the reply (low confidence, generation failed) does not
+  // collect it: there is no AI reply to keep it beside.
   const practice = startPractice({
     accountId: args.accountId,
-    geminiApiKey: practiceKey ? decrypt(practiceKey) : null,
+    // Decrypted only when Practice is on, inside its guard (decrypt can throw).
+    geminiApiKey: () => {
+      const k = getProviderKeys(args.aiConfig).gemini?.api_key
+      return k ? decrypt(k) : null
+    },
     live: Boolean(args.conversationId) && !args.noSideEffects,
     history,
     customerMessage: args.customerMessage,
@@ -1338,8 +1343,9 @@ export async function runCustomerTurn(args: {
     styleLeft: styleFound.length > 0 && Boolean(reply) && styleIssues(reply, styleCtx).length > 0,
   })
 
-  // Rebuild phase 2, Practice: started beside this reply, collected here.
-  const plan = await practice
+  // Rebuild phase 2, Practice: started beside this reply, collected here —
+  // waiting at most a short grace, so a slow reading never holds up a reply.
+  const plan = await practiceWithin(practice, PRACTICE_GRACE_MS)
 
   return {
     decision: decideTurn({ validation, modelAskedForHuman, reply, handedToChatbot: generated.handedToChatbot }),

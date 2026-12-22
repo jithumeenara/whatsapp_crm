@@ -20,7 +20,7 @@ vi.mock('./turn-understand', async (original) => ({
 }))
 
 const { startPractice, readStoredPlan } = await import('./turn-practice')
-const base = { accountId: 'a', geminiApiKey: 'k', live: true, history: [], customerMessage: 'my head hurts badly, which doctor?', awaitingHuman: false, nextStep: null }
+const base = { accountId: 'a', geminiApiKey: () => 'k', live: true, history: [], customerMessage: 'my head hurts badly, which doctor?', awaitingHuman: false, nextStep: null }
 const good = { ok: true, latencyMs: 300, understanding: { want: 'which doctor for a headache', intent: 'question', emotion: 'worried', redFlag: false, wantsPerson: false, tables: ['Doctors'], lookFor: '' } }
 beforeEach(() => { h.mode = 'observe'; h.result = good; h.calls = 0 })
 
@@ -31,7 +31,7 @@ describe('Practice runs only when it should', () => {
     expect(h.calls).toBe(0)
   })
   it('no Gemini key, or not a live chat (draft, eval): nothing runs', async () => {
-    expect(await startPractice({ ...base, geminiApiKey: null })).toBeNull()
+    expect(await startPractice({ ...base, geminiApiKey: () => null })).toBeNull()
     expect(await startPractice({ ...base, live: false })).toBeNull()
     expect(h.calls).toBe(0)
   })
