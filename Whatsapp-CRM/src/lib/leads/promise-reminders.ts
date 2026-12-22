@@ -3,19 +3,23 @@
  *
  * A follow-up still pending 30 minutes after its time tells the person it
  * was given to (or, with nobody assigned, the person who made it) - once
- * per due time. Still pending a day later, the workspace's supervisors are
- * told (the owners and admins when there is no supervisor), never the
- * person who was already reminded.
+ * per due time. Still pending a day later, and at least 4 hours after that
+ * reminder, the workspace's supervisors are told (the owners and admins when
+ * there is no supervisor), never the person it belongs to.
  *
  * Rules:
  *  - only inside the team's working hours, and only in modes that alert
  *    staff (Assist, Autopilot); Suggest sends nothing and claims nothing;
  *  - a follow-up that was already overdue for days when this was switched
- *    on is never reminded (REMIND_WINDOW_MS), so turning it on cannot flood
- *    anyone with old follow-ups;
+ *    on is never reminded (REMIND_WINDOW_MS);
+ *  - a backlog never floods anyone: each person gets at most MAX_EACH
+ *    alerts a pass, then one alert for the rest;
+ *  - a leftover follow-up of a closed, lost or won lead is not reminded;
  *  - each follow-up is claimed with a conditional UPDATE before anything is
  *    sent, so a second server or a restart never reminds twice; moving the
- *    follow-up to a new time makes it eligible again;
+ *    follow-up to a new time makes it eligible again. Once claimed, nothing
+ *    may stop the batch being sent (lookups fall back, notifyMember never
+ *    throws);
  *  - never throws: a server without migration 243 just never reminds.
  * No next/server imports: reachable from the sweeps started by server.ts.
  */
@@ -33,6 +37,8 @@ export const ESCALATE_WINDOW_MS = 7 * 24 * 3_600_000
 export const ESCALATE_GAP_MS = 4 * 3_600_000
 /** Follow-ups per account per pass, for each of the two alerts. */
 export const PER_PASS = 50
+/** Alerts one person gets in one pass before the rest are put into one. */
+export const MAX_EACH = 3
 const MAX_ESCALATION_PEOPLE = 10
 
 export interface ReminderResult {
@@ -52,7 +58,9 @@ interface ClaimedRow {
   source_quote: string | null
 }
 
-let warned = false
+type Notify = (typeof import('@/lib/notifications/notify-member'))['notifyMember']
+
+let missingWarned = false
 
 export async function remindOverdueFollowUps(args: {
   accountId: string
@@ -66,62 +74,140 @@ export async function remindOverdueFollowUps(args: {
   const result: ReminderResult = { reminded: 0, escalated: 0 }
   const { accountId, now, tz } = args
   if (!args.canAlert || !args.teamOpen) return result
+
+  let remind: ClaimedRow[] = []
+  let escalate: ClaimedRow[] = []
   try {
-    const remind = await claim(accountId, 'remind', now)
-    const escalate = await claim(accountId, 'escalate', now)
-    if (!remind.length && !escalate.length) return result
+    remind = await claim(accountId, 'remind', now)
+    escalate = await claim(accountId, 'escalate', now)
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err)
+    if (/column .* does not exist/i.test(msg)) {
+      if (!missingWarned) {
+        missingWarned = true
+        console.warn('[promise-reminders] not run: migration 243 is not applied')
+      }
+    } else {
+      console.error('[promise-reminders] claim failed:', msg)
+    }
+  }
+  if (!remind.length && !escalate.length) return result
+  // RETURNING keeps no order: oldest first, so the longest-waiting get their own alert.
+  const oldestFirst = (a: ClaimedRow, b: ClaimedRow) => new Date(a.due_at).getTime() - new Date(b.due_at).getTime()
+  remind.sort(oldestFirst)
+  escalate.sort(oldestFirst)
 
-    const names = await contactNames(accountId, [...remind, ...escalate])
-    const { notifyMember } = await import('@/lib/notifications/notify-member')
+  // The rows are stamped now: nothing below may stop them being sent.
+  const names = await contactNames(accountId, [...remind, ...escalate]).catch((err) => {
+    console.warn('[promise-reminders] customer names not loaded:', err instanceof Error ? err.message : err)
+    return new Map<string, string>()
+  })
+  const { notifyMember } = await import('@/lib/notifications/notify-member')
 
-    for (const f of remind) {
-      const r = await notifyMember({
-        accountId,
-        userId: f.assigned_to ?? f.user_id,
-        kind: 'reminder',
+  // Reminders, grouped by the person each one belongs to.
+  for (const [userId, rows] of groupBy(remind, (f) => f.assigned_to ?? f.user_id)) {
+    result.reminded += await sendGroup(notifyMember, {
+      accountId, userId, rows, now, tz, names,
+      one: (f) => ({
         title: `Follow-up overdue: ${f.title}`,
         body: `It was due ${dueText(f.due_at, tz)} and is still open. Do it now, or move it to a new time.`,
-        fields: fieldsOf(f, names),
-        link: linkOf(f),
-        leadId: f.lead_id,
         dedupeKey: `followup_due:${f.id}:${f.due_at.toISOString()}`,
-        now,
-      })
-      if (r.stored) result.reminded++
-    }
+      }),
+      rest: (n, first) => ({
+        title: `${n} more follow-up${n === 1 ? '' : 's'} overdue`,
+        body: 'They are past their time and still open. Open your follow-ups to do them or move them.',
+        link: '/follow-ups?due=overdue&mine=1',
+        dedupeKey: `followup_due_more:${first.id}:${first.due_at.toISOString()}`,
+      }),
+    })
+  }
 
-    if (escalate.length) {
-      const people = await escalationPeople(accountId)
-      for (const f of escalate) {
-        const owner = f.assigned_to ?? f.user_id
-        let told = false
-        for (const userId of people) {
-          if (userId === owner) continue
-          const r = await notifyMember({
-            accountId,
-            userId,
-            kind: 'reminder',
-            title: `Follow-up still open a day late: ${f.title}`,
-            body: `It was due ${dueText(f.due_at, tz)}. Its owner was reminded and it is still not done.`,
-            fields: fieldsOf(f, names),
-            link: linkOf(f),
-            leadId: f.lead_id,
-            dedupeKey: `followup_late:${f.id}:${f.due_at.toISOString()}`,
-            now,
-          })
-          told = told || r.stored
-        }
-        if (told) result.escalated++
-      }
+  if (escalate.length) {
+    const people = await escalationPeople(accountId).catch((err) => {
+      console.warn('[promise-reminders] supervisors not loaded:', err instanceof Error ? err.message : err)
+      return [] as string[]
+    })
+    const counted = new Set<string>()
+    for (const userId of people) {
+      // Never the person the follow-up belongs to.
+      const rows = escalate.filter((f) => (f.assigned_to ?? f.user_id) !== userId)
+      if (!rows.length) continue
+      await sendGroup(notifyMember, {
+        accountId, userId, rows, now, tz, names,
+        one: (f) => ({
+          title: `Follow-up still open a day late: ${f.title}`,
+          body: `It was due ${dueText(f.due_at, tz)} and is still not done.`,
+          dedupeKey: `followup_late:${f.id}:${f.due_at.toISOString()}`,
+        }),
+        rest: (n, first) => ({
+          title: `${n} more follow-up${n === 1 ? '' : 's'} still open a day late`,
+          body: 'They are more than a day past their time and still not done.',
+          link: '/follow-ups?due=overdue',
+          dedupeKey: `followup_late_more:${first.id}:${first.due_at.toISOString()}`,
+        }),
+        onStored: (f) => counted.add(f.id),
+      })
     }
-  } catch (err) {
-    if (!warned) {
-      warned = true
-      console.warn('[promise-reminders] not run (migration 243 applied?):', err instanceof Error ? err.message : err)
-    }
+    result.escalated = counted.size
   }
   return result
 }
+
+/**
+ * Up to MAX_EACH alerts for one person, then one alert for the rest.
+ * Returns how many follow-ups an alert that was stored covered.
+ */
+async function sendGroup(
+  notifyMember: Notify,
+  g: {
+    accountId: string
+    userId: string
+    rows: ClaimedRow[]
+    now: Date
+    tz: string
+    names: Map<string, string>
+    one: (f: ClaimedRow) => { title: string; body: string; dedupeKey: string }
+    rest: (n: number, first: ClaimedRow) => { title: string; body: string; link: string; dedupeKey: string }
+    onStored?: (f: ClaimedRow) => void
+  },
+): Promise<number> {
+  let covered = 0
+  const each = g.rows.slice(0, MAX_EACH)
+  const more = g.rows.slice(MAX_EACH)
+  for (const f of each) {
+    const r = await notifyMember({
+      accountId: g.accountId,
+      userId: g.userId,
+      kind: 'reminder',
+      ...g.one(f),
+      fields: fieldsOf(f, g.names),
+      link: linkOf(f),
+      leadId: f.lead_id,
+      now: g.now,
+    })
+    if (r.stored) {
+      covered++
+      g.onStored?.(f)
+    }
+  }
+  if (more.length) {
+    const r = await notifyMember({ accountId: g.accountId, userId: g.userId, kind: 'reminder', ...g.rest(more.length, more[0]), now: g.now })
+    if (r.stored) {
+      covered += more.length
+      more.forEach((f) => g.onStored?.(f))
+    }
+  }
+  return covered
+}
+
+/**
+ * A follow-up on a lead that is closed, lost or won is a leftover, not a
+ * promise anyone still has to keep. One without a lead counts.
+ */
+const LEAD_STILL_OPEN = Prisma.sql`(lead_id IS NULL OR EXISTS (
+  SELECT 1 FROM leads l WHERE l.id = follow_ups.lead_id AND l.account_id = follow_ups.account_id
+    AND l.status <> 'closed' AND l.lost_at IS NULL AND l.converted_at IS NULL
+))`
 
 /**
  * Takes up to PER_PASS follow-ups and stamps them in one statement; only the
@@ -140,6 +226,7 @@ async function claim(accountId: string, which: 'remind' | 'escalate', now: Date)
         WHERE account_id = ${accountId}::uuid AND status = 'pending'
           AND due_at <= ${due}::timestamptz AND due_at > ${oldest}::timestamptz
           AND (reminded_at IS NULL OR reminded_at < due_at)
+          AND ${LEAD_STILL_OPEN}
         ORDER BY due_at ASC
         LIMIT ${PER_PASS}
         FOR UPDATE SKIP LOCKED
@@ -160,6 +247,7 @@ async function claim(accountId: string, which: 'remind' | 'escalate', now: Date)
         AND due_at <= ${due}::timestamptz AND due_at > ${oldest}::timestamptz
         AND reminded_at IS NOT NULL AND reminded_at >= due_at AND reminded_at <= ${remindedBy}::timestamptz
         AND (escalated_at IS NULL OR escalated_at < due_at)
+        AND ${LEAD_STILL_OPEN}
       ORDER BY due_at ASC
       LIMIT ${PER_PASS}
       FOR UPDATE SKIP LOCKED
@@ -168,6 +256,17 @@ async function claim(accountId: string, which: 'remind' | 'escalate', now: Date)
     AND (f.escalated_at IS NULL OR f.escalated_at < f.due_at)
     RETURNING f.id, f.title, f.due_at, f.assigned_to, f.user_id, f.lead_id, f.contact_id, f.source, f.source_quote
   `)
+}
+
+function groupBy<T>(rows: T[], key: (r: T) => string): Map<string, T[]> {
+  const out = new Map<string, T[]>()
+  for (const r of rows) {
+    const k = key(r)
+    const list = out.get(k)
+    if (list) list.push(r)
+    else out.set(k, [r])
+  }
+  return out
 }
 
 async function contactNames(accountId: string, rows: ClaimedRow[]): Promise<Map<string, string>> {
@@ -204,7 +303,7 @@ function linkOf(f: ClaimedRow): string {
   return f.lead_id ? `/leads/${f.lead_id}` : '/follow-ups?due=overdue&mine=1'
 }
 
-/** "Tue 22 Dec, 2:30 pm" in the business's zone. */
+/** "Tue, 22 Dec, 2:30 pm" in the business's zone. */
 export function dueText(d: Date, tz: string): string {
   return d.toLocaleString('en-IN', { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', hour12: true, timeZone: tz })
 }

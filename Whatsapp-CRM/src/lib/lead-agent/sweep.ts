@@ -95,6 +95,14 @@ export async function sweepAccount(accountId: string, now: Date, started = Date.
   let actions = 0
   let nudges = 0
   let processed = 0
+
+  // Step 3: a follow-up past its time tells its owner, and a supervisor a day later
+  // (working hours only; Suggest sends nothing). Before the lead loop: it is a few
+  // queries, no AI, and the AI work below must not use up its time.
+  {
+    const r = await remindOverdueFollowUps({ accountId, now, tz, teamOpen, canAlert: capabilitiesOf(mode).writesInternally })
+    actions += r.reminded + r.escalated
+  }
   for (const lead of leads) {
     if (Date.now() - started > RUN_BUDGET_MS) break
     try {
@@ -119,12 +127,6 @@ export async function sweepAccount(accountId: string, now: Date, started = Date.
     actions += r.warned
   }
 
-  // Step 3: a follow-up past its time tells its owner, and a supervisor a day later
-  // (working hours only; Suggest sends nothing).
-  if (Date.now() - started <= RUN_BUDGET_MS) {
-    const r = await remindOverdueFollowUps({ accountId, now, tz, teamOpen, canAlert: capabilitiesOf(mode).writesInternally })
-    actions += r.reminded + r.escalated
-  }
 
   // "Ask the owner when stuck": new chats that may be leads (one cheap AI call each, once per chat, ever).
   if (settings.decisions?.enabled && settings.decisions.askNewChatLeads !== 'off') {

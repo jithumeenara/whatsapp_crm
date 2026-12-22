@@ -14,6 +14,7 @@ const h = vi.hoisted(() => ({
   profiles: [] as Array<{ user_id: string; account_role: string }>,
   sent: [] as Array<Record<string, unknown>>,
   fail: false,
+  contactsFail: false,
 }))
 
 vi.mock('@/lib/db', () => ({
@@ -26,7 +27,12 @@ vi.mock('@/lib/db', () => ({
       if (/SET escalated_at/.test(text)) return h.escalateRows
       return []
     },
-    contact: { findMany: async () => [{ id: 'c1', name: 'Anu Joseph' }] },
+    contact: {
+      findMany: async () => {
+        if (h.contactsFail) throw new Error('connection reset')
+        return [{ id: 'c1', name: 'Anu Joseph' }]
+      },
+    },
     profile: {
       findMany: async (a: { where: { account_role: { in: string[] } } }) =>
         h.profiles.filter((p) => a.where.account_role.in.includes(p.account_role)),
@@ -40,7 +46,7 @@ vi.mock('@/lib/notifications/notify-member', () => ({
   },
 }))
 
-import { ESCALATE_AFTER_MS, ESCALATE_GAP_MS, REMIND_AFTER_MS, REMIND_WINDOW_MS, remindOverdueFollowUps } from './promise-reminders'
+import { ESCALATE_AFTER_MS, ESCALATE_GAP_MS, MAX_EACH, REMIND_AFTER_MS, REMIND_WINDOW_MS, remindOverdueFollowUps } from './promise-reminders'
 
 const ACC = '11111111-1111-4111-8111-111111111111'
 const AGENT = '22222222-2222-4222-8222-222222222222'
@@ -66,6 +72,7 @@ beforeEach(() => {
   h.profiles = [{ user_id: SUP, account_role: 'supervisor' }, { user_id: OWNER, account_role: 'owner' }]
   h.sent = []
   h.fail = false
+  h.contactsFail = false
 })
 
 describe('overdue follow-up reminders', () => {
@@ -149,5 +156,53 @@ describe('overdue follow-up reminders', () => {
   it('a server without migration 243 does not throw', async () => {
     h.fail = true
     await expect(run()).resolves.toEqual({ reminded: 0, escalated: 0 })
+  })
+
+  it('a closed, lost or won lead\'s leftover follow-up is not reminded (both claims check the lead)', async () => {
+    await run()
+    for (const which of ['SET reminded_at', 'SET escalated_at']) {
+      const q = h.sql.find((s) => s.text.includes(which))!
+      expect(q.text).toMatch(/lead_id IS NULL OR EXISTS/)
+      expect(q.text).toMatch(/status <> 'closed'/)
+      expect(q.text).toMatch(/lost_at IS NULL/)
+      expect(q.text).toMatch(/converted_at IS NULL/)
+    }
+  })
+
+  it('a failed name lookup after the claim still sends every claimed reminder', async () => {
+    h.remindRows = [row(), row({ id: 'f2', title: 'Send the quote' })]
+    h.contactsFail = true
+    const r = await run()
+    expect(r.reminded).toBe(2)
+    expect(h.sent.map((s) => s.dedupeKey)).toEqual([`followup_due:f1:${due.toISOString()}`, `followup_due:f2:${due.toISOString()}`])
+  })
+
+  it('a backlog does not flood one person: a few alerts each, then one for the rest', async () => {
+    h.remindRows = [1, 2, 3, 4, 5].map((i) => row({ id: 'f' + i, title: 'Call ' + i }))
+    const r = await run()
+    expect(r.reminded).toBe(5)
+    expect(h.sent).toHaveLength(MAX_EACH + 1)
+    const last = h.sent[MAX_EACH]
+    expect(last.userId).toBe(AGENT)
+    expect(String(last.title)).toContain(String(5 - MAX_EACH))
+    expect(last.link).toBe('/follow-ups?due=overdue&mine=1')
+  })
+
+  it('a backlog does not flood a supervisor either, and never says the owner was reminded', async () => {
+    h.profiles = [{ user_id: SUP, account_role: 'supervisor' }]
+    h.escalateRows = [1, 2, 3, 4, 5].map((i) => row({ id: 'f' + i, title: 'Call ' + i }))
+    const r = await run()
+    expect(r.escalated).toBe(5)
+    expect(h.sent).toHaveLength(MAX_EACH + 1)
+    expect(h.sent.every((s) => s.userId === SUP)).toBe(true)
+    expect(JSON.stringify(h.sent)).not.toMatch(/was reminded/)
+    expect(h.sent[MAX_EACH].link).toBe('/follow-ups?due=overdue')
+  })
+
+  it('the oldest overdue ones get their own alert first, whatever order the database returns', async () => {
+    const at = (h: number) => new Date(now.getTime() - h * 3_600_000)
+    h.remindRows = [row({ id: 'f2', due_at: at(2) }), row({ id: 'f5', due_at: at(5) }), row({ id: 'f1', due_at: at(1) }), row({ id: 'f4', due_at: at(4) }), row({ id: 'f3', due_at: at(3) })]
+    await run()
+    expect(h.sent.slice(0, MAX_EACH).map((s) => String(s.dedupeKey).split(':')[1])).toEqual(['f5', 'f4', 'f3'])
   })
 })
