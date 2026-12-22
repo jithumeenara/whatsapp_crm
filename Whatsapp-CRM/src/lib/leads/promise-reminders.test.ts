@@ -205,4 +205,12 @@ describe('overdue follow-up reminders', () => {
     await run()
     expect(h.sent.slice(0, MAX_EACH).map((s) => String(s.dedupeKey).split(':')[1])).toEqual(['f5', 'f4', 'f3'])
   })
+
+  it("a customer's own promise asks whether it happened, not 'do it now'", async () => {
+    h.remindRows = [row({ title: 'Customer said they would pay the course fee', source: 'customer_words', source_quote: 'I will pay on Friday' })]
+    await run()
+    expect(String(h.sent[0].title)).toBe('Check: Customer said they would pay the course fee')
+    expect(String(h.sent[0].body)).toMatch(/whether it happened/)
+    expect(JSON.stringify(h.sent[0].fields)).toContain('I will pay on Friday')
+  })
 })

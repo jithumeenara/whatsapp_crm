@@ -31,29 +31,61 @@ const ASCII_TIME = new RegExp(
   [
     // English
     String.raw`\b(today|tonight|tomorrow|tmrw|tmr|tomo|day after|next (week|month|mon|tue|wed|thu|fri|sat|sun)\w*|this (week|weekend|evening|morning|month)|weekend|month end|end of (the )?month)\b`,
-    String.raw`\b(mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)(day)?\b`,
+    String.raw`\b(monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)\b`,
+    String.raw`\b(morning|evening|afternoon|night)\b`,
     String.raw`\b(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\s*\d{1,2}\b|\b\d{1,2}(st|nd|rd|th)?\s*(of\s*)?(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\b`,
-    String.raw`\b\d{1,2}\s*(am|pm)\b|\b\d{1,2}[:.]\d{2}\s*(am|pm)?\b|\bo'?clock\b`,
+    // Times: "4pm", "4:30", "4.30 pm" - but not a price such as "12.50".
+    String.raw`\b\d{1,2}\s*(am|pm)\b|\b\d{1,2}:\d{2}\b|\b\d{1,2}\.\d{2}\s*(am|pm)\b|\bo'?clock\b`,
     String.raw`\b\d{1,2}(st|nd|rd|th)\b|\b\d{1,2}[/-]\d{1,2}([/-]\d{2,4})?\b`,
-    String.raw`\b(salary|in \d+ days?|after \d+ days?)\b`,
+    String.raw`\b(salary|in (a|one|\d+) (days?|weeks?)|after \d+ days?|within \d+ days?)\b`,
     // Manglish
-    String.raw`\b(naale|nale|naaley|nalae|mattannal|mattanal|innu|adutha|aazhcha|azhcha|maasam|masam|vaikunneram|vaikitt?u|raavile|ravile|uchakku|thinkal|chovva|budhan|vyazham|velli|velliyazhcha|shani|shaniyazhcha|njayar|njayarazhcha|shambalam|sambalam|\d{1,2}(nu|inu|aam thiyathi))\b`,
+    String.raw`\b(naale|nale|naaley|nalae|naalekku|nalekku|mattannal|mattanal|innu|adutha|aazhcha|azhcha|maasam|masam|divasam|dhivasam|kazhinju|kazhinj|vaikunneram|vaikitt?u|raavile|ravile|uchakku|thinkal|chovva|budhan|vyazham|velli|velliyazhcha|shani|shaniyazhcha|njayar|njayarazhcha|shambalam|sambalam|\d{1,2}\s*-?\s*(nu|inu|aam thiyathi))\b`,
     // Hindi in Latin letters
     String.raw`\b(kal|parso|agle|subah|shaam)\b`,
   ].join('|'),
   'i',
 )
 
-const MALAYALAM_TIME = ['നാളെ', 'മറ്റന്നാൾ', 'ഇന്ന്', 'അടുത്ത', 'ആഴ്ച', 'മാസം', 'വൈകുന്നേരം', 'വൈകിട്ട്', 'രാവിലെ', 'ഉച്ചയ്ക്ക്',
-  'തിങ്കൾ', 'ചൊവ്വ', 'ബുധൻ', 'വ്യാഴ', 'വെള്ളി', 'ശനി', 'ഞായർ', 'ശമ്പളം', 'മണി', 'തീയതി', 'തിയതി']
+/**
+ * Malayalam stems, matched inside words (Malayalam has no \b). Weekdays are
+ * cut before the final chillu so both "തിങ്കൾ" and "തിങ്കളാഴ്ച" match, and
+ * "ാഴ്ച" (the vowel sign) catches "ഒരാഴ്ച", "തിങ്കളാഴ്ച" and the rest.
+ */
+const MALAYALAM_TIME = ['നാളെ', 'മറ്റന്നാ', 'ഇന്ന്', 'അടുത്ത', 'ആഴ്ച', 'ാഴ്ച', 'മാസ', 'ദിവസ', 'കഴിഞ്ഞ്', 'വൈകുന്നേരം', 'വൈകിട്ട',
+  'രാവിലെ', 'ഉച്ചയ്ക്ക', 'തിങ്ക', 'ചൊവ്വ', 'ബുധ', 'വ്യാഴ', 'വെള്ളി', 'ശനി', 'ഞായ', 'ശമ്പള', 'മണി', 'തീയതി', 'തിയതി']
+
+/** Old-style chillu (consonant + virama + ZWJ) written as the one-letter chillu, so stems match either spelling. */
+const LEGACY_CHILLU: Array<[string, string]> = [
+  ['\u0d23\u0d4d\u200d', '\u0d7a'], ['\u0d28\u0d4d\u200d', '\u0d7b'], ['\u0d30\u0d4d\u200d', '\u0d7c'],
+  ['\u0d32\u0d4d\u200d', '\u0d7d'], ['\u0d33\u0d4d\u200d', '\u0d7e'],
+]
+
+function normalMalayalam(t: string): string {
+  let out = t.normalize('NFC')
+  for (const [old, now] of LEGACY_CHILLU) out = out.split(old).join(now)
+  return out.replace(/[\u200c\u200d]/g, '')
+}
 
 /** Cheap check before any AI is spent: does the message name a time at all? */
 export function hasTimeWord(text: string | null | undefined): boolean {
   const t = (text ?? '').trim()
   if (!t) return false
   if (ASCII_TIME.test(t)) return true
-  return MALAYALAM_TIME.some((w) => t.includes(w))
+  const ml = normalMalayalam(t)
+  return MALAYALAM_TIME.some((w) => ml.includes(w))
 }
+
+/**
+ * A rough superset of hasTimeWord for SQL (Postgres ~*), so the newest-first
+ * candidate list is not filled up by messages that name no time at all.
+ */
+export const SQL_TIME_HINT = [
+  '[0-9]', 'today', 'tonight', 'tomorrow', 'tmr', 'tomo', 'day after', 'week', 'month', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun',
+  'morning', 'evening', 'afternoon', 'night', 'jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec',
+  'clock', 'salary', 'days', 'naal', 'nale', 'nalae', 'mattan', 'innu', 'adutha', 'azhcha', 'masam', 'maasam', 'divas', 'dhivas',
+  'kazhinj', 'vaiku', 'vaikit', 'ravile', 'raavile', 'uchak', 'thinkal', 'chovva', 'budhan', 'vyazham', 'velli', 'shani', 'njayar',
+  'shambal', 'sambal', 'kal', 'parso', 'agle', 'subah', 'shaam', ...MALAYALAM_TIME,
+].join('|')
 
 export function promiseSystemPrompt(): string {
   return [
@@ -67,30 +99,45 @@ export function promiseSystemPrompt(): string {
   ].join('\n')
 }
 
-/** The AI's answer, or null when it is not a usable promise. */
-export function parsePromise(raw: string): CustomerPromise | null {
+export type PromiseAnswer =
+  | { status: 'promise'; value: CustomerPromise }
+  /** The AI read it and there is no usable promise: a real "no". */
+  | { status: 'none' }
+  /** Empty, cut off or not JSON: nothing was learned, ask again later. */
+  | { status: 'unreadable' }
+
+const LINK_OR_HANDLE = /https?:|www\.|\.(com|in|net|org|io|me|ly)\b|@\w/i
+
+/** The AI's answer, telling a real "no" apart from an answer that could not be read. */
+export function readPromiseAnswer(raw: string): PromiseAnswer {
   const m = /\{[\s\S]*\}/.exec(raw ?? '')
-  if (!m) return null
+  if (!m) return { status: 'unreadable' }
   let o: Record<string, unknown>
   try {
     o = JSON.parse(m[0]) as Record<string, unknown>
   } catch {
-    return null
+    return { status: 'unreadable' }
   }
-  if (o.found !== true) return null
+  if (typeof o.found !== 'boolean') return { status: 'unreadable' }
+  if (o.found !== true) return { status: 'none' }
   const kind = typeof o.kind === 'string' ? o.kind.trim().toLowerCase() : ''
-  if (!(PROMISE_KINDS as readonly string[]).includes(kind)) return null
+  // call_back: the customer assistant's schedule_callback books that one.
+  if (!(PROMISE_KINDS as readonly string[]).includes(kind)) return { status: 'none' }
   const what = typeof o.what === 'string' ? cleanLine(maskPhones(o.what.replace(/\s+/g, ' ')), 100) : ''
-  if (!what) return null
+  // A link or @handle never goes into a title that staff alerts carry.
+  if (!what || LINK_OR_HANDLE.test(what)) return { status: 'none' }
   const date = typeof o.date === 'string' ? o.date.trim() : ''
-  if (!/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(date)) return null
-  let time: string | null = null
-  if (o.time !== null && o.time !== undefined && o.time !== '') {
-    const t = typeof o.time === 'string' ? o.time.trim() : ''
-    if (!/^([01]?\d|2[0-3]):[0-5]\d$/.test(t)) return null
-    time = t
-  }
-  return { kind: kind as PromiseKind, what, date, time }
+  if (!/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(date)) return { status: 'none' }
+  // A time it cannot read is dropped; the day still holds (10:00 is used).
+  const t = typeof o.time === 'string' ? o.time.trim() : ''
+  const time = /^([01]?\d|2[0-3]):[0-5]\d$/.test(t) ? t : null
+  return { status: 'promise', value: { kind: kind as PromiseKind, what, date, time } }
+}
+
+/** The AI's answer, or null when it is not a usable promise. */
+export function parsePromise(raw: string): CustomerPromise | null {
+  const a = readPromiseAnswer(raw)
+  return a.status === 'promise' ? a.value : null
 }
 
 /** No time said: this hour of the morning on that day. */

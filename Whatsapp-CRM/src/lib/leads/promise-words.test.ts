@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { dueFromPromise, hasTimeWord, parsePromise, promiseTitle } from './promise-words'
+import { dueFromPromise, hasTimeWord, parsePromise, promiseTitle, readPromiseAnswer } from './promise-words'
 
 /**
  * Lead AI step 3, part B: a customer's own time-bound promise ("I'll pay on
@@ -22,9 +22,21 @@ describe('hasTimeWord: only messages that name a time are sent to the AI', () =>
     'salary kittiyal 5nu adakkam',
     'velliyazhcha varam',
     'will send docs on 24/12',
+    "I'll pay on Wednesday",
+    'coming saturday',
+    'തിങ്കളാഴ്ച വരാം',
+    'ബുധനാഴ്ച അയക്കാം',
+    'ഞായറാഴ്ച വിളിക്കാം',
+    'ഒരാഴ്ച കഴിഞ്ഞ് പറയാം',
+    'രണ്ട് ദിവസം കഴിഞ്ഞ് വരാം',
+    'തിങ്കള\u0d4d\u200dആഴ്ച വരാം',
+    'naalekku varam',
+    '2 divasam kazhinju',
+    '5 nu varam',
+    'in the evening I will send',
   ])('yes: %s', (text) => expect(hasTimeWord(text)).toBe(true))
 
-  it.each(['ok thanks', 'what is the fee?', 'ശരി', 'Send me the brochure', '', 'hmm'])('no: %s', (text) =>
+  it.each(['ok thanks', 'what is the fee?', 'ശരി', 'Send me the brochure', '', 'hmm', 'the price is 12.50'])('no: %s', (text) =>
     expect(hasTimeWord(text)).toBe(false),
   )
 })
@@ -47,10 +59,11 @@ describe('parsePromise', () => {
     ['a request for us to call them (the callback tool handles that)', '{"found":true,"kind":"call_back","what":"call them","date":"2026-12-23","time":"10:00"}'],
     ['no day', '{"found":true,"kind":"pay","what":"pay","date":null,"time":null}'],
     ['a bad date', '{"found":true,"kind":"pay","what":"pay","date":"23-12-2026","time":null}'],
-    ['a bad time', '{"found":true,"kind":"pay","what":"pay","date":"2026-12-23","time":"25:00"}'],
     ['an unknown kind', '{"found":true,"kind":"dance","what":"x","date":"2026-12-23","time":null}'],
     ['no what', '{"found":true,"kind":"pay","what":"","date":"2026-12-23","time":null}'],
     ['garbage', 'sorry I cannot'],
+    ['a link in what (never into staff alerts)', '{"found":true,"kind":"pay","what":"pay at https://evil.example","date":"2026-12-23","time":null}'],
+    ['a handle in what', '{"found":true,"kind":"send","what":"send to @someone","date":"2026-12-23","time":null}'],
   ])('null for %s', (_why, raw) => expect(parsePromise(raw)).toBeNull())
 
   it('keeps "what" short, one line and without phone numbers', () => {
@@ -85,5 +98,21 @@ describe('dueFromPromise: the day in the business zone', () => {
 describe('promiseTitle', () => {
   it('says it is the customer who promised', () => {
     expect(promiseTitle({ kind: 'pay', what: 'pay the course fee', date: '2026-12-25', time: null })).toBe('Customer said they would pay the course fee')
+  })
+})
+
+describe('readPromiseAnswer: a real "no" is not the same as an unreadable answer', () => {
+  it('found:false and a call-back request are a real no', () => {
+    expect(readPromiseAnswer('{"found":false}')).toEqual({ status: 'none' })
+    expect(readPromiseAnswer('{"found":true,"kind":"call_back","what":"call","date":"2026-12-23","time":null}')).toEqual({ status: 'none' })
+  })
+  it('empty, cut-off or non-JSON answers are unreadable (tried again later, never recorded as no)', () => {
+    for (const raw of ['', 'sorry', '{"found":true,"kind":"pa', '\u0060\u0060\u0060']) expect(readPromiseAnswer(raw)).toEqual({ status: 'unreadable' })
+  })
+  it('a time it cannot read is dropped (10:00 is used), the promise is kept', () => {
+    for (const time of ['25:00', '17:00:00', '5 PM']) {
+      const r = readPromiseAnswer(`{"found":true,"kind":"pay","what":"pay","date":"2026-12-23","time":"${time}"}`)
+      expect(r).toEqual({ status: 'promise', value: { kind: 'pay', what: 'pay', date: '2026-12-23', time: null } })
+    }
   })
 })

@@ -11,7 +11,7 @@ import { buildSummaryTranscript, type TranscriptRow } from '@/lib/ai/lead-summar
 import { generateAiReplyWithFallback } from '@/lib/ai/providers/registry'
 import { recordAiUsage } from '@/lib/ai/usage'
 import { cleanLine } from './text'
-import { parsePromise, promiseSystemPrompt, type CustomerPromise } from '@/lib/leads/promise-words'
+import { promiseSystemPrompt, readPromiseAnswer, type CustomerPromise } from '@/lib/leads/promise-words'
 
 export type EnquiryVerdict = { isEnquiry: 'yes' | 'no' | 'unsure'; confidence: number; why: string }
 
@@ -113,7 +113,8 @@ export async function briefFor(args: { accountId: string; rows: TranscriptRow[];
 /**
  * Lead AI step 3 part B: did the customer's newest message promise something
  * on a day ("I'll pay on Friday")? rows end with that message; the chat is
- * masked before it leaves. ok + null = no usable promise.
+ * masked before it leaves. ok + null = the AI read it and found no usable
+ * promise; an empty, cut-off or non-JSON answer is 'failed' (asked again later).
  */
 export async function readCustomerPromise(args: { accountId: string; rows: TranscriptRow[]; messageDate: string; conversationId: string; now: Date }): Promise<AiOutcome<CustomerPromise | null>> {
   const t = buildSummaryTranscript(args.rows)
@@ -121,5 +122,7 @@ export async function readCustomerPromise(args: { accountId: string; rows: Trans
   const user = `The newest message was written on ${args.messageDate}. The chat, oldest first; the LAST Customer line is the newest message:\n\n${t.text}`
   const r = await oneCall({ accountId: args.accountId, system: promiseSystemPrompt(), user, maxTokens: 150, conversationId: args.conversationId, now: args.now })
   if (!r.ok) return r
-  return { ok: true, value: parsePromise(r.reply) }
+  const a = readPromiseAnswer(r.reply)
+  if (a.status === 'unreadable') return { ok: false, reason: 'failed' }
+  return { ok: true, value: a.status === 'promise' ? a.value : null }
 }

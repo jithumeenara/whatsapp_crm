@@ -109,8 +109,7 @@ export async function remindOverdueFollowUps(args: {
     result.reminded += await sendGroup(notifyMember, {
       accountId, userId, rows, now, tz, names,
       one: (f) => ({
-        title: `Follow-up overdue: ${f.title}`,
-        body: `It was due ${dueText(f.due_at, tz)} and is still open. Do it now, or move it to a new time.`,
+        ...remindText(f, tz),
         dedupeKey: `followup_due:${f.id}:${f.due_at.toISOString()}`,
       }),
       rest: (n, first) => ({
@@ -301,6 +300,19 @@ function fieldsOf(f: ClaimedRow, names: Map<string, string>): Array<{ label: str
 
 function linkOf(f: ClaimedRow): string {
   return f.lead_id ? `/leads/${f.lead_id}` : '/follow-ups?due=overdue&mine=1'
+}
+
+/**
+ * A follow-up made from the customer's own words asks whether it happened (the
+ * time may be a default 10:00 they never said); every other one asks for it
+ * to be done.
+ */
+function remindText(f: ClaimedRow, tz: string): { title: string; body: string } {
+  const when = dueText(f.due_at, tz)
+  if (f.source === 'customer_words') {
+    return { title: `Check: ${f.title}`, body: `The customer said this for ${when}. Check whether it happened, then mark it done or move it.` }
+  }
+  return { title: `Follow-up overdue: ${f.title}`, body: `It was due ${when} and is still open. Do it now, or move it to a new time.` }
 }
 
 /** "Tue, 22 Dec, 2:30 pm" in the business's zone. */

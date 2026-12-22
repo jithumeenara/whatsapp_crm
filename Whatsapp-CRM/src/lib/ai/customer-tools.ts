@@ -39,6 +39,7 @@ import {
   type FunctionDeclaration,
   type FunctionDeclarationSchemaProperty,
 } from '@/lib/ai/genai'
+import { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/db'
 import { usablePhone } from '@/lib/contacts/validate'
 import { businessTimezone, humanDate } from './human-date'
@@ -284,8 +285,20 @@ const TOOLS: Record<string, CustomerToolImpl> = {
     },
     async run(_args, ctx) {
       const tz = await businessTimezone(ctx.accountId)
+      // The Lead AI's own tracking follow-ups (made from the customer's or the
+      // team's words, migration 243) are not bookings, and their titles are AI
+      // text built from what the customer typed: never read back to the
+      // customer assistant. A server without the column has none.
+      const tracking = await prisma.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+        SELECT id FROM follow_ups
+        WHERE account_id = ${ctx.accountId}::uuid AND contact_id = ${ctx.contactId}::uuid
+          AND status = 'pending' AND source IS NOT NULL
+      `).catch(() => [] as Array<{ id: string }>)
       const followUps = await prisma.followUp.findMany({
-        where: { account_id: ctx.accountId, contact_id: ctx.contactId, status: 'pending' },
+        where: {
+          account_id: ctx.accountId, contact_id: ctx.contactId, status: 'pending',
+          ...(tracking.length ? { id: { notIn: tracking.map((t) => t.id) } } : {}),
+        },
         select: { title: true, due_at: true, note: true },
         orderBy: { due_at: 'asc' },
         take: MAX_ROWS,

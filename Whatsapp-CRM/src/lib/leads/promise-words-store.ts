@@ -4,39 +4,54 @@
  *
  * Each sweep pass looks at customers' messages from the last two days on
  * contacts with an open lead. A message that names no time is skipped for
- * free (hasTimeWord); one that does gets ONE small AI call (masked chat,
- * budget-checked, recorded as 'lead_agent' usage). A promise with a day:
+ * free (a rough SQL filter, then hasTimeWord); one that does gets ONE small
+ * AI call (masked chat, budget-checked, recorded as 'lead_agent' usage). A
+ * promise with a day:
  *   - Assist / Autopilot: a follow-up "Customer said they would ...", due
- *     that day (10:00 when no time was said), for the lead's owner - or its
- *     creator when nobody owns it - marked source 'customer_words' with the
- *     message id (one per message, ever) and the words themselves;
- *   - Suggest: only the agent's log says what it would have added.
- * Every message is looked at once (lead_agent_actions 'promise_scan'); a
- * budget stop or AI outage records nothing, so it is tried again later.
- * Nothing is made when the day has passed, or a follow-up for that contact
- * is already set within three hours of it (a call back the customer
- * assistant booked, say).
+ *     that day (10:00 when no time was said), for the lead's owner - its
+ *     creator, else a workspace owner, when that person is not an active
+ *     member - marked source 'customer_words' with the message id (one per
+ *     message, ever) and the words themselves;
+ *   - Suggest: only the agent's log says what it would have added, under
+ *     its own key, so switching to Assist later still makes it.
+ * Rules:
+ *  - each message is looked at once per mode (lead_agent_actions); a budget
+ *    stop, an AI outage or an unreadable answer records nothing and ends the
+ *    pass, so it is tried again later;
+ *  - the follow-up is written first and logged after, so the log never says
+ *    "added" for one that does not exist;
+ *  - at most one message per chat per pass, and none for a customer who
+ *    already has MAX_OPEN_PER_CONTACT open promise follow-ups;
+ *  - nothing is made when the day has passed, lies before the message was
+ *    written, is more than a year away, or a follow-up for that contact is
+ *    already set within three hours of it (a call back the customer
+ *    assistant booked, say);
+ *  - a server without migration 243 reads nothing and spends no AI.
  * No next/server imports: called from the lead-agent sweep.
  */
 import { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/db'
+import { dayKey } from '@/lib/audit/zoned'
 import type { AgentMode } from '@/lib/lead-agent/modes'
 import { capabilitiesOf } from '@/lib/lead-agent/modes'
 import { claimAction } from '@/lib/lead-agent/store'
 import type { AiOutcome } from '@/lib/lead-agent/decisions/ai-calls'
 import type { TranscriptRow } from '@/lib/ai/lead-summary'
 import { cleanLine, maskPhones } from '@/lib/notifications/member-alerts'
-import { dueFromPromise, hasTimeWord, promiseTitle, type CustomerPromise } from './promise-words'
+import { dueFromPromise, hasTimeWord, promiseTitle, SQL_TIME_HINT, type CustomerPromise } from './promise-words'
 import { dueText } from './promise-reminders'
 
 /** AI calls per account per pass. */
 export const SCAN_PER_PASS = 6
 export const LOOKBACK_MS = 48 * 3_600_000
+/** Open promise follow-ups one customer may have before no more are made. */
+export const MAX_OPEN_PER_CONTACT = 3
 const CANDIDATES = 200
 const CONTEXT_MESSAGES = 8
 /** A follow-up for the same contact this close to the promised time already covers it. */
 const OVERLAP_MS = 3 * 3_600_000
-const ACTION = 'promise_scan'
+const ACTION_WRITE = 'promise_scan'
+const ACTION_SUGGEST = 'promise_scan_suggest'
 
 export interface ScanResult {
   checked: number
@@ -64,6 +79,9 @@ const defaultDeps: PromiseDeps = {
   read: async (a) => (await import('@/lib/lead-agent/decisions/ai-calls')).readCustomerPromise(a),
 }
 
+let columnsKnown = false
+let missingWarned = false
+
 export async function scanCustomerPromises(
   args: { accountId: string; mode: AgentMode; now: Date; tz: string },
   deps: PromiseDeps = defaultDeps,
@@ -72,53 +90,72 @@ export async function scanCustomerPromises(
   const { accountId, mode, now, tz } = args
   if (mode === 'off') return result
   const writes = capabilitiesOf(mode).writesInternally
+  const action = writes ? ACTION_WRITE : ACTION_SUGGEST
 
   let candidates: Candidate[]
   try {
-    candidates = await loadCandidates(accountId, now)
+    if (!(await hasPromiseColumns())) return result
+    candidates = await loadCandidates(accountId, now, action)
   } catch (err) {
     console.error('[promise-words] candidates not loaded:', err instanceof Error ? err.message : err)
     return result
   }
 
+  const chatsThisPass = new Set<string>()
   for (const m of candidates) {
     if (result.checked >= SCAN_PER_PASS) break
+    if (chatsThisPass.has(m.conversation_id)) continue
     const words = (m.content_text ?? '').trim() || (m.transcript ?? '').trim()
     if (!hasTimeWord(words)) continue
     // One message failing must not stop the rest.
     try {
+      if ((await openPromises(accountId, m.contact_id)) >= MAX_OPEN_PER_CONTACT) continue
+      chatsThisPass.add(m.conversation_id)
       const rows = await contextFor(m)
       result.checked++
       const out = await deps.read({ accountId, rows, messageDate: dayText(m.created_at, tz), conversationId: m.conversation_id, now })
       if (!out.ok) {
-        if (out.reason === 'budget' || out.reason === 'no_ai') break
-        await skip(accountId, m, 'The AI could not read this message.')
-        continue
+        if (out.reason === 'empty') {
+          await log(accountId, m, action, 'skipped', 'The message has no words to read.')
+          continue
+        }
+        // Budget, no AI, an outage or an unreadable answer: nothing learned; try again next pass.
+        break
       }
       const p = out.value
       if (!p) {
-        await skip(accountId, m, 'No promise with a day in it.')
+        await log(accountId, m, action, 'skipped', 'No promise with a day in it.')
         continue
       }
       const due = dueFromPromise(p, tz, now)
-      if (!due) {
-        await skip(accountId, m, `"${p.what}" - the day has passed or is too far away.`)
+      if (!due || p.date < dayKey(m.created_at, tz)) {
+        await log(accountId, m, action, 'skipped', `"${p.what}" - the day has passed, comes before the message, or is too far away.`)
         continue
       }
       if (await alreadyCovered(accountId, m.contact_id, due)) {
-        await skip(accountId, m, `"${p.what}" - a follow-up is already set for about then.`)
+        await log(accountId, m, action, 'skipped', `"${p.what}" - a follow-up is already set for about then.`)
         continue
       }
       const title = promiseTitle(p)
       const when = dueText(due, tz)
+      const payload = { messageId: m.id, kind: p.kind, due: due.toISOString() }
       if (!writes) {
-        const id = await claimAction({ accountId, leadId: m.lead_id, action: ACTION, status: 'suggested', reason: `Would add a follow-up: ${title} (${when}).`, payload: { messageId: m.id, kind: p.kind, due: due.toISOString() }, dayKey: m.id })
-        if (id) result.suggested++
+        if (await log(accountId, m, action, 'suggested', `Would add a follow-up: ${title} (${when}).`, payload)) result.suggested++
         continue
       }
-      const id = await claimAction({ accountId, leadId: m.lead_id, action: ACTION, status: 'done', reason: `Added a follow-up: ${title} (${when}).`, payload: { messageId: m.id, kind: p.kind, due: due.toISOString() }, dayKey: m.id })
-      if (!id) continue // another server took it
-      if (await insertFollowUp(accountId, m, title, due, quoteOf(words), tz)) result.made++
+      // Written first: a failed insert throws to the catch below and logs nothing, so it is tried again.
+      const owner = await activeOwner(accountId, m)
+      if (!owner) {
+        await log(accountId, m, action, 'skipped', 'Nobody active to give the follow-up to.')
+        continue
+      }
+      const made = await insertFollowUp(accountId, m, owner, title, due, quoteOf(words), tz)
+      if (made) {
+        await log(accountId, m, action, 'done', `Added a follow-up: ${title} (${when}).`, payload)
+        result.made++
+      } else {
+        await log(accountId, m, action, 'skipped', 'A follow-up from this message already exists.', payload)
+      }
     } catch (err) {
       console.error(`[promise-words] message ${m.id} failed:`, err instanceof Error ? err.message : err)
     }
@@ -126,8 +163,27 @@ export async function scanCustomerPromises(
   return result
 }
 
-/** Customers' recent messages on contacts with an open lead, newest first, not looked at before. */
-async function loadCandidates(accountId: string, now: Date): Promise<Candidate[]> {
+/** Migration 243 applied? Checked until it is, then remembered. */
+async function hasPromiseColumns(): Promise<boolean> {
+  if (columnsKnown) return true
+  const rows = await prisma.$queryRaw<Array<{ ok: number }>>(Prisma.sql`
+    SELECT 1 AS ok FROM information_schema.columns
+    WHERE table_name = 'follow_ups' AND column_name = 'source_message_id'
+    LIMIT 1
+  `)
+  if (rows.length) {
+    columnsKnown = true
+    return true
+  }
+  if (!missingWarned) {
+    missingWarned = true
+    console.warn('[promise-words] not run: migration 243 is not applied')
+  }
+  return false
+}
+
+/** Customers' recent messages on contacts with an open lead, newest first, not looked at before in this mode. */
+async function loadCandidates(accountId: string, now: Date, action: string): Promise<Candidate[]> {
   const since = new Date(now.getTime() - LOOKBACK_MS).toISOString()
   return prisma.$queryRaw<Candidate[]>(Prisma.sql`
     SELECT m.id, m.conversation_id, m.content_text, m.transcript, m.created_at,
@@ -144,14 +200,24 @@ async function loadCandidates(accountId: string, now: Date): Promise<Candidate[]
     ) l ON true
     WHERE m.sender_type = 'customer' AND m.deleted_at IS NULL
       AND m.created_at > ${since}::timestamptz
+      AND COALESCE(NULLIF(m.content_text, ''), m.transcript, '') ~* ${SQL_TIME_HINT}
       AND NOT EXISTS (
         SELECT 1 FROM lead_agent_actions a
         WHERE a.account_id = ${accountId}::uuid
-          AND a.dedupe_key = l.id::text || ${`:${ACTION}:`} || m.id::text
+          AND a.dedupe_key = l.id::text || ${`:${action}:`} || m.id::text
       )
     ORDER BY m.created_at DESC
     LIMIT ${CANDIDATES}
   `)
+}
+
+async function openPromises(accountId: string, contactId: string): Promise<number> {
+  const rows = await prisma.$queryRaw<Array<{ n: number }>>(Prisma.sql`
+    SELECT count(*)::int AS n FROM follow_ups
+    WHERE account_id = ${accountId}::uuid AND contact_id = ${contactId}::uuid
+      AND status = 'pending' AND source = 'customer_words'
+  `)
+  return rows[0]?.n ?? 0
 }
 
 /** A little of the chat up to and including the message, oldest first. */
@@ -177,8 +243,18 @@ async function alreadyCovered(accountId: string, contactId: string, due: Date): 
   return rows.length > 0
 }
 
-async function insertFollowUp(accountId: string, m: Candidate, title: string, due: Date, quote: string, tz: string): Promise<boolean> {
-  const owner = m.assigned_to ?? m.lead_user_id
+/** The lead's owner, else its creator, else a workspace owner - whoever is still an active member here. */
+async function activeOwner(accountId: string, m: Candidate): Promise<string | null> {
+  for (const userId of [m.assigned_to, m.lead_user_id]) {
+    if (!userId) continue
+    const p = await prisma.profile.findFirst({ where: { account_id: accountId, user_id: userId }, select: { user_id: true } })
+    if (p) return p.user_id
+  }
+  const boss = await prisma.profile.findFirst({ where: { account_id: accountId, account_role: 'owner' }, select: { user_id: true } })
+  return boss?.user_id ?? null
+}
+
+async function insertFollowUp(accountId: string, m: Candidate, owner: string, title: string, due: Date, quote: string, tz: string): Promise<boolean> {
   const note = cleanLine(`From the customer's message (${dueText(m.created_at, tz)}): "${quote}"`, 500)
   const rows = await prisma.$queryRaw<Array<{ id: string }>>(Prisma.sql`
     INSERT INTO follow_ups (id, account_id, user_id, contact_id, lead_id, title, note, due_at, status, assigned_to,
@@ -192,8 +268,11 @@ async function insertFollowUp(accountId: string, m: Candidate, title: string, du
   return rows.length > 0
 }
 
-async function skip(accountId: string, m: Candidate, reason: string): Promise<void> {
-  await claimAction({ accountId, leadId: m.lead_id, action: ACTION, status: 'skipped', reason, payload: { messageId: m.id }, dayKey: m.id })
+async function log(
+  accountId: string, m: Candidate, action: string,
+  status: 'done' | 'suggested' | 'skipped', reason: string, payload: Record<string, unknown> = { messageId: m.id },
+): Promise<boolean> {
+  return Boolean(await claimAction({ accountId, leadId: m.lead_id, action, status, reason, payload, dayKey: m.id }))
 }
 
 /** The customer's words, one line, phone numbers shortened, at most 300 characters. */
