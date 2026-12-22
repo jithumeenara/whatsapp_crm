@@ -81,4 +81,28 @@ describe('the shared opening of the prompt (implicit caching)', () => {
     expect(a).toContain('REACH: wa.me/1?text=code-AAA')
     expect(a.indexOf('REACH:')).toBeGreaterThan(a.indexOf('TOOLS:'))
   })
+
+  // The registration override says it beats "any earlier instruction to hand
+  // registrations over". Before the move the tool rules came after every
+  // business rule; an escalation topic such as "registration" placed after
+  // them would no longer be "earlier", and a customer asking to register
+  // would be handed to a person instead.
+  it('the tool rules still come after the escalation topics and the fallback answer', async () => {
+    const withTopics = { ...aiConfig, escalation_topics: ['registration', 'refunds'] } as unknown as CustomerAiConfig
+    const p = (
+      await buildCustomerSystemPrompt({
+        aiConfig: withTopics,
+        accountId: 'acc-1',
+        contactId: 'c1',
+        customerMessage: 'I want to register',
+        selected: { qaPairs: [], documentChunks: [], confidence: 0 },
+        toolsAvailable: true,
+        sources: sources('NOW', 'C'),
+      })
+    ).systemPrompt
+    const tools = p.indexOf('TOOLS:')
+    expect(tools).toBeGreaterThan(p.indexOf('registration, refunds'))
+    expect(tools).toBeGreaterThan(p.indexOf('I will check with the team.'))
+    expect(p.indexOf('registration, refunds')).toBeGreaterThan(-1)
+  })
 })

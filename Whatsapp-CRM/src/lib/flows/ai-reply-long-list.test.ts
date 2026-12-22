@@ -25,6 +25,6 @@ describe("the chatbot's AI step gets the long-list rule", () => {
     const at = pipeline.indexOf('stable.push(GROUNDING_RULES)')
     expect(at).toBeGreaterThan(-1)
     const near = pipeline.slice(at, at + 400)
-    expect(near).toMatch(/if \(knowledgeBlock\) stable\.push\(LONG_LIST_RULES\)/)
+    expect(near).toMatch(/if \(knowledgeBlock\) (stable|parts)\.push\(LONG_LIST_RULES\)/)
   })
 })

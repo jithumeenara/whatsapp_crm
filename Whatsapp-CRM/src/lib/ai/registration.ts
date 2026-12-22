@@ -232,7 +232,9 @@ export async function listRegistrationForms(accountId: string): Promise<Registra
 
   const tables = await prisma.dataTable.findMany({
     where: { account_id: accountId, ai_can_register: true },
-    orderBy: { sort_order: 'asc' },
+    // id breaks sort_order ties: the form names are printed in the shared
+    // (cached) opening of the customer prompt and must not swap places.
+    orderBy: [{ sort_order: 'asc' }, { id: 'asc' }],
     select: {
       id: true,
       name: true,
@@ -242,7 +244,7 @@ export async function listRegistrationForms(accountId: string): Promise<Registra
       ai_capacity_by: true,
       ai_capacity_limit: true,
       fields: {
-        orderBy: { sort_order: 'asc' },
+        orderBy: [{ sort_order: 'asc' }, { id: 'asc' }],
         select: {
           field_key: true,
           label: true,

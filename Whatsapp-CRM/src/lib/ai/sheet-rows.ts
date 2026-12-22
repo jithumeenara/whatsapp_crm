@@ -240,6 +240,9 @@ export async function loadSearchableSheets(accountId: string): Promise<LoadedTab
     if (ids.length > 0) {
       const items = await prisma.aiKnowledgeItem.findMany({
         where: { account_id: accountId, kind: 'sheet', id: { in: ids } },
+        // A fixed order: the sheets are described in the shared (cached)
+        // opening of the customer prompt.
+        orderBy: [{ name: 'asc' }, { id: 'asc' }],
         select: { id: true, name: true, description: true },
       })
       const stored = items.length

@@ -372,15 +372,6 @@ ${args.numberPersona.trim().slice(0, 1000)}` : ''
   // phrases it never uses. Checked again in code on the reply.
   stable.push(accuracyPromptBlock(accuracyRules ?? DEFAULT_ACCURACY_RULES))
 
-  // The business's tool rules - its forms, chatbots and searchable tables -
-  // are the same for every customer, and usually the longest block here, so
-  // they belong in the shared opening. Built per account rather than pinned:
-  // the registration half only applies to a business that opened a form, and
-  // telling every other assistant how to take a registration is how one gets
-  // offered where none exists. A line for this one customer (toolReach) goes
-  // with this message's parts below.
-  if (toolInstruction) stable.push(toolInstruction)
-
   // Prompt-level guidance, not code-enforced — a model can ignore an
   // instruction. The validator below is the part that cannot be ignored.
   if (aiConfig.fallback_answer) {
@@ -502,6 +493,19 @@ ${args.numberPersona.trim().slice(0, 1000)}` : ''
   // The business's own length / tone / emoji, when it chose any.
   const chosenFormat = replyFormatBlock(await stylePromise)
   if (chosenFormat) stable.push(chosenFormat)
+
+  // The business's tool rules - its forms, chatbots and searchable tables -
+  // are the same for every customer, and usually the longest block here, so
+  // they belong in the shared opening. Built per account rather than pinned:
+  // the registration half only applies to a business that opened a form, and
+  // telling every other assistant how to take a registration is how one gets
+  // offered where none exists. A line for this one customer (toolReach) goes
+  // with this message's parts.
+  //
+  // Last of the shared rules, as it was last of everything before: its
+  // registration override says it beats "any earlier instruction", and the
+  // escalation topics and fallback answer above must count as earlier.
+  if (toolInstruction) stable.push(toolInstruction)
 
   return {
     systemPrompt: [...stable, ...parts].join('\n\n') || 'You are a helpful assistant.',
