@@ -55,6 +55,32 @@ export function withoutUnsupported(text: string, unsupported: readonly string[])
     .trim()
 }
 
+/** Stands in for the lines of an earlier reply that were left out. */
+export const LEFT_OUT_MARKER =
+  '[Part of this earlier reply is not shown because it was not found in the business information. That question was already answered: answer it again only if the customer\'s latest message asks it again.]'
+
+/** A reply with the history's markers taken out, in case the model
+ *  copied one: they are for the model, never for the customer. */
+export function withoutHistoryMarkers(reply: string): string {
+  if (!MARKER_HINT.test(reply)) return reply
+  return reply
+    .split('\n')
+    // A copied marker may come back reworded, in bold or with curly quotes.
+    .map((line) => line.replace(LEFT_OUT_LOOSE, '').replace(EMPTY_EMPHASIS, '').split(TEAM_MEMBER_MARKER).join(''))
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+}
+const MARKER_HINT = /part of this earlier reply|written by a team member, not by you/i
+const LEFT_OUT_LOOSE = /\[ ?part of this earlier reply[^\]]*\]/gi
+const EMPTY_EMPHASIS = /\*\* ?\*\*|__ ?__|\* ?\*|_ ?_/g
+
+/** The turn's text for a person to read (handover notes): the left-out
+ *  marker dropped, '' when nothing else was there. */
+export function withoutLeftOutMarker(text: string): string {
+  return text.split(LEFT_OUT_MARKER).join('').trim()
+}
+
 /** Put before a staff member's message in what the model is shown. */
 export const TEAM_MEMBER_MARKER = '[Written by a team member, not by you]'
 
@@ -83,7 +109,13 @@ export function historyTurns(rows: readonly HistoryRow[]): HistoryTurn[] {
     let text = row.content_text
     if (byAssistant) {
       const unsupported = (row.ai_meta as { unsupported?: unknown } | null)?.unsupported
-      if (Array.isArray(unsupported)) text = withoutUnsupported(text, unsupported.filter((u): u is string => typeof u === 'string'))
+      if (Array.isArray(unsupported)) {
+        const kept = withoutUnsupported(text, unsupported.filter((u): u is string => typeof u === 'string'))
+        // Something was left out: say so. With the whole reply gone the
+        // question before it looked unanswered, and the model answered
+        // it again in its next reply (SP Fort, 2026-12-23).
+        if (kept.replace(/\s+/g, ' ').trim() !== text.replace(/\s+/g, ' ').trim()) text = kept ? `${kept}\n${LEFT_OUT_MARKER}` : LEFT_OUT_MARKER
+      }
       if (!text) continue
     }
     // A person on the team wrote this, not the assistant. Both sit on the

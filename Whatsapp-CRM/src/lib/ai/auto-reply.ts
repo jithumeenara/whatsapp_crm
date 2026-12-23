@@ -31,7 +31,7 @@ import { prisma } from '@/lib/db'
 import { detectLead } from '@/lib/leads/ai-detect'
 import { runCustomerTurn, formatTurnTimings, type CustomerAiConfig } from './customer-pipeline'
 import { buildReplyMeta, recordReplyMeta } from './reply-sources'
-import { historyTurns } from './history'
+import { historyTurns, withoutLeftOutMarker } from './history'
 import { askForConsent, asksFirstOn } from './handover-consent'
 import { tellHandover } from './team-hours'
 import { handoverSettingsFor } from './handover-settings'
@@ -798,10 +798,11 @@ async function runAutoReply(args: AutoReplyArgs): Promise<AutoReplyOutcome> {
         // re-queried, plus the message that triggered the handover —
         // which is not in it, having arrived after it was read.
         transcript: [
+          // The model's left-out marker is not for the team's note.
           ...history.map((h) => ({
             role: h.role === 'user' ? ('customer' as const) : ('assistant' as const),
-            text: h.text,
-          })),
+            text: withoutLeftOutMarker(h.text),
+          })).filter((t) => t.text),
           { role: 'customer' as const, text },
         ],
       }),
@@ -905,10 +906,11 @@ async function runAutoReply(args: AutoReplyArgs): Promise<AutoReplyOutcome> {
         knowledgeUsed: turn.knowledgeUsed,
         toolsUsed: turn.toolsUsed,
         transcript: [
+          // The model's left-out marker is not for the team's note.
           ...history.map((h) => ({
             role: h.role === 'user' ? ('customer' as const) : ('assistant' as const),
-            text: h.text,
-          })),
+            text: withoutLeftOutMarker(h.text),
+          })).filter((t) => t.text),
           { role: 'customer' as const, text },
         ],
       }),

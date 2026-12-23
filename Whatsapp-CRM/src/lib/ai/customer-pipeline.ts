@@ -57,13 +57,13 @@ import { emergencyFor } from './emergency-store'
 import { WHATSAPP_REPLY_STYLE } from '@/lib/whatsapp/markdown-to-whatsapp'
 import { DEFAULT_REPLY_FORMAT, replyFormatBlock, replyFormatFor } from './reply-format'
 import { markdownToWhatsApp } from '@/lib/whatsapp/markdown-to-whatsapp'
-import { getProviderKeys } from './providers/registry'
+import { geminiCredentials, getProviderKeys } from './providers/registry'
 import { PRACTICE_GRACE_MS, practiceWithin, startPractice, type StoredPlan } from './turn-practice'
 import { decrypt } from '@/lib/whatsapp/encryption'
 import { GROUNDING_RULES, LONG_LIST_RULES, enforceGroundedList } from './list-grounding'
 import { accuracyPromptBlock, accuracyRulesFor, checkAccuracyRules, correctionFor, DEFAULT_ACCURACY_RULES, mergeRuleBreaches, type AccuracyRules } from './accuracy-rules'
 import type { HistoryTurn } from './history'
-import { TEAM_MEMBER_RULE } from './history'
+import { TEAM_MEMBER_RULE, withoutHistoryMarkers } from './history'
 import { expandedQuery, rewriteQuery } from './query-rewrite'
 import { isReplyToAssistant, shouldSkipRetrieval } from './small-talk'
 import { fenceCustomerContext } from './prompt-fence'
@@ -574,12 +574,14 @@ export async function retrieveForMessage(args: {
   // subject; the customer's own message still leads, so it dominates the
   // match.
   const trimmed = args.customerMessage.trim()
-  const recent = (args.conversationHistory ?? []).slice(-2).map((h) => h.text).join(' ')
+  // The history's markers are for the model, not words to search for.
+  const recent = (args.conversationHistory ?? []).slice(-2).map((h) => withoutHistoryMarkers(h.text)).filter(Boolean).join(' ')
   const query =
     trimmed.length <= SHORT_REPLY_CHARS && recent ? `${trimmed} ${recent}`.slice(0, 500) : trimmed
 
-  const geminiEntry = getProviderKeys(aiConfig).gemini
-  const geminiApiKey = geminiEntry?.api_key ? decrypt(geminiEntry.api_key) : null
+  // geminiCredentials never throws: a key that no longer decrypts means
+  // word search, not a customer left without a reply.
+  const geminiApiKey = geminiCredentials(aiConfig).apiKey
   const useSemantic = aiConfig.retrieval_mode !== 'keyword' && Boolean(geminiApiKey)
   const contextLimit = Math.max(1, aiConfig.max_context_results)
 
@@ -1184,7 +1186,8 @@ export async function runCustomerTurn(args: {
   // An account's prompt may instruct the model to append a directive
   // like [ACTION: TRIGGER_HUMAN_ADMIN]. Stripped from what the customer
   // sees, and honoured as a real handoff rather than sent as text.
-  const scanned = scanActionTokens(generated.reply)
+  // The history's own markers never reach the customer, even if copied.
+  const scanned = scanActionTokens(withoutHistoryMarkers(generated.reply))
   // [[records]] becomes the exact rows the search returned.
   let reply = fillRecordPlaceholders(markdownToWhatsApp(scanned.cleanedText), generated.toolOutputs)
   const modelAskedForHuman = scanned.actions.includes('handoff')
@@ -1211,7 +1214,7 @@ export async function runCustomerTurn(args: {
         totalTokens: (usage?.totalTokens ?? 0) + again.usage.totalTokens,
       }
     }
-    return fillRecordPlaceholders(markdownToWhatsApp(scanActionTokens(again.reply).cleanedText), generated.toolOutputs)
+    return fillRecordPlaceholders(markdownToWhatsApp(scanActionTokens(withoutHistoryMarkers(again.reply)).cleanedText), generated.toolOutputs)
   }
   if (!generated.handedToChatbot && reply) {
     const groundingStartedAt = Date.now()

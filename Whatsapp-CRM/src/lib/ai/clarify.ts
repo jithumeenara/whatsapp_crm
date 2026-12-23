@@ -15,6 +15,7 @@
  * "did we just ask?" is answered from the thread itself, not from memory.
  */
 import { generateAiReplyWithFallback } from '@/lib/ai/providers/registry'
+import { withoutHistoryMarkers } from './history'
 
 export const CLARIFY_SOURCE = 'ai_clarify'
 
@@ -58,6 +59,8 @@ export function clarifySystemPrompt(): string {
 export function clarifyUserMessage(customerMessage: string, recent: Array<{ role: 'user' | 'model'; text: string }>): string {
   const thread = recent
     .slice(-6)
+    .map((t) => ({ ...t, text: withoutHistoryMarkers(t.text) }))
+    .filter((t) => t.text)
     .map((t) => `${t.role === 'user' ? 'Customer' : 'Us'}: ${t.text.replace(/\s+/g, ' ').slice(0, 300)}`)
     .join('\n')
   return `${thread ? `Recent chat:\n${thread}\n\n` : ''}The customer's last message: ${customerMessage.slice(0, 500)}`
@@ -68,7 +71,7 @@ export const FALLBACK_CLARIFY = 'Sorry, I did not quite understand. Could you te
 
 /** One or two sentences of plain text, at most 300 characters. */
 export function cleanClarify(reply: string): string {
-  const plain = reply.replace(/```[\s\S]*?```/g, ' ').replace(/[*_`#>]+/g, '').replace(/\s+/g, ' ').trim()
+  const plain = withoutHistoryMarkers(reply).replace(/```[\s\S]*?```/g, ' ').replace(/[*_`#>]+/g, '').replace(/\s+/g, ' ').trim()
   if (!plain) return ''
   const sentences = plain.match(/[^.!?।]+[.!?।]+(?=\s|$)|[^.!?।]+$/g) ?? [plain]
   return sentences.slice(0, 2).map((x) => x.trim()).join(' ').slice(0, 300)
