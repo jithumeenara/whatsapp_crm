@@ -55,6 +55,20 @@ describe('the marker never reaches the customer', () => {
     expect(cleanClarify(`Which test do you mean? ${LEFT_OUT_MARKER}`)).toBe('Which test do you mean?')
     expect(withoutLeftOutMarker(LEFT_OUT_MARKER)).toBe('')
   })
+  it('leaves the other lines of a reply exactly as they were', () => {
+    const reply = `Book here: https://x.com/a__b\n**Radiology** is on floor 2.\n${LEFT_OUT_MARKER}`
+    expect(withoutHistoryMarkers(reply)).toBe('Book here: https://x.com/a__b\n**Radiology** is on floor 2.')
+  })
+  it('drops a reworded copy without brackets too', () => {
+    const reply = 'CT is in radiology.\nPart of this earlier reply is not shown because it was not found.'
+    expect(withoutHistoryMarkers(reply)).toBe('CT is in radiology.')
+  })
+  it('stays fast on a long line of unclosed markers', () => {
+    const hostile = '[part of this earlier reply '.repeat(40_000)
+    const started = Date.now()
+    withoutHistoryMarkers(hostile)
+    expect(Date.now() - started).toBeLessThan(500)
+  })
   it('leaves an ordinary reply untouched', () => {
     expect(withoutHistoryMarkers('Hello [name]!')).toBe('Hello [name]!')
   })

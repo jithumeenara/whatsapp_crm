@@ -65,15 +65,22 @@ export function withoutHistoryMarkers(reply: string): string {
   if (!MARKER_HINT.test(reply)) return reply
   return reply
     .split('\n')
-    // A copied marker may come back reworded, in bold or with curly quotes.
-    .map((line) => line.replace(LEFT_OUT_LOOSE, '').replace(EMPTY_EMPHASIS, '').split(TEAM_MEMBER_MARKER).join(''))
+    .flatMap((line) => {
+      // Only a line that carries a marker is touched.
+      if (!MARKER_HINT.test(line)) return [line]
+      const rest = line.split(TEAM_MEMBER_MARKER).join('').replace(LEFT_OUT_BRACKETED, '')
+      // A copy reworded, without brackets or split over lines: the line goes.
+      if (MARKER_HINT.test(rest) || /^[\s*_~]*$/.test(rest)) return []
+      return [rest.trim()]
+    })
     .join('\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim()
 }
 const MARKER_HINT = /part of this earlier reply|written by a team member, not by you/i
-const LEFT_OUT_LOOSE = /\[ ?part of this earlier reply[^\]]*\]/gi
-const EMPTY_EMPHASIS = /\*\* ?\*\*|__ ?__|\* ?\*|_ ?_/g
+// Bounded: the marker is about 210 characters, and an unclosed bracket
+// must not make this scan the rest of a long line from every start.
+const LEFT_OUT_BRACKETED = /[*_]{0,2}\[ ?part of this earlier reply[^\]\n]{0,400}\][*_]{0,2}/gi
 
 /** The turn's text for a person to read (handover notes): the left-out
  *  marker dropped, '' when nothing else was there. */
