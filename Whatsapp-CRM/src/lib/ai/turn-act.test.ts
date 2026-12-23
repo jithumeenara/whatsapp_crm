@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { planBreaches, planCorrection, planPromptBlock } from './turn-act'
+import { planBreaches, planCorrection, planNeedsPerson, planPromptBlock } from './turn-act'
 import type { StoredPlan } from './turn-practice'
 
 // Rebuild phase 2 "On": the plan decided in code steers the reply, and a
@@ -56,8 +56,47 @@ describe('the check after writing', () => {
   })
 })
 
+describe('review fixes before On can be chosen', () => {
+  it('an emergency the model caught, and a customer asking for a person, put the chat in front of the team', () => {
+    expect(planNeedsPerson(p({ action: 'emergency', rule: 'emergency_model' }))).toBe(true)
+    expect(planNeedsPerson(p({ action: 'offer_person', rule: 'wants_person' }))).toBe(true)
+    expect(planNeedsPerson(p({ action: 'offer_person', rule: 'next_step' }))).toBe(false)
+    expect(planNeedsPerson(base)).toBe(false)
+  })
+  it('a customer who asked for a person is not asked again in text', () => {
+    const b = planPromptBlock(p({ action: 'offer_person', rule: 'wants_person' }))
+    expect(b).not.toMatch(/then ask whether/i)
+    expect(b).toMatch(/do not ask/i)
+  })
+  it('the emergency rules forbid treatment advice and made-up numbers', () => {
+    const b = planPromptBlock(p({ action: 'emergency', rule: 'emergency_model' }))
+    expect(b).toMatch(/no treatment advice/i)
+    expect(b).toMatch(/do not make up a phone number/i)
+  })
+  it('a link with ?id= is not a question', () => {
+    expect(planBreaches('Take care! Your booking: https://x.com/b?id=1', p({ action: 'close', rule: 'thanks_or_bye' }))).toEqual([])
+    expect(planBreaches('Here: https://x.com/b?id=1 Which day suits you?', base)).toEqual([])
+  })
+  it('counts the Arabic question mark too', () => {
+    expect(planBreaches('مرحبا؟ كيف؟', base)).toEqual(['too_many_questions'])
+  })
+})
+
+const src = readFileSync(join(__dirname, 'customer-pipeline.ts'), 'utf8').replace(/\r\n/g, '\n')
+
 describe('wiring (customer-pipeline.ts)', () => {
-  const src = readFileSync(join(__dirname, 'customer-pipeline.ts'), 'utf8').replace(/\r\n/g, '\n')
+  it('the plan can hand the chat to the team', () => {
+    expect(src).toMatch(/modelAskedForHuman: modelAskedForHuman \|\| Boolean\(turnPlan && planNeedsPerson\(turnPlan\)\)/)
+  })
+  it('the plan retry does not undo the list check', () => {
+    expect(src).toMatch(/turnPlan && reply && !generated\.handedToChatbot && groundingCaught\.length === 0/)
+  })
+  it('the plan rules never enter the shared opening', () => {
+    const start = src.indexOf('export async function buildCustomerSystemPrompt')
+    const body = src.slice(start, src.indexOf('\n}\n', start))
+    expect(body.match(/turnRules/g)?.length).toBe(3)
+    expect(body).not.toMatch(/stable\.push\([^)]*turnRules/)
+  })
   it('waits for the reading only when the switch is On', () => {
     expect(src).toMatch(/understandMode === 'act' \? await practiceWithin\(practice, UNDERSTAND_TIMEOUT_MS/)
   })

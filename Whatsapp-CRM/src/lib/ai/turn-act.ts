@@ -23,6 +23,7 @@ export function planPromptBlock(plan: StoredPlan): string {
         '- This may be urgent: someone\'s life, health or safety could be at risk.',
         '- First tell them to get emergency help now, and give the business\'s emergency contact if its information has one.',
         '- Be brief and calm. Do not guess what is wrong, and do not say it is nothing.',
+        '- Give no treatment advice, and do not make up a phone number.',
       )
       break
     case 'answer':
@@ -48,7 +49,11 @@ export function planPromptBlock(plan: StoredPlan): string {
     case 'offer_person':
       lines.push(
         '- Answer what you can from the information you have.',
-        '- Then ask whether they would like a colleague to help. Ask; do not promise that anyone will call.',
+        // They asked already: the team is told in code (planNeedsPerson), and
+        // asking them again in text would go round in circles.
+        plan.rule === 'wants_person'
+          ? '- They asked for a person. Do not ask whether they want one, and do not promise a time or a call.'
+          : '- Then ask whether they would like a colleague to help. Ask; do not promise that anyone will call.',
       )
       break
     case 'calm_and_offer_person':
@@ -67,7 +72,14 @@ export function planPromptBlock(plan: StoredPlan): string {
   return lines.join('\n')
 }
 
-export type PlanBreach = 'question_on_close' | 'too_many_questions'
+/** The team must see this chat: danger the model caught, or a customer who
+ *  asked for a person. Sent as the reply's notifyHuman, so the business's
+ *  own handover (and its ask-first Yes/No) takes it from there. */
+export function planNeedsPerson(plan: StoredPlan): boolean {
+  return plan.action === 'emergency' || plan.rule === 'wants_person'
+}
+
+export type PlanBreach ='question_on_close' | 'too_many_questions'
 
 /** What in the reply goes against the plan. Only what code can see for sure. */
 export function planBreaches(reply: string, plan: StoredPlan): PlanBreach[] {
@@ -92,5 +104,9 @@ function quoted(text: string | null): string {
 }
 
 function questionCount(text: string): number {
-  return text.split(/(?<=[.!?।\n])\s*/).filter((s) => s.includes('?')).length
+  // A link's "?id=1" is not a question.
+  return text
+    .replace(/\bhttps?:\/\/\S+/gi, ' ')
+    .split(/(?<=[.!?؟।\n])\s*/)
+    .filter((s) => s.includes('?') || s.includes('؟')).length
 }

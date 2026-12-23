@@ -59,7 +59,7 @@ import { DEFAULT_REPLY_FORMAT, replyFormatBlock, replyFormatFor } from './reply-
 import { markdownToWhatsApp } from '@/lib/whatsapp/markdown-to-whatsapp'
 import { geminiCredentials, getProviderKeys } from './providers/registry'
 import { PRACTICE_GRACE_MS, practiceWithin, startPractice, type StoredPlan } from './turn-practice'
-import { planBreaches, planCorrection, planPromptBlock } from './turn-act'
+import { planBreaches, planCorrection, planNeedsPerson, planPromptBlock } from './turn-act'
 import { understandSettingsFor } from './turn-plan-store'
 import { UNDERSTAND_TIMEOUT_MS } from './turn-understand'
 import { decrypt } from '@/lib/whatsapp/encryption'
@@ -1357,7 +1357,7 @@ export async function runCustomerTurn(args: {
   // Rebuild phase 2, "On" (turn-act.ts): a reply that went against the plan
   // is written once more; the second is kept only if it keeps the plan and
   // passes every other check.
-  const planFound = turnPlan && reply && !generated.handedToChatbot ? planBreaches(reply, turnPlan) : []
+  const planFound = turnPlan && reply && !generated.handedToChatbot && groundingCaught.length === 0 ? planBreaches(reply, turnPlan) : []
   if (turnPlan && planFound.length > 0) {
     const planStartedAt = Date.now()
     try {
@@ -1393,7 +1393,9 @@ export async function runCustomerTurn(args: {
   if (plan && turnPlan) plan.mode = 'act'
 
   return {
-    decision: decideTurn({ validation, modelAskedForHuman, reply, handedToChatbot: generated.handedToChatbot }),
+    // With "On", danger the model caught or a customer asking for a person
+    // puts the chat in front of the team too (turn-act.ts planNeedsPerson).
+    decision: decideTurn({ validation, modelAskedForHuman: modelAskedForHuman || Boolean(turnPlan && planNeedsPerson(turnPlan)), reply, handedToChatbot: generated.handedToChatbot }),
     reply,
     confidence,
     effectiveConfidence,
