@@ -227,7 +227,7 @@ export interface CrmActionNodeCfg {
   /** Lead title — supports {{vars.x}} interpolation; falls back to contact name */
   lead_title?: string
   lead_source?: string   // manual | whatsapp_flow | import | broadcast | referral
-  lead_status?: string   // new | contacted | qualified | converted | lost
+  lead_status?: string   // a lead status (src/lib/leads/statuses.ts); anything else is ignored
   lead_score?: string    // hot | warm | cold
   lead_assigned_to?: string  // user_id
   /** "upsert" (default) = update existing lead for contact if found, else create.

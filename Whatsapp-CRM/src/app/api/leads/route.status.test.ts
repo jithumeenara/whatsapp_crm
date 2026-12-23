@@ -85,6 +85,8 @@ describe('new lead status', () => {
     expect(h.leads.at(-1)).toMatchObject({ status: 'follow_up' })
     expect((await post({ title: 'B' })).status).toBe(201)
     expect(h.leads.at(-1)).toMatchObject({ status: 'new' })
+    expect((await post({ title: 'C', status: '' })).status).toBe(201)
+    expect(h.leads.at(-1)).toMatchObject({ status: 'new' })
   })
 
   it('attack inputs: a number, an object, a huge string, SQL text and a near-miss are all refused', async () => {

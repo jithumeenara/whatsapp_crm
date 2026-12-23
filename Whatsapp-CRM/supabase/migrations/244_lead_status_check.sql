@@ -32,5 +32,8 @@ BEGIN
     ELSE
       RAISE NOTICE '244: % lead(s) hold a status outside the list; the database check was not added. The app still refuses new bad values. Correct those leads, then run 244 again.', bad;
     END IF;
+  ELSE
+    RAISE NOTICE '244: leads_status_check already exists: %',
+      (SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'leads_status_check' AND conrelid = 'leads'::regclass);
   END IF;
 END $$;

@@ -318,7 +318,7 @@ export async function POST(req: NextRequest) {
       force_create,  // when true: bypass duplicate check and always create
     } = body as Record<string, string | boolean | undefined>
     if (!title) return NextResponse.json({ error: 'title is required' }, { status: 400 })
-    if (status !== undefined && status !== null && !isLeadStatus(status)) {
+    if (status !== undefined && status !== null && status !== '' && !isLeadStatus(status)) {
       return NextResponse.json({ error: 'That status is not one of the lead statuses. Refresh and try again.' }, { status: 400 })
     }
     let scoreValue = 'warm'

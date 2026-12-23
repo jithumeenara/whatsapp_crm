@@ -44,6 +44,7 @@ import { resolveWhatsAppConfig } from "@/lib/whatsapp/resolve-config";
 import { getProviderKeys } from "@/lib/ai/providers/registry";
 import { runCustomerTurn, type CustomerAiConfig } from "@/lib/ai/customer-pipeline";
 import { oneOfOr, TASK_PRIORITIES } from "@/lib/status-lists";
+import { flowLeadStatus } from "@/lib/leads/statuses";
 import { buildHandoffNote } from "@/lib/ai/handoff-context";
 import { handoffKnownFor } from "@/lib/ai/handoff-known";
 import { speak } from "@/lib/ai/speech";
@@ -2555,7 +2556,7 @@ async function advanceFromNodeKey(
                 data: {
                   title,
                   ...(cfg.lead_source ? { source: cfg.lead_source } : {}),
-                  ...(cfg.lead_status ? { status: cfg.lead_status } : {}),
+                  ...(flowLeadStatus(cfg.lead_status) ? { status: flowLeadStatus(cfg.lead_status)! } : {}),
                   ...(cfg.lead_score ? { score: cfg.lead_score } : {}),
                   ...(cfg.lead_quality ? { lead_quality: cfg.lead_quality } : {}),
                   ...(cfg.lead_district ? { district: cfg.lead_district } : {}),
@@ -2587,7 +2588,7 @@ async function advanceFromNodeKey(
                   source: cfg.lead_source || "whatsapp",
                   whatsapp_config_id: origin.whatsapp_config_id,
                   ad_id: origin.ad_id,
-                  status: cfg.lead_status || "new",
+                  status: flowLeadStatus(cfg.lead_status) ?? "new",
                   score: cfg.lead_score || "warm",
                   ...(cfg.lead_quality ? { lead_quality: cfg.lead_quality } : {}),
                   ...(cfg.lead_district ? { district: cfg.lead_district } : {}),
