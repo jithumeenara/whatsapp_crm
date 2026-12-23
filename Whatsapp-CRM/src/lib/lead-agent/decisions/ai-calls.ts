@@ -11,7 +11,7 @@ import { buildSummaryTranscript, type TranscriptRow } from '@/lib/ai/lead-summar
 import { generateAiReplyWithFallback } from '@/lib/ai/providers/registry'
 import { recordAiUsage } from '@/lib/ai/usage'
 import { cleanLine } from './text'
-import { promiseSystemPrompt, readPromiseAnswer, type CustomerPromise } from '@/lib/leads/promise-words'
+import { promiseSystemPrompt, readPromiseAnswer, STAFF_PROMISE_KINDS, staffPromiseSystemPrompt, type CustomerPromise } from '@/lib/leads/promise-words'
 
 export type EnquiryVerdict = { isEnquiry: 'yes' | 'no' | 'unsure'; confidence: number; why: string }
 
@@ -124,6 +124,22 @@ export async function readCustomerPromise(args: { accountId: string; rows: Trans
   const r = await oneCall({ accountId: args.accountId, system: promiseSystemPrompt(), user, maxTokens: 150, conversationId: args.conversationId, now: args.now })
   if (!r.ok) return r
   const a = readPromiseAnswer(r.reply)
+  if (a.status === 'unreadable') return { ok: false, reason: 'unreadable' }
+  return { ok: true, value: a.status === 'promise' ? a.value : null }
+}
+
+/**
+ * Step 3 part C: did a team member, in the newest "Us" line, promise the
+ * customer something on a day ("I'll call you back with the price on
+ * Friday")? Same rules as readCustomerPromise.
+ */
+export async function readStaffPromise(args: { accountId: string; rows: TranscriptRow[]; messageDate: string; conversationId: string; now: Date }): Promise<AiOutcome<CustomerPromise | null>> {
+  const t = buildSummaryTranscript(args.rows)
+  if (t.used === 0) return { ok: false, reason: 'empty' }
+  const user = `The newest message was written on ${args.messageDate}. The chat, oldest first; the LAST Us line is the newest message:\n\n${t.text}`
+  const r = await oneCall({ accountId: args.accountId, system: staffPromiseSystemPrompt(), user, maxTokens: 150, conversationId: args.conversationId, now: args.now })
+  if (!r.ok) return r
+  const a = readPromiseAnswer(r.reply, STAFF_PROMISE_KINDS)
   if (a.status === 'unreadable') return { ok: false, reason: 'unreadable' }
   return { ok: true, value: a.status === 'promise' ? a.value : null }
 }

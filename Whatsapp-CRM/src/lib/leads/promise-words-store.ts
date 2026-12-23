@@ -30,6 +30,14 @@
  *    already set within three hours of it (a call back the customer
  *    assistant booked, say);
  *  - a server without migration 243 reads nothing and spends no AI.
+ *
+ * Part C (scanStaffPromises): the same for what a TEAM MEMBER typed to the
+ * customer ("I'll call you back with the price on Friday"). Only messages a
+ * person typed (sender_type 'agent', with a sender, no bot_source), plain
+ * text that was not a failed send - never the AI's, a template or a note.
+ * The follow-up "You told the customer you would ..." goes to that team
+ * member while they are active, else the lead's owner, creator or a
+ * workspace owner; source 'staff_words', its own log keys.
  * No next/server imports: called from the lead-agent sweep.
  */
 import { Prisma } from '@prisma/client'
@@ -41,7 +49,7 @@ import { claimAction } from '@/lib/lead-agent/store'
 import type { AiOutcome } from '@/lib/lead-agent/decisions/ai-calls'
 import type { TranscriptRow } from '@/lib/ai/lead-summary'
 import { cleanLine, maskPhones } from '@/lib/notifications/member-alerts'
-import { dueFromPromise, hasTimeWord, promiseTitle, SQL_TIME_HINT, type CustomerPromise } from './promise-words'
+import { dueFromPromise, hasTimeWord, promiseTitle, SQL_TIME_HINT, staffPromiseTitle, type CustomerPromise } from './promise-words'
 import { dueText } from './promise-reminders'
 
 /** AI calls per account per pass. */
@@ -53,8 +61,50 @@ const CANDIDATES = 200
 const CONTEXT_MESSAGES = 8
 /** A follow-up for the same contact this close to the promised time already covers it. */
 const OVERLAP_MS = 3 * 3_600_000
-const ACTION_WRITE = 'promise_scan'
-const ACTION_SUGGEST = 'promise_scan_suggest'
+
+/** Whose words are read: the customer's (part B) or the team's (part C). */
+interface Side {
+  name: string
+  source: 'customer_words' | 'staff_words'
+  /** The same, as a fixed SQL literal (never from input). */
+  sourceSql: Prisma.Sql
+  actionWrite: string
+  actionSuggest: string
+  /** Which messages count (m = messages). */
+  senderSql: Prisma.Sql
+  title: (p: CustomerPromise) => string
+  noteFrom: string
+  /** Who gets the follow-up, first active member wins (then a workspace owner). */
+  owners: (m: Candidate) => Array<string | null>
+  /** The words read: a customer's voice note counts by its transcript. */
+  words: (m: Candidate) => string
+}
+
+const CUSTOMER: Side = {
+  name: 'customer',
+  source: 'customer_words',
+  sourceSql: Prisma.sql`'customer_words'`,
+  actionWrite: 'promise_scan',
+  actionSuggest: 'promise_scan_suggest',
+  senderSql: Prisma.sql`m.sender_type = 'customer'`,
+  title: promiseTitle,
+  noteFrom: "From the customer's message",
+  owners: (m) => [m.assigned_to, m.lead_user_id],
+  words: (m) => (m.content_text ?? '').trim() || (m.transcript ?? '').trim(),
+}
+
+const STAFF: Side = {
+  name: 'team',
+  source: 'staff_words',
+  sourceSql: Prisma.sql`'staff_words'`,
+  actionWrite: 'staff_promise_scan',
+  actionSuggest: 'staff_promise_scan_suggest',
+  senderSql: Prisma.sql`m.sender_type = 'agent' AND m.sender_id IS NOT NULL AND m.bot_source IS NULL AND m.content_type = 'text' AND m.status <> 'failed'`,
+  title: staffPromiseTitle,
+  noteFrom: 'From your message to the customer',
+  owners: (m) => [m.sender_id, m.assigned_to, m.lead_user_id],
+  words: (m) => (m.content_text ?? '').trim(),
+}
 /** Passes one message may fail (unreadable answer, an error) before it is given up on. */
 const MAX_TRIES = 2
 const TRIES_KEPT = 5_000
@@ -72,6 +122,7 @@ interface Candidate {
   conversation_id: string
   content_text: string | null
   transcript: string | null
+  sender_id: string | null
   created_at: Date
   contact_id: string
   lead_id: string
@@ -86,26 +137,36 @@ export interface PromiseDeps {
 const defaultDeps: PromiseDeps = {
   read: async (a) => (await import('@/lib/lead-agent/decisions/ai-calls')).readCustomerPromise(a),
 }
+const staffDeps: PromiseDeps = {
+  read: async (a) => (await import('@/lib/lead-agent/decisions/ai-calls')).readStaffPromise(a),
+}
 
 let columnsKnown = false
 let missingWarned = false
 
-export async function scanCustomerPromises(
-  args: { accountId: string; mode: AgentMode; now: Date; tz: string },
-  deps: PromiseDeps = defaultDeps,
-): Promise<ScanResult> {
+type ScanArgs = { accountId: string; mode: AgentMode; now: Date; tz: string }
+
+export function scanCustomerPromises(args: ScanArgs, deps: PromiseDeps = defaultDeps): Promise<ScanResult> {
+  return scanPromises(CUSTOMER, args, deps)
+}
+
+export function scanStaffPromises(args: ScanArgs, deps: PromiseDeps = staffDeps): Promise<ScanResult> {
+  return scanPromises(STAFF, args, deps)
+}
+
+async function scanPromises(side: Side, args: ScanArgs, deps: PromiseDeps): Promise<ScanResult> {
   const result: ScanResult = { checked: 0, made: 0, suggested: 0 }
   const { accountId, mode, now, tz } = args
   if (mode === 'off') return result
   const writes = capabilitiesOf(mode).writesInternally
-  const action = writes ? ACTION_WRITE : ACTION_SUGGEST
+  const action = writes ? side.actionWrite : side.actionSuggest
 
   let candidates: Candidate[]
   try {
     if (!(await hasPromiseColumns())) return result
-    candidates = await loadCandidates(accountId, now, action)
+    candidates = await loadCandidates(side, accountId, now, action)
   } catch (err) {
-    console.error('[promise-words] candidates not loaded:', err instanceof Error ? err.message : err)
+    console.error(`[promise-words] ${side.name} candidates not loaded:`, err instanceof Error ? err.message : err)
     return result
   }
 
@@ -126,14 +187,14 @@ export async function scanCustomerPromises(
   for (const m of candidates) {
     if (result.checked >= SCAN_PER_PASS) break
     if (chatsThisPass.has(m.conversation_id)) continue
-    const words = (m.content_text ?? '').trim() || (m.transcript ?? '').trim()
+    const words = side.words(m)
     if (!hasTimeWord(words)) continue
     // One message failing must not stop the rest.
     let answered = false
     try {
       let open = openByContact.get(m.contact_id)
       if (open === undefined) {
-        open = await openPromises(accountId, m.contact_id)
+        open = await openPromises(side, accountId, m.contact_id)
         openByContact.set(m.contact_id, open)
       }
       if (open >= MAX_OPEN_PER_CONTACT) continue
@@ -169,7 +230,7 @@ export async function scanCustomerPromises(
         await log(accountId, m, action, 'skipped', `"${p.what}" - a follow-up is already set for about then.`)
         continue
       }
-      const title = promiseTitle(p)
+      const title = side.title(p)
       const when = dueText(due, tz)
       const payload = { messageId: m.id, kind: p.kind, due: due.toISOString() }
       if (!writes) {
@@ -177,12 +238,12 @@ export async function scanCustomerPromises(
         continue
       }
       // Written first: a failed insert throws to the catch below and logs nothing, so it is tried again.
-      const owner = await activeOwner(accountId, m)
+      const owner = await activeOwner(side, accountId, m)
       if (!owner) {
         await log(accountId, m, action, 'skipped', 'Nobody active to give the follow-up to.')
         continue
       }
-      const made = await insertFollowUp(accountId, m, owner, title, due, quoteOf(words), tz)
+      const made = await insertFollowUp(side, accountId, m, owner, title, due, quoteOf(words), tz)
       if (made) {
         await log(accountId, m, action, 'done', `Added a follow-up: ${title} (${when}).`, payload)
         result.made++
@@ -222,10 +283,10 @@ async function hasPromiseColumns(): Promise<boolean> {
 }
 
 /** Customers' recent messages on contacts with an open lead, newest first, not looked at before in this mode. */
-async function loadCandidates(accountId: string, now: Date, action: string): Promise<Candidate[]> {
+async function loadCandidates(side: Side, accountId: string, now: Date, action: string): Promise<Candidate[]> {
   const since = new Date(now.getTime() - LOOKBACK_MS).toISOString()
   return prisma.$queryRaw<Candidate[]>(Prisma.sql`
-    SELECT m.id, m.conversation_id, m.content_text, m.transcript, m.created_at,
+    SELECT m.id, m.conversation_id, m.content_text, m.transcript, m.sender_id, m.created_at,
            c.contact_id, l.id AS lead_id, l.assigned_to, l.user_id AS lead_user_id
     FROM messages m
     JOIN conversations c ON c.id = m.conversation_id AND c.account_id = ${accountId}::uuid
@@ -237,7 +298,7 @@ async function loadCandidates(accountId: string, now: Date, action: string): Pro
       ORDER BY created_at DESC
       LIMIT 1
     ) l ON true
-    WHERE m.sender_type = 'customer' AND m.deleted_at IS NULL
+    WHERE ${side.senderSql} AND m.deleted_at IS NULL
       AND m.created_at > ${since}::timestamptz
       AND COALESCE(NULLIF(btrim(m.content_text), ''), m.transcript, '') ~* ${SQL_TIME_HINT}
       AND NOT EXISTS (
@@ -250,11 +311,11 @@ async function loadCandidates(accountId: string, now: Date, action: string): Pro
   `)
 }
 
-async function openPromises(accountId: string, contactId: string): Promise<number> {
+async function openPromises(side: Side, accountId: string, contactId: string): Promise<number> {
   const rows = await prisma.$queryRaw<Array<{ n: number }>>(Prisma.sql`
     SELECT count(*)::int AS n FROM follow_ups
     WHERE account_id = ${accountId}::uuid AND contact_id = ${contactId}::uuid
-      AND status = 'pending' AND source = 'customer_words'
+      AND status = 'pending' AND source = ${side.sourceSql}
   `)
   return rows[0]?.n ?? 0
 }
@@ -283,8 +344,8 @@ async function alreadyCovered(accountId: string, contactId: string, due: Date): 
 }
 
 /** The lead's owner, else its creator, else a workspace owner - whoever is still an active member here. */
-async function activeOwner(accountId: string, m: Candidate): Promise<string | null> {
-  for (const userId of [m.assigned_to, m.lead_user_id]) {
+async function activeOwner(side: Side, accountId: string, m: Candidate): Promise<string | null> {
+  for (const userId of side.owners(m)) {
     if (!userId) continue
     const p = await prisma.profile.findFirst({ where: { account_id: accountId, user_id: userId }, select: { user_id: true } })
     if (p) return p.user_id
@@ -293,14 +354,14 @@ async function activeOwner(accountId: string, m: Candidate): Promise<string | nu
   return boss?.user_id ?? null
 }
 
-async function insertFollowUp(accountId: string, m: Candidate, owner: string, title: string, due: Date, quote: string, tz: string): Promise<boolean> {
-  const note = cleanLine(`From the customer's message (${dueText(m.created_at, tz)}): "${quote}"`, 500)
+async function insertFollowUp(side: Side, accountId: string, m: Candidate, owner: string, title: string, due: Date, quote: string, tz: string): Promise<boolean> {
+  const note = cleanLine(`${side.noteFrom} (${dueText(m.created_at, tz)}): "${quote}"`, 500)
   const rows = await prisma.$queryRaw<Array<{ id: string }>>(Prisma.sql`
     INSERT INTO follow_ups (id, account_id, user_id, contact_id, lead_id, title, note, due_at, status, assigned_to,
                             source, source_message_id, source_quote, created_at, updated_at)
     VALUES (gen_random_uuid(), ${accountId}::uuid, ${owner}::uuid, ${m.contact_id}::uuid, ${m.lead_id}::uuid, ${title}, ${note},
             ${due.toISOString()}::timestamptz, 'pending', ${owner}::uuid,
-            'customer_words', ${m.id}::uuid, ${quote}, now(), now())
+            ${side.sourceSql}, ${m.id}::uuid, ${quote}, now(), now())
     ON CONFLICT (account_id, source_message_id, source) WHERE source_message_id IS NOT NULL DO NOTHING
     RETURNING id
   `)

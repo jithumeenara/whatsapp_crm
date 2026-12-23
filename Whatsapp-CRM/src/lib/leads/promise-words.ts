@@ -15,7 +15,9 @@ import { zonedInstant } from '@/lib/agents/zoned-time'
 import { cleanLine, maskPhones } from '@/lib/notifications/member-alerts'
 
 export const PROMISE_KINDS = ['pay', 'visit', 'send', 'decide', 'call_us', 'buy', 'other'] as const
-export type PromiseKind = (typeof PROMISE_KINDS)[number]
+/** Part C: what a team member may promise the customer. */
+export const STAFF_PROMISE_KINDS = ['call', 'send', 'visit', 'check', 'meet', 'other'] as const
+export type PromiseKind = (typeof PROMISE_KINDS)[number] | (typeof STAFF_PROMISE_KINDS)[number]
 
 export interface CustomerPromise {
   kind: PromiseKind
@@ -95,6 +97,19 @@ export function promiseSystemPrompt(): string {
   ].join('\n')
 }
 
+/** Part C: the newest message is from our team ("Us"); a promise the team made, with a day. */
+export function staffPromiseSystemPrompt(): string {
+  return [
+    'You read the newest message a business\'s TEAM MEMBER wrote to a customer, with a little of the chat before it. In the chat, the LAST "Us" line is that newest message.',
+    'Decide whether, in that newest message, the team member commits the business to doing something for this customer on a day they name or clearly mean: call the customer, send something (a quote, details, documents), visit them, check something and come back, meet them.',
+    'Not a promise: a question; something the customer promised; a request that the customer do something; general opening hours or office hours ("we are open Monday to Saturday"); a vague time ("later", "soon"); something already done; an offer or price that only ends on a day.',
+    'Work the day out from the message date you are given ("tomorrow", "Friday", "on the 5th", "next week" = the Monday after). Malayalam, Manglish, Hindi and English all count.',
+    'Reply with ONE JSON object and nothing else:',
+    '{"found":true|false,"kind":"' + STAFF_PROMISE_KINDS.join('|') + '","what":"a short English phrase, e.g. call back with the price","date":"YYYY-MM-DD" or null,"time":"HH:MM" (24h) or null}',
+    'If no day can be worked out, found is false. Never copy phone numbers or ID numbers.',
+  ].join('\n')
+}
+
 export type PromiseAnswer =
   | { status: 'promise'; value: CustomerPromise }
   /** The AI read it and there is no usable promise: a real "no". */
@@ -107,7 +122,7 @@ const TITLE_DOT = /\b(dr|mr|mrs|ms|st|sr|fr|rs|smt|sri|prof)\./gi
 const LINK_OR_HANDLE = /https?:|www\.|\b[\w-]+\.[a-z]{2,}\b|@\w/i
 
 /** The AI's answer, telling a real "no" apart from an answer that could not be read. */
-export function readPromiseAnswer(raw: string): PromiseAnswer {
+export function readPromiseAnswer(raw: string, kinds: readonly string[] = PROMISE_KINDS): PromiseAnswer {
   const m = /\{[\s\S]*\}/.exec(raw ?? '')
   if (!m) return { status: 'unreadable' }
   let o: Record<string, unknown>
@@ -122,7 +137,7 @@ export function readPromiseAnswer(raw: string): PromiseAnswer {
   if (found !== true) return { status: 'none' }
   const kind = typeof o.kind === 'string' ? o.kind.trim().toLowerCase() : ''
   // call_back: the customer assistant's schedule_callback books that one.
-  if (!(PROMISE_KINDS as readonly string[]).includes(kind)) return { status: 'none' }
+  if (!kinds.includes(kind)) return { status: 'none' }
   const what = typeof o.what === 'string' ? cleanLine(maskPhones(o.what.replace(/\s+/g, ' ')), 100) : ''
   // A link or @handle never goes into a title that staff alerts carry.
   // "Dr.Rao", "St.Mary": a title written without a space is not a link.
@@ -166,4 +181,8 @@ export function dueFromPromise(p: CustomerPromise, tz: string, now: Date): Date 
 
 export function promiseTitle(p: CustomerPromise): string {
   return cleanLine(`Customer said they would ${p.what}`, 120)
+}
+
+export function staffPromiseTitle(p: CustomerPromise): string {
+  return cleanLine(`You told the customer you would ${p.what}`, 120)
 }
