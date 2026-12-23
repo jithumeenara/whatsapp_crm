@@ -147,6 +147,8 @@ describe('team promises become follow-ups for the one who made them', () => {
     h.activeMembers = [OWNER, CREATOR]
     await run('assist')
     expect(h.inserted[0].values).toContain(OWNER)
+    // It was not the owner who said it.
+    expect(h.inserted[0].values).toContain('The team told the customer they would call back with the price')
   })
 
   it('the open count is for the team\'s own promise follow-ups', async () => {
@@ -165,5 +167,14 @@ describe('team promises become follow-ups for the one who made them', () => {
   it('no promise in it: recorded as looked at', async () => {
     await run('assist', deps(null))
     expect(h.claims[0]).toMatchObject({ status: 'skipped', action: 'staff_promise_scan' })
+  })
+
+  it('anything already set for that customer on the same day covers it (a call back the assistant booked for the evening, say)', async () => {
+    h.overlap = [{ id: 'callback-6pm' }]
+    await run('assist')
+    expect(h.inserted).toHaveLength(0)
+    const q = h.sql.find((x) => /FROM follow_ups/.test(x.text) && /BETWEEN/.test(x.text))!
+    expect(q.values).toContain('2026-12-24T18:30:00.000Z')
+    expect(q.values).toContain('2026-12-25T18:29:59.999Z')
   })
 })

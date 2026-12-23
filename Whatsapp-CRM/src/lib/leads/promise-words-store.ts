@@ -43,6 +43,7 @@
 import { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/db'
 import { dayKey } from '@/lib/audit/zoned'
+import { zonedInstant } from '@/lib/agents/zoned-time'
 import type { AgentMode } from '@/lib/lead-agent/modes'
 import { capabilitiesOf } from '@/lib/lead-agent/modes'
 import { claimAction } from '@/lib/lead-agent/store'
@@ -72,12 +73,19 @@ interface Side {
   actionSuggest: string
   /** Which messages count (m = messages). */
   senderSql: Prisma.Sql
-  title: (p: CustomerPromise) => string
+  /** byWriter: the follow-up goes to the person whose words they were. */
+  title: (p: CustomerPromise, byWriter: boolean) => string
   noteFrom: string
   /** Who gets the follow-up, first active member wins (then a workspace owner). */
   owners: (m: Candidate) => Array<string | null>
   /** The words read: a customer's voice note counts by its transcript. */
   words: (m: Candidate) => string
+  /**
+   * What already covers it: a follow-up for the contact within 3 hours
+   * ('near'), or anything pending for the contact that day ('day') - a team
+   * promise with no time said must not double a call back booked for the evening.
+   */
+  covered: 'near' | 'day'
 }
 
 const CUSTOMER: Side = {
@@ -87,10 +95,11 @@ const CUSTOMER: Side = {
   actionWrite: 'promise_scan',
   actionSuggest: 'promise_scan_suggest',
   senderSql: Prisma.sql`m.sender_type = 'customer'`,
-  title: promiseTitle,
+  title: (p) => promiseTitle(p),
   noteFrom: "From the customer's message",
   owners: (m) => [m.assigned_to, m.lead_user_id],
   words: (m) => (m.content_text ?? '').trim() || (m.transcript ?? '').trim(),
+  covered: 'near',
 }
 
 const STAFF: Side = {
@@ -104,6 +113,7 @@ const STAFF: Side = {
   noteFrom: 'From your message to the customer',
   owners: (m) => [m.sender_id, m.assigned_to, m.lead_user_id],
   words: (m) => (m.content_text ?? '').trim(),
+  covered: 'day',
 }
 /** Passes one message may fail (unreadable answer, an error) before it is given up on. */
 const MAX_TRIES = 2
@@ -226,11 +236,11 @@ async function scanPromises(side: Side, args: ScanArgs, deps: PromiseDeps): Prom
         await log(accountId, m, action, 'skipped', `"${p.what}" - the day has passed, comes before the message, or is too far away.`)
         continue
       }
-      if (await alreadyCovered(accountId, m.contact_id, due)) {
+      if (await alreadyCovered(side, accountId, m.contact_id, due, tz)) {
         await log(accountId, m, action, 'skipped', `"${p.what}" - a follow-up is already set for about then.`)
         continue
       }
-      const title = side.title(p)
+      let title = side.title(p, true)
       const when = dueText(due, tz)
       const payload = { messageId: m.id, kind: p.kind, due: due.toISOString() }
       if (!writes) {
@@ -243,6 +253,7 @@ async function scanPromises(side: Side, args: ScanArgs, deps: PromiseDeps): Prom
         await log(accountId, m, action, 'skipped', 'Nobody active to give the follow-up to.')
         continue
       }
+      if (owner !== m.sender_id) title = side.title(p, false)
       const made = await insertFollowUp(side, accountId, m, owner, title, due, quoteOf(words), tz)
       if (made) {
         await log(accountId, m, action, 'done', `Added a follow-up: ${title} (${when}).`, payload)
@@ -331,9 +342,16 @@ async function contextFor(m: Candidate): Promise<TranscriptRow[]> {
   return rows.reverse()
 }
 
-async function alreadyCovered(accountId: string, contactId: string, due: Date): Promise<boolean> {
-  const from = new Date(due.getTime() - OVERLAP_MS).toISOString()
-  const to = new Date(due.getTime() + OVERLAP_MS).toISOString()
+async function alreadyCovered(side: Side, accountId: string, contactId: string, due: Date, tz: string): Promise<boolean> {
+  let from = new Date(due.getTime() - OVERLAP_MS).toISOString()
+  let to = new Date(due.getTime() + OVERLAP_MS).toISOString()
+  if (side.covered === 'day') {
+    const start = zonedInstant(tz, dayKey(due, tz), '00:00')
+    if (start) {
+      from = start.toISOString()
+      to = new Date(start.getTime() + 86_400_000 - 1).toISOString()
+    }
+  }
   const rows = await prisma.$queryRaw<Array<{ id: string }>>(Prisma.sql`
     SELECT id FROM follow_ups
     WHERE account_id = ${accountId}::uuid AND contact_id = ${contactId}::uuid AND status = 'pending'

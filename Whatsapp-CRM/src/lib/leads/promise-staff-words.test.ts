@@ -23,6 +23,8 @@ describe('team promise answer', () => {
     const p = staffPromiseSystemPrompt()
     expect(p).toMatch(/LAST "Us" line|last "Us" line/i)
     expect(p).toMatch(/opening hours|office hours/i)
+    expect(p).toMatch(/already (booked|confirmed)/i)
+    expect(p).toMatch(/restat/i)
     expect(p).toMatch(/customer/i)
     for (const k of STAFF_PROMISE_KINDS) expect(p).toContain(k)
   })

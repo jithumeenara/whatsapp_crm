@@ -102,7 +102,7 @@ export function staffPromiseSystemPrompt(): string {
   return [
     'You read the newest message a business\'s TEAM MEMBER wrote to a customer, with a little of the chat before it. In the chat, the LAST "Us" line is that newest message.',
     'Decide whether, in that newest message, the team member commits the business to doing something for this customer on a day they name or clearly mean: call the customer, send something (a quote, details, documents), visit them, check something and come back, meet them.',
-    'Not a promise: a question; something the customer promised; a request that the customer do something; general opening hours or office hours ("we are open Monday to Saturday"); a vague time ("later", "soon"); something already done; an offer or price that only ends on a day.',
+    'Not a promise: a question; something the customer promised, or the team member restating it ("ok, you will pay Friday"); a request that the customer do something; a booking or appointment already confirmed ("your appointment is fixed for Monday 10am" - it is already booked); general opening hours or office hours ("we are open Monday to Saturday"); a vague time ("later", "soon"); something already done; an offer or price that only ends on a day.',
     'Work the day out from the message date you are given ("tomorrow", "Friday", "on the 5th", "next week" = the Monday after). Malayalam, Manglish, Hindi and English all count.',
     'Reply with ONE JSON object and nothing else:',
     '{"found":true|false,"kind":"' + STAFF_PROMISE_KINDS.join('|') + '","what":"a short English phrase, e.g. call back with the price","date":"YYYY-MM-DD" or null,"time":"HH:MM" (24h) or null}',
@@ -183,6 +183,7 @@ export function promiseTitle(p: CustomerPromise): string {
   return cleanLine(`Customer said they would ${p.what}`, 120)
 }
 
-export function staffPromiseTitle(p: CustomerPromise): string {
-  return cleanLine(`You told the customer you would ${p.what}`, 120)
+/** byWriter: the follow-up goes to the one who said it ("You"), else "The team". */
+export function staffPromiseTitle(p: CustomerPromise, byWriter = true): string {
+  return cleanLine(byWriter ? `You told the customer you would ${p.what}` : `The team told the customer they would ${p.what}`, 120)
 }
