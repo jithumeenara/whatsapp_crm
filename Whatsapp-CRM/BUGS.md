@@ -27,7 +27,6 @@ _(none known)_
 
 ## Yellow
 
-- **Lead status accepts any text** — `PATCH /api/leads/[id]` saves `status` without checking it against the allowed list; a bad value hides the lead from every status filter. An existing test pins today's behaviour, so changing it needs the owner's OK first (AGENTS.md: never loosen a test). Add a DB check constraint with the fix.
 - **Knowledge Base: 11 known issues** — text edit, training status, sheet rows cut, etc. Listed in `docs/plans/knowledge-base-plan.md`; five decisions pending from the owner.
 
 ## Green
@@ -36,4 +35,5 @@ _(none known)_
 
 ## Fixed
 
+- **Lead status accepts any text** — PATCH checked since a95a6d6d; creating a lead (screen/API key) now refuses an unknown status with a plain 400; the external webhook keeps the lead and uses "new" (or the lead's own status) with a warning in the reply; migration 244 adds the database check when every lead already passes (otherwise a notice gives the count).
 - **Two tests failed on Windows only** (files route `page".html`; backup file modes) — fixed in 2dd880c; the full suite is green on Windows.

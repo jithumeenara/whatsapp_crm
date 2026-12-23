@@ -17,6 +17,7 @@ import { attachCloseTimes } from '@/lib/leads/close-time'
 import { pageByScore, SORT_CAP, storedPoints } from '@/lib/leads/lead-points-store'
 import { getAgentSettings } from '@/lib/lead-agent/store'
 import { normalizeMode } from '@/lib/lead-agent/modes'
+import { isLeadStatus } from '@/lib/leads/statuses'
 
 const PAGE_SIZE = 25
 
@@ -317,6 +318,9 @@ export async function POST(req: NextRequest) {
       force_create,  // when true: bypass duplicate check and always create
     } = body as Record<string, string | boolean | undefined>
     if (!title) return NextResponse.json({ error: 'title is required' }, { status: 400 })
+    if (status !== undefined && status !== null && !isLeadStatus(status)) {
+      return NextResponse.json({ error: 'That status is not one of the lead statuses. Refresh and try again.' }, { status: 400 })
+    }
     let scoreValue = 'warm'
     if (score !== undefined && score !== null && score !== '') {
       const sc = parseScoreInput(score)
@@ -466,7 +470,7 @@ export async function POST(req: NextRequest) {
         // A lead made through an integration key is not "made by hand": the
         // dashboard's "new for me" counts only hand-made leads as the maker's own.
         source: (source as string) ?? (ctx.apiKeyId ? 'api' : 'manual'),
-        status: (status as string) ?? 'new',
+        status: isLeadStatus(status) ? status : 'new',
         score: scoreValue,
         lead_quality: (lead_quality as string) ?? null,
         district: (district as string) ?? null,

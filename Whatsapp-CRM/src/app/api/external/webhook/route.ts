@@ -5,6 +5,7 @@ import { checkRateLimit, RATE_LIMITS } from '@/lib/rate-limit'
 import { normalizePhone } from '@/lib/whatsapp/phone-utils'
 import { webhookRejected, webhookWrote } from '@/lib/audit/actors'
 import { leadOrigin } from '@/lib/leads/origin'
+import { isLeadStatus, LEAD_STATUSES } from '@/lib/leads/statuses'
 
 // POST /api/external/webhook?secret=<WEBHOOK_SECRET>
 //
@@ -152,10 +153,17 @@ export async function POST(req: NextRequest) {
 
   // ── Upsert lead ─────────────────────────────────────────────────────────────
   let leadId: string | null = null
+  const warnings: string[] = []
   if (leadPayload) {
     const title = typeof leadPayload.title === 'string' ? leadPayload.title.trim() : 'Webhook Lead'
     const source = typeof leadPayload.source === 'string' ? leadPayload.source.trim() : 'webhook'
-    const status = typeof leadPayload.status === 'string' ? leadPayload.status.trim() : 'new'
+    // Another system's word for a status is not refused (the lead must not be lost):
+    // a new lead starts as 'new', an existing one keeps its own, and the reply says so.
+    const rawStatus = typeof leadPayload.status === 'string' ? leadPayload.status.trim() : ''
+    const status = isLeadStatus(rawStatus) ? rawStatus : null
+    if (rawStatus && !status) {
+      warnings.push(`lead.status "${rawStatus.slice(0, 40)}" is not one of: ${LEAD_STATUSES.join(', ')}. It was not used.`)
+    }
     const score = typeof leadPayload.score === 'string' ? leadPayload.score.trim() : 'warm'
     const notes = typeof leadPayload.notes === 'string' ? leadPayload.notes.trim() : null
 
@@ -170,14 +178,14 @@ export async function POST(req: NextRequest) {
         data: {
           title,
           source,
-          status,
+          ...(status && { status }),
           score,
           notes: notes ?? existingLead.notes,
           ...(contactId && { contact_id: contactId }),
         },
       })
       leadId = updated.id
-      void webhookWrote('external', accountId, { type: 'lead', id: updated.id }, { op: 'update', fields: ['score', 'source', 'status', 'title'] }, req)
+      void webhookWrote('external', accountId, { type: 'lead', id: updated.id }, { op: 'update', fields: status ? ['score', 'source', 'status', 'title'] : ['score', 'source', 'title'] }, req)
     } else {
       // From the contact's own chats in this account, never the payload.
       const origin = await leadOrigin({ accountId, contactId })
@@ -187,7 +195,7 @@ export async function POST(req: NextRequest) {
           user_id: systemUserId,
           title,
           source,
-          status,
+          status: status ?? 'new',
           score,
           notes: notes ?? null,
           contact_id: contactId,
@@ -213,5 +221,5 @@ export async function POST(req: NextRequest) {
     }
   }
 
-  return NextResponse.json({ ok: true, contactId, leadId }, { status: 200 })
+  return NextResponse.json({ ok: true, contactId, leadId, ...(warnings.length && { warnings }) }, { status: 200 })
 }
