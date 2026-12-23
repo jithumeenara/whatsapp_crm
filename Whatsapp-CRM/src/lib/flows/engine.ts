@@ -41,7 +41,7 @@ import { checkPhone, isPlaceholderPhone } from "@/lib/contacts/validate";
 import { PrismaClientKnownRequestError } from "@prisma/client/runtime/library";
 import { decrypt } from "@/lib/whatsapp/encryption";
 import { resolveWhatsAppConfig } from "@/lib/whatsapp/resolve-config";
-import { getProviderKeys } from "@/lib/ai/providers/registry";
+import { geminiCredentials, getProviderKeys } from "@/lib/ai/providers/registry";
 import { runCustomerTurn, type CustomerAiConfig } from "@/lib/ai/customer-pipeline";
 import { oneOfOr, TASK_PRIORITIES } from "@/lib/status-lists";
 import { flowLeadStatus } from "@/lib/leads/statuses";
@@ -1853,8 +1853,9 @@ async function advanceFromNodeKey(
         }
 
         // The account's own Gemini key, for speaking a voice reply below.
-        const geminiKeyEntry = getProviderKeys(aiConfig).gemini;
-        const geminiApiKey = geminiKeyEntry?.api_key ? decrypt(geminiKeyEntry.api_key) : null;
+        // Never throws: a key that no longer decrypts costs the voice,
+        // not the reply (it used to hand the chat to a person).
+        const geminiApiKey = geminiCredentials(aiConfig).apiKey;
 
         // Hands the conversation to a person, with a note they can act
         // on. Used for every handover below, so the holding message and
