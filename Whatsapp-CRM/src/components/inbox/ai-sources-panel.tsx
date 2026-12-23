@@ -43,6 +43,7 @@ interface Meta {
   corrected?: string[];
   /** Rebuild phase 2, Practice (lib/ai/turn-practice.ts). Read defensively: stored JSON. */
   plan?: {
+    mode?: unknown;
     understood?: unknown;
     error?: unknown;
     action?: unknown;
@@ -67,6 +68,8 @@ function PracticePlan({ plan }: { plan: NonNullable<Meta["plan"]> }) {
       </p>
     );
   }
+  // "On": the reply followed this plan. Otherwise Practice: it only shows it.
+  const on = plan.mode === "act";
   const action = PLAN_LABEL[text(plan.action, 30) as keyof typeof PLAN_LABEL] ?? PLAN_LABEL.answer;
   const extra = text(plan.ask) || text(plan.step);
   const read = [
@@ -78,7 +81,7 @@ function PracticePlan({ plan }: { plan: NonNullable<Meta["plan"]> }) {
   return (
     <div className="rounded-lg bg-indigo-50 px-3 py-2 text-indigo-950 ring-1 ring-indigo-200">
       <p className="flex items-center gap-1.5 font-semibold">
-        <Sparkles className="h-3.5 w-3.5" aria-hidden="true" /> Practice: the new way would…
+        <Sparkles className="h-3.5 w-3.5" aria-hidden="true" /> {on ? "Plan this reply followed" : "Practice: the new way would…"}
       </p>
       <p className="mt-0.5 break-words">
         {action}
@@ -86,7 +89,9 @@ function PracticePlan({ plan }: { plan: NonNullable<Meta["plan"]> }) {
       </p>
       {read.length > 0 && <p className="mt-0.5 break-words text-[11.5px] text-indigo-800">Read as: {read.join(", ")}</p>}
       {text(plan.want) && <p className="mt-0.5 break-words text-[11.5px] text-indigo-800">Wants: {text(plan.want)}</p>}
-      <p className="mt-1 text-[11px] text-indigo-700/80">This reply was not changed. Practice only shows what would have happened.</p>
+      <p className="mt-1 text-[11px] text-indigo-700/80">
+        {on ? "Decided before the reply was written, then checked." : "This reply was not changed. Practice only shows what would have happened."}
+      </p>
     </div>
   );
 }

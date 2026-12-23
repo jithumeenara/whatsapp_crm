@@ -59,6 +59,9 @@ import { DEFAULT_REPLY_FORMAT, replyFormatBlock, replyFormatFor } from './reply-
 import { markdownToWhatsApp } from '@/lib/whatsapp/markdown-to-whatsapp'
 import { geminiCredentials, getProviderKeys } from './providers/registry'
 import { PRACTICE_GRACE_MS, practiceWithin, startPractice, type StoredPlan } from './turn-practice'
+import { planBreaches, planCorrection, planPromptBlock } from './turn-act'
+import { understandSettingsFor } from './turn-plan-store'
+import { UNDERSTAND_TIMEOUT_MS } from './turn-understand'
 import { decrypt } from '@/lib/whatsapp/encryption'
 import { GROUNDING_RULES, LONG_LIST_RULES, enforceGroundedList } from './list-grounding'
 import { accuracyPromptBlock, accuracyRulesFor, checkAccuracyRules, correctionFor, DEFAULT_ACCURACY_RULES, mergeRuleBreaches, type AccuracyRules } from './accuracy-rules'
@@ -295,6 +298,8 @@ export async function buildCustomerSystemPrompt(args: {
   memory?: ConversationMemory | null
   /** The checked next step for this chat (next-step.ts, "act" only). */
   nextStep?: NextStep | null
+  /** Rebuild phase 2 "On": what this reply does, decided in code (turn-act.ts). */
+  turnRules?: string | null
   /** True when this message starts a conversation or a business day
    *  (reply-style.ts isNewSession); undefined leaves greetings alone. */
   newSession?: boolean
@@ -344,7 +349,9 @@ ${args.numberPersona.trim().slice(0, 1000)}` : ''
   const memoryBlock = args.memory ? memoryPromptBlock(args.memory) : ''
   const playbookTurn = playbook ? playbookTurnBlock(playbook, args.memory) : ''
   // The next step checked in code (S6, "act" only) — after what is still to find out.
-  const nextStepTurn = args.nextStep ? nextStepBlock(args.nextStep) : ''
+  // With "On" the plan decided in code replaces it: it was decided from that
+  // next step, and two rules about what this reply does would compete.
+  const nextStepTurn = args.turnRules ? args.turnRules : args.nextStep ? nextStepBlock(args.nextStep) : ''
   const parts: string[] = [personaBlock, nowBlock, fenceCustomerContext(customerContext), memoryBlock, playbookTurn, nextStepTurn, knowledgeBlock].filter((p) => Boolean(p && p.trim()))
 
   // ── "What is coming up" is not "what do you offer" ────────────────
@@ -977,6 +984,8 @@ export async function runCustomerTurn(args: {
     awaitingHuman: args.awaitingHuman === true,
     nextStep: args.nextStep ?? null,
   })
+  // "On" waits for that reading before writing (below). Cached 30 s.
+  const understandMode = Boolean(args.conversationId) && !args.noSideEffects ? ((await understandSettingsFor(args.accountId).catch(() => null))?.mode ?? 'off') : 'off'
 
   // A website visitor is anonymous until they give a number; then the
   // assistant can register and book for them, as on WhatsApp.
@@ -1120,8 +1129,15 @@ export async function runCustomerTurn(args: {
     }
   }
 
+  // Rebuild phase 2, "On": the reading started above is waited for (up to
+  // its own time limit) and its plan steers this reply. Not read in time →
+  // the reply is written as usual, and the plan is kept as Practice.
+  const ready = understandMode === 'act' ? await practiceWithin(practice, UNDERSTAND_TIMEOUT_MS + 500) : null
+  const turnPlan: StoredPlan | null = ready?.understood ? ready : null
+
   const assembly = await buildCustomerSystemPrompt({
     aiConfig: args.aiConfig,
+    turnRules: turnPlan ? planPromptBlock(turnPlan) : null,
     accountId: args.accountId,
     contactId: args.contactId,
     customerMessage: args.customerMessage,
@@ -1338,6 +1354,30 @@ export async function runCustomerTurn(args: {
     timings.generation += Date.now() - styleStartedAt
   }
 
+  // Rebuild phase 2, "On" (turn-act.ts): a reply that went against the plan
+  // is written once more; the second is kept only if it keeps the plan and
+  // passes every other check.
+  const planFound = turnPlan && reply && !generated.handedToChatbot ? planBreaches(reply, turnPlan) : []
+  if (turnPlan && planFound.length > 0) {
+    const planStartedAt = Date.now()
+    try {
+      const second = await regenerateReply(planCorrection(planFound))
+      const secondCheck = second.trim() ? checkReply(second) : null
+      if (
+        second.trim() &&
+        planBreaches(second, turnPlan).length === 0 &&
+        (!secondCheck || secondCheck.ok) &&
+        (!args.memory || asksForKnown(second, args.memory).length === 0)
+      ) {
+        reply = second
+        validation = secondCheck
+      }
+    } catch (err) {
+      console.error('[customer-pipeline] plan retry failed:', err instanceof Error ? err.message : err)
+    }
+    timings.generation += Date.now() - planStartedAt
+  }
+
   const checks = replyChecksFor({
     memoryUsed: Boolean(args.memory) && !generated.handedToChatbot,
     askedAgain,
@@ -1349,6 +1389,8 @@ export async function runCustomerTurn(args: {
   // Rebuild phase 2, Practice: started beside this reply, collected here —
   // waiting at most a short grace, so a slow reading never holds up a reply.
   const plan = await practiceWithin(practice, PRACTICE_GRACE_MS)
+  // With "On" it is the plan the reply followed.
+  if (plan && turnPlan) plan.mode = 'act'
 
   return {
     decision: decideTurn({ validation, modelAskedForHuman, reply, handedToChatbot: generated.handedToChatbot }),

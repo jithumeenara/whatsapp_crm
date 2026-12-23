@@ -21,7 +21,8 @@ const RULES: ReadonlyArray<ReplyPlan['rule']> = ['emergency_code', 'emergency_mo
 
 /** What is stored in ai_meta.plan. */
 export interface StoredPlan {
-  mode: 'observe'
+  /** observe: kept beside the reply. act: the reply followed it (turn-act.ts). */
+  mode: 'observe' | 'act'
   understood: boolean
   /** Why it was not understood (timeout, malformed, failed), when not. */
   error?: string
@@ -99,7 +100,7 @@ export function readStoredPlan(raw: unknown): StoredPlan | null {
   const o = raw as Record<string, unknown>
   const str = (v: unknown, max: number) => (typeof v === 'string' ? v.slice(0, max) : '')
   return {
-    mode: 'observe',
+    mode: o.mode === 'act' ? 'act' : 'observe',
     understood: o.understood === true,
     ...(typeof o.error === 'string' ? { error: str(o.error, 20) } : {}),
     action: REPLY_PLANS.find((a) => a === o.action) ?? 'answer',
