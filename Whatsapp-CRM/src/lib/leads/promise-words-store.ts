@@ -86,6 +86,8 @@ interface Side {
    * promise with no time said must not double a call back booked for the evening.
    */
   covered: 'near' | 'day'
+  /** A message is read only once it is this old: a tag written just after the save (API-key sends) is in place by then. */
+  settleMs: number
 }
 
 const CUSTOMER: Side = {
@@ -100,6 +102,7 @@ const CUSTOMER: Side = {
   owners: (m) => [m.assigned_to, m.lead_user_id],
   words: (m) => (m.content_text ?? '').trim() || (m.transcript ?? '').trim(),
   covered: 'near',
+  settleMs: 0,
 }
 
 const STAFF: Side = {
@@ -114,6 +117,8 @@ const STAFF: Side = {
   owners: (m) => [m.sender_id, m.assigned_to, m.lead_user_id],
   words: (m) => (m.content_text ?? '').trim(),
   covered: 'day',
+  // API-key sends are tagged bot_source 'api' a moment after they are saved (whatsapp/send POST).
+  settleMs: 2 * 60_000,
 }
 /** Passes one message may fail (unreadable answer, an error) before it is given up on. */
 const MAX_TRIES = 2
@@ -296,6 +301,7 @@ async function hasPromiseColumns(): Promise<boolean> {
 /** Customers' recent messages on contacts with an open lead, newest first, not looked at before in this mode. */
 async function loadCandidates(side: Side, accountId: string, now: Date, action: string): Promise<Candidate[]> {
   const since = new Date(now.getTime() - LOOKBACK_MS).toISOString()
+  const until = new Date(now.getTime() - side.settleMs).toISOString()
   return prisma.$queryRaw<Candidate[]>(Prisma.sql`
     SELECT m.id, m.conversation_id, m.content_text, m.transcript, m.sender_id, m.created_at,
            c.contact_id, l.id AS lead_id, l.assigned_to, l.user_id AS lead_user_id
@@ -311,6 +317,7 @@ async function loadCandidates(side: Side, accountId: string, now: Date, action: 
     ) l ON true
     WHERE ${side.senderSql} AND m.deleted_at IS NULL
       AND m.created_at > ${since}::timestamptz
+      AND m.created_at <= ${until}::timestamptz
       AND COALESCE(NULLIF(btrim(m.content_text), ''), m.transcript, '') ~* ${SQL_TIME_HINT}
       AND NOT EXISTS (
         SELECT 1 FROM lead_agent_actions a

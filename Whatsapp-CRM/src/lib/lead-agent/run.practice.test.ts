@@ -175,3 +175,47 @@ describe('Suggest is the full rehearsal', () => {
     }
   })
 })
+
+/**
+ * Owner 2026-12-24 ("fix all"): the rehearsal must not cost more AI than
+ * Suggest did before. Suggest made one AI call only when a lead was due a
+ * rating; the practice message rides on that same call and never adds one.
+ * And a customer who said no is never asked a message for, in any mode.
+ */
+describe('the rehearsal adds no AI cost', () => {
+  it('no rating due: no AI call at all; the practice message is recorded as not written, with whether it would go', async () => {
+    const d = deps()
+    await runLead('suggest', facts({ qualifiedRecently: true }), d)
+    expect(d.assess).not.toHaveBeenCalled()
+    const p = draftOf(d)
+    expect(p).toMatchObject({ practice: true, kind: 'text', not_written: true, would_send: true })
+    expect(p).not.toHaveProperty('text')
+  })
+  it('no rating due, outside 24 hours: the template is still the practice message (it costs nothing)', async () => {
+    const d = deps({ sendFacts: vi.fn(async () => ({ ...sendOk, windowOpen: false })) })
+    await runLead('suggest', facts({ qualifiedRecently: true }), d)
+    expect(d.assess).not.toHaveBeenCalled()
+    expect(draftOf(d)).toMatchObject({ practice: true, kind: 'template', text: 'Hi Anu, we are still here to help with your enquiry.' })
+  })
+  for (const mode of ['suggest', 'assist', 'autopilot'] as const) {
+    it(`${mode}: a customer who said no - the rating call asks for no message`, async () => {
+      const d = deps({ sendFacts: vi.fn(async () => ({ ...sendOk, notInterested: true })) })
+      await runLead(mode, facts(), d)
+      expect(d.assess).toHaveBeenCalledTimes(1)
+      expect(d.assess).toHaveBeenCalledWith(false)
+    })
+  }
+})
+
+describe('no message is asked of the model when none could be written', () => {
+  it('email lead with no address: the rating call asks for no message', async () => {
+    const d = deps({ channel: 'email', sendFacts: vi.fn(async () => ({ ...sendOk, hasEmail: false, customerStarted: true })) })
+    await runLead('assist', facts(), d)
+    expect(d.assess).toHaveBeenCalledWith(false)
+  })
+  it('a chat the customer has not started (Telegram): the rating call asks for no message', async () => {
+    const d = deps({ channel: 'telegram', sendFacts: vi.fn(async () => ({ ...sendOk, customerStarted: false })) })
+    await runLead('assist', facts(), d)
+    expect(d.assess).toHaveBeenCalledWith(false)
+  })
+})

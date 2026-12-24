@@ -141,7 +141,8 @@ export async function runLead(mode: AgentMode, facts: LeadFacts, d: RunDeps): Pr
   // approved template and no AI call is spent on one.
   const getAssessment = async () => {
     if (assessment === undefined) {
-      const wantDraft = hasDraftStep && (await isOutwardOpen()) && (await getBase()).windowOpen
+      // No message can be written (no email address, chat not started, customer said no): none is asked of the model.
+      const wantDraft = hasDraftStep && (await isOutwardOpen()) && (await getBase()).windowOpen && !draftStop(await getBase())
       assessment = await d.assess(wantDraft)
       // Suggest alerts nobody: the budget note is for the modes that would have acted.
       if (assessment === 'budget' && caps.writesInternally) {
@@ -267,24 +268,33 @@ export async function runLead(mode: AgentMode, facts: LeadFacts, d: RunDeps): Pr
     }
   }
 
-  /**
-   * The message this lead would get now, under every rule the real draft follows.
-   * One place, so the rehearsal (Suggest) can never drift from what Assist drafts.
-   */
-  async function composeDraft(): Promise<{ payload: Record<string, unknown> } | { skip: string; advice?: string }> {
-    const b = await getBase()
+  /** Why no message can be written for this lead at all (null = one can). Checked before any AI is asked for a draft. */
+  function draftStop(b: Omit<SendFacts, 'mode'>): string | null {
     // Email needs an address. Nothing to write, nothing to throw: skip with the reason.
-    if (channel === 'email' && b.hasEmail === false) return { skip: NO_EMAIL_REASON }
+    if (channel === 'email' && b.hasEmail === false) return NO_EMAIL_REASON
     // Telegram, website and email: nothing may be sent before the customer wrote, so no draft either.
     if (needsCustomerStart(channel as AgentChannel) && b.customerStarted !== true) {
-      return { skip: 'The customer has not written on this chat yet, so there is nothing to reply to. (customer_not_started)' }
+      return 'The customer has not written on this chat yet, so there is nothing to reply to. (customer_not_started)'
     }
     // S8: nothing is written for a customer who said no, or a number WhatsApp has stopped — not even a draft.
     const stop = checkAutoSend({ ...b, mode: 'autopilot', kind: b.windowOpen ? 'text' : 'template' })
     if (!stop.allow && (stop.code === 'not_interested' || stop.code === 'meta_opted_out' || stop.code === 'meta_unreachable')) {
-      return { skip: `${stop.reason} (${stop.code})` }
+      return `${stop.reason} (${stop.code})`
     }
+    return null
+  }
+
+  /**
+   * The message this lead would get now, under every rule the real draft follows.
+   * One place, so the rehearsal (Suggest) can never drift from what Assist drafts.
+   */
+  /** aiAllowed false (the rehearsal with no rating due): a text is recorded as not written instead of spending an AI call on it. */
+  async function composeDraft(aiAllowed = true): Promise<{ payload: Record<string, unknown> } | { skip: string; advice?: string }> {
+    const b = await getBase()
+    const stopped = draftStop(b)
+    if (stopped) return { skip: stopped }
     if (b.windowOpen) {
+      if (!aiAllowed) return { payload: { kind: 'text', not_written: true, ...chatRef } }
       const a = await getAssessment()
       if (a === 'budget') return { skip: 'The monthly AI budget is used up.' }
       if (!a || !a.draft) return { skip: 'No safe message could be written for this lead.' }
@@ -326,7 +336,8 @@ export async function runLead(mode: AgentMode, facts: LeadFacts, d: RunDeps): Pr
         // A failure here must not leave a blank practice row: it is closed with the reason.
         let made: Awaited<ReturnType<typeof composeDraft>>
         try {
-          made = await composeDraft()
+          // The text rides on the rating's AI call; with no rating due it is not written (no extra AI cost).
+          made = await composeDraft(steps.some((s) => s.kind === 'qualify'))
         } catch (err) {
           console.error('[lead-agent] practice message failed:', err instanceof Error ? err.message : err)
           made = { skip: 'The message could not be prepared.' }

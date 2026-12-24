@@ -299,6 +299,16 @@ export async function POST(request: Request) {
         .catch((err) => console.error('[send] first response stamp failed:', err instanceof Error ? err.message : err))
     }
     const data = (await res.clone().json().catch(() => null)) as { message_id?: string } | null
+    // An API key is an integration, not a person typing: tag its message so anything that reads
+    // "words a team member typed" (bot_source IS NULL, e.g. the Lead AI's staff promises) leaves it
+    // out. Every channel's send returns the saved message's id. A failure never fails the send.
+    if (who.apiKeyId && typeof data?.message_id === 'string' && data.message_id) {
+      try {
+        await prisma.message.updateMany({ where: { id: data.message_id, conversation_id: who.conversationId, bot_source: null }, data: { bot_source: API_SEND_SOURCE } })
+      } catch (err) {
+        console.error('[send] could not tag the API-key message:', err instanceof Error ? err.message : err)
+      }
+    }
     await audit(
       auditCtx(request, { accountId: who.accountId, userId: who.userId, role: who.role, apiKeyId: who.apiKeyId }),
       {
@@ -310,6 +320,9 @@ export async function POST(request: Request) {
   }
   return res
 }
+
+/** bot_source of a message sent with an API key (a route file may export only its handlers). */
+const API_SEND_SOURCE = 'api'
 
 async function sendPost(request: Request, onSender: (who: SentBy) => void): Promise<Response> {
   try {

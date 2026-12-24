@@ -178,3 +178,19 @@ describe('team promises become follow-ups for the one who made them', () => {
     expect(q.values).toContain('2026-12-25T18:29:59.999Z')
   })
 })
+
+/**
+ * API-key sends are tagged bot_source 'api' just after they are saved. The scan
+ * waits two minutes before reading a new message, so a tag landing a moment
+ * after the save is always in place before the message is read as staff words.
+ */
+describe('a message is read only once it has settled', () => {
+  beforeEach(() => { h.sql = []; h.candidates = [] })
+  it('the staff scan reads only messages at least two minutes old, and never a tagged one', async () => {
+    await run('assist')
+    const q = h.sql.find((s) => /FROM messages m/.test(s.text))
+    expect(q?.text).toMatch(/m\.bot_source IS NULL/)
+    expect(q?.text).toMatch(/m\.created_at <= \?::timestamptz/)
+    expect(q?.values).toContain(new Date(now.getTime() - 2 * 60_000).toISOString())
+  })
+})
