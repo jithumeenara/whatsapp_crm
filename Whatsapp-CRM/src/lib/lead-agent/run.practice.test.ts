@@ -45,15 +45,16 @@ function deps(over: Partial<RunDeps> = {}, seen = new Set<string>()) {
     onWaiting: vi.fn(async () => true),
     ...over,
   }
-  return d as typeof d & RunDeps
+  return d as unknown as RunDeps & Record<string, ReturnType<typeof vi.fn>>
 }
 
 const WRITES = ['assign', 'setScore', 'createFollowUp', 'nudge', 'timeline', 'send', 'claimDraft', 'heldDraft', 'alert', 'onWaiting'] as const
-const claims = (d: ReturnType<typeof deps>) => d.claim.mock.calls.map((c) => c[0] as Claim)
+const spy = (x: unknown) => x as ReturnType<typeof vi.fn>
+const claims = (d: ReturnType<typeof deps>): Claim[] => spy(d.claim).mock.calls.map((c: unknown[]) => c[0] as Claim)
 const claimOf = (d: ReturnType<typeof deps>, action: string) => claims(d).find((c) => c.action === action)
 /** The practice message as recorded: the payload the row was finished with. */
 const draftOf = (d: ReturnType<typeof deps>) =>
-  (d.finish.mock.calls as unknown[][]).find((c) => c[0] === 'id-practice_draft')?.[3] as Record<string, unknown> | undefined
+  (spy(d.finish).mock.calls as unknown[][]).find((c) => c[0] === 'id-practice_draft')?.[3] as Record<string, unknown> | undefined
 
 describe('Suggest is the full rehearsal', () => {
   it('records what Assist / Autopilot would do, and does none of it', async () => {
