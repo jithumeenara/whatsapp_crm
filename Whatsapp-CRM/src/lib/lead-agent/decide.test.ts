@@ -222,3 +222,22 @@ describe('a human approval is sent as the approver', () => {
     expect(h.buildDepsArgs[0]).toMatchObject({ actorUserId: 'me' })
   })
 })
+
+/**
+ * Step 4: Suggest records what Assist / Autopilot would have done as practice_*
+ * rows, the rehearsal the Practice report compares with the team. They are a
+ * record, not a to-do: nobody may apply or reject one (that would also bend the
+ * report), and nothing is claimed or written when it is tried.
+ */
+describe('practice rows (the Suggest rehearsal)', () => {
+  for (const action of ['practice_assign', 'practice_follow_up', 'practice_nudge', 'practice_draft']) {
+    it(`${action}: apply and reject are refused, nothing written`, async () => {
+      h.action = { ...h.action!, action, status: 'suggested', payload: { practice: true, text: 'Hi Anu' } }
+      await expect(applySuggestion('acc', 'a1', agent)).rejects.toMatchObject({ status: 400 })
+      await expect(rejectAction('acc', 'a1', agent)).rejects.toMatchObject({ status: 400 })
+      await expect(approveDraft('acc', 'a1', agent)).rejects.toMatchObject({ status: 400 })
+      expect(h.updates).toEqual([])
+      expect(h.send).not.toHaveBeenCalled()
+    })
+  }
+})

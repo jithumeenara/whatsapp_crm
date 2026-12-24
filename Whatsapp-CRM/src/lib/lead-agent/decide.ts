@@ -146,8 +146,13 @@ export async function approveDraft(accountId: string, actionId: string, who: Who
   return { sent: true }
 }
 
+/** Suggest's rehearsal rows (step 4): a record for the Practice report, never a to-do. */
+const PRACTICE_REFUSED = 'This is a practice record of what the AI would have done. It cannot be applied or rejected.'
+const isPractice = (action: string) => action.startsWith('practice_')
+
 export async function rejectAction(accountId: string, actionId: string, who: Who): Promise<void> {
   const { action } = await loadForAction(accountId, actionId, who)
+  if (isPractice(action.action)) throw new DecideError(PRACTICE_REFUSED, 400)
   const r = await prisma.leadAgentAction.updateMany({
     where: { id: action.id, account_id: accountId, status: { in: ['draft', 'suggested'] } },
     data: { status: 'rejected', decided_by: who.userId, decided_at: new Date() },
@@ -158,6 +163,7 @@ export async function rejectAction(accountId: string, actionId: string, who: Who
 /** Apply a suggestion (Suggest mode): rating, or the next-best-action step. */
 export async function applySuggestion(accountId: string, actionId: string, who: Who): Promise<{ done: string }> {
   const { action, lead } = await loadForAction(accountId, actionId, who)
+  if (isPractice(action.action)) throw new DecideError(PRACTICE_REFUSED, 400)
   if (action.status !== 'suggested') throw new DecideError('That suggestion was already handled.', 409)
   const payload = (action.payload ?? {}) as { score?: unknown; step?: unknown; topic?: unknown }
 

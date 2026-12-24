@@ -98,10 +98,12 @@ const ADVICE: Record<string, { title: string; actions: string[] }> = {
 export interface RunResult {
   /** Actions logged in this run, by action name and final status. */
   logged: Array<{ action: string; status: LogStatus }>
+  /** Suggest only: what Assist / Autopilot would have done, recorded and not done (practice_* rows). */
+  practiced: Array<{ action: string; status: LogStatus }>
 }
 
 export async function runLead(mode: AgentMode, facts: LeadFacts, d: RunDeps): Promise<RunResult> {
-  const out: RunResult = { logged: [] }
+  const out: RunResult = { logged: [], practiced: [] }
   const caps = capabilitiesOf(mode)
   if (!caps.recommends) return out
 
@@ -127,24 +129,7 @@ export async function runLead(mode: AgentMode, facts: LeadFacts, d: RunDeps): Pr
     if (a) await tell({ kind: 'needs_advice', workspaceWide: true, dedupeKey: code, title: a.title, why, actions: a.actions })
   }
 
-  // ── Suggest: one card, plus the rating if it can be worked out. No writes. ──
-  if (!caps.writesInternally) {
-    const top = nextBestAction(steps)
-    if (top) {
-      const id = await d.claim({ action: 'next_action', status: 'suggested', reason: top.why, payload: { step: top.kind, topic: top.topic ?? null, others: steps.map((s) => s.kind) } })
-      if (id) log('next_action', 'suggested')
-    }
-    if (steps.some((s) => s.kind === 'qualify')) {
-      const a = await d.assess(false)
-      if (a && a !== 'budget') {
-        const id = await d.claim({ action: 'qualify', status: 'suggested', reason: a.reason, payload: { score: a.score } })
-        if (id) log('qualify', 'suggested')
-      }
-    }
-    return out
-  }
-
-  // ── Assist / Autopilot ──
+  // Shared by every mode: each is read at most once per run.
   let assessment: Assessment | 'budget' | null | undefined
   let base: Omit<SendFacts, 'mode'> | undefined
   const getBase = async () => (base ??= await d.sendFacts('text'))
@@ -158,7 +143,8 @@ export async function runLead(mode: AgentMode, facts: LeadFacts, d: RunDeps): Pr
     if (assessment === undefined) {
       const wantDraft = hasDraftStep && (await isOutwardOpen()) && (await getBase()).windowOpen
       assessment = await d.assess(wantDraft)
-      if (assessment === 'budget') {
+      // Suggest alerts nobody: the budget note is for the modes that would have acted.
+      if (assessment === 'budget' && caps.writesInternally) {
         await tell({
           kind: 'needs_advice', workspaceWide: true,
           title: 'The AI budget is used up',
@@ -170,6 +156,20 @@ export async function runLead(mode: AgentMode, facts: LeadFacts, d: RunDeps): Pr
     return assessment
   }
 
+  // ── Suggest: one card, plus the rating if it can be worked out. No writes. ──
+  // It is also the rehearsal (step 4): what Assist / Autopilot would have done is
+  // recorded as practice_* rows, and nothing of it is done.
+  if (!caps.writesInternally) {
+    const top = nextBestAction(steps)
+    if (top) {
+      const id = await d.claim({ action: 'next_action', status: 'suggested', reason: top.why, payload: { step: top.kind, topic: top.topic ?? null, others: steps.map((s) => s.kind) } })
+      if (id) log('next_action', 'suggested')
+    }
+    await rehearse()
+    return out
+  }
+
+  // ── Assist / Autopilot ──
   for (const step of steps) {
     await doStep(step)
   }
@@ -249,35 +249,13 @@ export async function runLead(mode: AgentMode, facts: LeadFacts, d: RunDeps): Pr
           if (held) await deliver(held.id, step.why, held.payload)
           return
         }
-        const b = await getBase()
-        // Email needs an address. Nothing to write, nothing to throw: skip with the reason.
-        if (channel === 'email' && b.hasEmail === false) return skip(id, 'draft_message', NO_EMAIL_REASON)
-        // Telegram, website and email: nothing may be sent before the customer wrote, so no draft either.
-        if (needsCustomerStart(channel as AgentChannel) && b.customerStarted !== true) {
-          return skip(id, 'draft_message', 'The customer has not written on this chat yet, so there is nothing to reply to. (customer_not_started)')
+        const made = await composeDraft()
+        if ('skip' in made) {
+          await skip(id, 'draft_message', made.skip)
+          if (made.advice) await adviceFor(made.advice, made.skip)
+          return
         }
-        // S8: nothing is written for a customer who said no, or a number WhatsApp has stopped — not even a draft.
-        const stop = checkAutoSend({ ...b, mode: 'autopilot', kind: b.windowOpen ? 'text' : 'template' })
-        if (!stop.allow && (stop.code === 'not_interested' || stop.code === 'meta_opted_out' || stop.code === 'meta_unreachable')) {
-          return skip(id, 'draft_message', `${stop.reason} (${stop.code})`)
-        }
-        let payload: Record<string, unknown>
-        if (b.windowOpen) {
-          const a = await getAssessment()
-          if (a === 'budget') return skip(id, 'draft_message', 'The monthly AI budget is used up.')
-          if (!a || !a.draft) return skip(id, 'draft_message', 'No safe message could be written for this lead.')
-          payload = { text: a.draft, kind: 'text', language: a.language, ...chatRef }
-        } else {
-          // Outside 24 hours only an approved template can go out, so that is the draft.
-          const tpl = await d.followUpTemplate()
-          if (!tpl.ok) {
-            await skip(id, 'draft_message', tpl.reason)
-            const code = tpl.code ?? (tpl.reason === NO_TEMPLATE_REASON ? 'no_template' : undefined)
-            if (code) await adviceFor(code, tpl.reason)
-            return
-          }
-          payload = { kind: 'template', template: tpl.name, template_language: tpl.language, params: tpl.params, text: tpl.text, ...chatRef }
-        }
+        const payload = made.payload
         await d.finish(id, 'draft', step.why, payload)
         log('draft_message', 'draft')
         if (!caps.sendsMessages) return
@@ -286,6 +264,86 @@ export async function runLead(mode: AgentMode, facts: LeadFacts, d: RunDeps): Pr
       }
       default:
         return
+    }
+  }
+
+  /**
+   * The message this lead would get now, under every rule the real draft follows.
+   * One place, so the rehearsal (Suggest) can never drift from what Assist drafts.
+   */
+  async function composeDraft(): Promise<{ payload: Record<string, unknown> } | { skip: string; advice?: string }> {
+    const b = await getBase()
+    // Email needs an address. Nothing to write, nothing to throw: skip with the reason.
+    if (channel === 'email' && b.hasEmail === false) return { skip: NO_EMAIL_REASON }
+    // Telegram, website and email: nothing may be sent before the customer wrote, so no draft either.
+    if (needsCustomerStart(channel as AgentChannel) && b.customerStarted !== true) {
+      return { skip: 'The customer has not written on this chat yet, so there is nothing to reply to. (customer_not_started)' }
+    }
+    // S8: nothing is written for a customer who said no, or a number WhatsApp has stopped — not even a draft.
+    const stop = checkAutoSend({ ...b, mode: 'autopilot', kind: b.windowOpen ? 'text' : 'template' })
+    if (!stop.allow && (stop.code === 'not_interested' || stop.code === 'meta_opted_out' || stop.code === 'meta_unreachable')) {
+      return { skip: `${stop.reason} (${stop.code})` }
+    }
+    if (b.windowOpen) {
+      const a = await getAssessment()
+      if (a === 'budget') return { skip: 'The monthly AI budget is used up.' }
+      if (!a || !a.draft) return { skip: 'No safe message could be written for this lead.' }
+      return { payload: { text: a.draft, kind: 'text', language: a.language, ...chatRef } }
+    }
+    // Outside 24 hours only an approved template can go out, so that is the draft.
+    const tpl = await d.followUpTemplate()
+    if (!tpl.ok) return { skip: tpl.reason, advice: tpl.code ?? (tpl.reason === NO_TEMPLATE_REASON ? 'no_template' : undefined) }
+    return { payload: { kind: 'template', template: tpl.name, template_language: tpl.language, params: tpl.params, text: tpl.text, ...chatRef } }
+  }
+
+  /**
+   * Suggest (step 4, the rehearsal): the rating as before, then what Assist /
+   * Autopilot would have done, each claimed once a day as a practice_* row.
+   * Nothing is done: no assign (the router's turn is not taken), no score, no
+   * follow-up, no nudge, no alert, no send.
+   */
+  async function rehearse(): Promise<void> {
+    if (steps.some((s) => s.kind === 'qualify')) {
+      const a = await getAssessment()
+      if (a && a !== 'budget') {
+        const id = await d.claim({ action: 'qualify', status: 'suggested', reason: a.reason, payload: { score: a.score } })
+        if (id) log('qualify', 'suggested')
+      }
+    }
+    const practise = async (action: string, why: string, extra: Record<string, unknown> = {}) => {
+      const id = await d.claim({ action, status: 'suggested', reason: why, payload: { practice: true, ...extra } })
+      if (id) out.practiced.push({ action, status: 'suggested' })
+      return id
+    }
+    for (const step of steps) {
+      if (step.kind === 'assign') await practise('practice_assign', step.why)
+      else if (step.kind === 'follow_up') await practise('practice_follow_up', step.why)
+      // A push to staff and a customer message wait for working hours, as the real ones do.
+      else if (step.kind === 'nudge' && (await isOutwardOpen())) await practise('practice_nudge', step.why, { topic: step.topic ?? 'cold' })
+      else if (step.kind === 'draft_message' && (await isOutwardOpen())) {
+        const id = await d.claim({ action: 'practice_draft', status: 'suggested', reason: step.why, payload: { practice: true, ...chatRef } })
+        if (!id) continue
+        // A failure here must not leave a blank practice row: it is closed with the reason.
+        let made: Awaited<ReturnType<typeof composeDraft>>
+        try {
+          made = await composeDraft()
+        } catch (err) {
+          console.error('[lead-agent] practice message failed:', err instanceof Error ? err.message : err)
+          made = { skip: 'The message could not be prepared.' }
+        }
+        if ('skip' in made) {
+          await d.finish(id, 'skipped', made.skip, { practice: true, ...chatRef })
+          out.practiced.push({ action: 'practice_draft', status: 'skipped' })
+          continue
+        }
+        // Would Autopilot have sent it? The same check deliver() makes.
+        const kind = made.payload.kind === 'template' ? 'template' : 'text'
+        const verdict = checkAutoSend({ ...(await getBase()), mode: 'autopilot', kind })
+        await d.finish(id, 'suggested', step.why, {
+          practice: true, ...made.payload, would_send: verdict.allow, ...(verdict.allow ? {} : { held: verdict.code, held_reason: verdict.reason }),
+        })
+        out.practiced.push({ action: 'practice_draft', status: 'suggested' })
+      }
     }
   }
 
