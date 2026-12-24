@@ -74,3 +74,50 @@ describe('a search keeps to what the chat is about', () => {
     expect(names(o)).toHaveLength(2)
   })
 })
+
+// Security review of 1a0ebe52 (2026-12-24): the memory is a turn behind, so
+// a search for another department must not be emptied by the old subject;
+// a long message must not stall the server; the newest notes count.
+describe('review fixes', () => {
+  it('a search for another department finds it while the chat was on Neurology', () => {
+    const o = searchTable([doctors], { table: 'Doctors', filters: [{ column: 'Speciality', match: 'is', value: 'Cardiology' }] }, today, { ...chat, message: 'Do you have a cardiologist?' })
+    expect(names(o).join(' ')).toContain('RAHUL')
+  })
+
+  it('the heart doctor asked in other words still comes through the search term', () => {
+    const o = searchTable([doctors], { table: 'Doctors', filters: [{ column: 'Speciality', match: 'is', value: 'Cardiology' }] }, today, { ...chat, message: 'heart doctor available?' })
+    expect(names(o).join(' ')).toContain('RAHUL')
+  })
+
+  it("the customer's own name matching a doctor does not hide the department searched", () => {
+    const o = searchTable([doctors], { table: 'Doctors', filters: [{ column: 'Speciality', match: 'is', value: 'ENT' }] }, today, { subjects: ['Neethu', 'Kochi'], message: 'is there one for ear pain?' })
+    expect(names(o).join(' ')).toContain('DAS')
+  })
+
+  it('the newest noted details count when there are many', () => {
+    const old = Array.from({ length: 12 }, (_, i) => `Old note ${i + 1}`)
+    const o = searchTable([doctors], { table: 'Doctors', words: 'Aruna' }, today, { subjects: [...old, 'Neurology'], message: 'timings?' })
+    expect(names(o).join(' ')).not.toContain('DAS')
+  })
+
+  it('no other choices are offered next to "do not offer the others"', () => {
+    const o = searchTable([doctors], { table: 'Doctors', filters: [{ column: 'OP time', match: 'contains', value: 'Mon-Fri' }] }, today, { ...chat, message: 'Afternoon' })
+    expect(o.kind === 'records' && o.note).toMatch(/none of the rows found are for/i)
+    expect(o.kind === 'records' && o.available).toBeFalsy()
+  })
+
+  it('a long message on a large table is quick', () => {
+    const big: LoadedTable = {
+      ...doctors,
+      rows: Array.from({ length: 2000 }, (_, i) => ({
+        id: String(i),
+        data: { name: `Dr. Person ${i}`, spec: ['ENT', 'Neurology', 'Cardiology', 'Orthopaedics'][i % 4], op: 'Mon-Fri 10:00AM to 01:00PM' },
+      })),
+    }
+    const message = Array.from({ length: 1000 }, (_, i) => `w${i.toString(36)}x`).join(' ')
+    const subjects = ['Neurology', ...Array.from({ length: 11 }, (_, i) => `Note ${i}`)]
+    const t0 = Date.now()
+    searchTable([big], { table: 'Doctors', words: 'Mon-Fri' }, today, { subjects, message })
+    expect(Date.now() - t0).toBeLessThan(1500)
+  }, 60_000)
+})

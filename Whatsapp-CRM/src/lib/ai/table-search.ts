@@ -321,22 +321,28 @@ function hasFromWordStart(h: string, needle: string): boolean {
 }
 
 export function textHas(haystack: string, needle: string): boolean {
-  const h = norm(haystack)
+  return matcherFor(needle)(norm(haystack))
+}
+
+/** textHas with the needle prepared once, for an already-normalised
+ *  haystack: many rows checked against one value. */
+function matcherFor(needle: string): (h: string) => boolean {
   const n = norm(needle)
-  if (!n) return true
-  if (hasFromWordStart(h, n)) return true
+  if (!n) return () => true
   // Every word of the value, in either script: "ഗോൾഡ് ലോൺ" finds "Gold loan".
-  const words = wordsOf(n)
-  return (
-    words.length > 0 &&
-    words.every(
-      (w) =>
-        hasFromWordStart(h, w) ||
-        // "programmes" finds "Programme".
-        (/^[a-z]{5,}$/.test(w) && hasFromWordStart(h, w.replace(/(es|s)$/, ''))) ||
-        englishFor(w).some((e) => hasFromWordStart(h, e)),
-    )
-  )
+  const words = wordsOf(n).map((w) => ({
+    w,
+    // "programmes" finds "Programme".
+    stem: /^[a-z]{5,}$/.test(w) ? w.replace(/(es|s)$/, '') : null,
+    english: englishFor(w),
+  }))
+  return (h) =>
+    hasFromWordStart(h, n) ||
+    (words.length > 0 &&
+      words.every(
+        ({ w, stem, english }) =>
+          hasFromWordStart(h, w) || (stem !== null && hasFromWordStart(h, stem)) || english.some((e) => hasFromWordStart(h, e)),
+      ))
 }
 
 function sameValue(cell: string, value: string): boolean {
@@ -605,27 +611,50 @@ function narrowToFocus(
   table: LoadedTable,
   found: LoadedTable['rows'],
   focus: SearchFocus,
+  terms: ReadonlyArray<(r: LoadedTable['rows'][number]) => boolean>,
 ): { rows: LoadedTable['rows']; keptTo: string[] } | null {
   if (found.length === 0 || table.rows.length < 2) return null
-  const text = new Map(table.rows.map((r) => [r.id, table.fields.map((f) => cellText(r.data[f.key])).join(' | ')]))
-  const rowText = (r: LoadedTable['rows'][number]) => text.get(r.id) ?? table.fields.map((f) => cellText(r.data[f.key])).join(' | ')
-  const hits = (value: string) => table.rows.filter((r) => textHas(rowText(r), value)).length
+  // Each row's text normalised once, and each value counted once: a long
+  // message on a big table must not stall the server (review 2026-12-24).
+  const text = new Map(table.rows.map((r) => [r.id, norm(table.fields.map((f) => cellText(r.data[f.key])).join(' | '))]))
+  const rowText = (r: LoadedTable['rows'][number]) => text.get(r.id) ?? ''
+  const rowsOf = new Map<string, Set<string>>()
+  const matching = (value: string) => {
+    let ids = rowsOf.get(value)
+    if (!ids) {
+      const has = matcherFor(value)
+      ids = new Set(table.rows.filter((r) => has(rowText(r))).map((r) => r.id))
+      rowsOf.set(value, ids)
+    }
+    return ids
+  }
+  // The newest notes are last; they say most about now.
   const subjects = [...new Set(focus.subjects.map((s) => s.trim()).filter((s) => s.length >= 3 && !/^\d+$/.test(s)))]
-    .slice(0, 12)
+    .slice(-12)
     .filter((s) => {
-      const n = hits(s)
+      const n = matching(s).size
       return n > 0 && n < table.rows.length
     })
   if (subjects.length === 0) return null
-  // A word of the new message that picks out a few rows, and is not part of
-  // the subject: the customer is asking about something else.
-  const changed = wordsOf(norm(focus.message)).some((w) => {
+  const onSubject = new Set(subjects.flatMap((s) => [...matching(s)]))
+  // Picks out a few rows, none of them on the subject: the customer is
+  // asking about something else. The memory is a turn behind, so the
+  // search's own terms count too ("Speciality is Cardiology" for "heart
+  // doctor?"), not only words of the message.
+  const fewOffSubject = (ids: ReadonlyArray<string> | Set<string>) => {
+    const list = [...ids]
+    return list.length > 0 && list.length <= table.rows.length / 2 && !list.some((id) => onSubject.has(id))
+  }
+  for (const term of terms) {
+    if (fewOffSubject(table.rows.filter(term).map((r) => r.id))) return null
+  }
+  const changed = [...new Set(wordsOf(norm(focus.message)))].slice(0, 30).some((w) => {
     if (w.length < 3 || subjects.some((s) => textHas(s, w))) return false
-    const n = hits(w)
+    const n = matching(w).size
     return n > 0 && n <= table.rows.length / 2
   })
   if (changed) return null
-  const kept = found.filter((r) => subjects.some((s) => textHas(rowText(r), s)))
+  const kept = found.filter((r) => onSubject.has(r.id))
   if (kept.length === found.length) return null
   return { rows: kept, keptTo: subjects }
 }
@@ -699,7 +728,15 @@ export function searchTable(
     rows = rows.filter((r) => textHas(table.fields.map((f) => cellText(r.data[f.key])).join(' | '), words))
   }
   // Kept to what this chat is about (SP Fort, 2026-12-23).
-  const focused = focus ? narrowToFocus(table, rows, focus) : null
+  const wordsHas = words ? matcherFor(words) : null
+  const focused = focus
+    ? narrowToFocus(table, rows, focus, [
+        ...conditions
+          .filter((c) => c.match !== 'has_value')
+          .map((c) => (r: LoadedTable['rows'][number]) => matchesFilter(r, c.field, c.match, c.value, today, dates.has(c.field.key))),
+        ...(wordsHas ? [(r: LoadedTable['rows'][number]) => wordsHas(norm(table.fields.map((f) => cellText(r.data[f.key])).join(' | ')))] : []),
+      ])
+    : null
   const leftOut = focused ? rows.length - focused.rows.length : 0
   if (focused) rows = focused.rows
 
@@ -774,7 +811,9 @@ export function searchTable(
     outcome.note = upcoming
       ? 'Nothing upcoming matches. Say so plainly; do not offer rows that were not returned.'
       : 'Nothing matches. Say so plainly; do not offer rows that were not returned.'
-    if (Object.keys(available).length) outcome.available = available
+    // Not when the chat's subject emptied the list: the note then says
+    // not to offer the others.
+    if (Object.keys(available).length && !focused) outcome.available = available
   } else if (rows.length > records.length) {
     outcome.note = `Showing ${records.length} of ${rows.length}. Tell the customer there are more and ask how to narrow it down.`
   }
