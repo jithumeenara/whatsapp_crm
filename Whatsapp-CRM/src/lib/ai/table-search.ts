@@ -662,7 +662,9 @@ function narrowToFocus(
     }
     return c
   }
-  const subjectFields = new Set<string>()
+  // Naming another row's title ("Praveen") is a change of subject too.
+  const title = titleField(table)
+  const subjectFields = new Set<string>(title ? [title.key] : [])
   for (const s of subjects) {
     const has = matcherFor(s)
     for (const id of matching(s)) {

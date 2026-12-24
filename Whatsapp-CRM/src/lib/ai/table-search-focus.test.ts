@@ -123,6 +123,11 @@ describe('review fixes', () => {
     expect(names(o).join(' ')).not.toMatch(/PRAVEEN|NEETHU/)
   })
 
+  it('a doctor named a turn ago comes through though the subject was the department', () => {
+    const o = searchTable([doctors], { table: 'Doctors', words: 'Praveen' }, today, { subjects: ['Neurology'], message: 'timings?' })
+    expect(names(o).join(' ')).toContain('PRAVEEN')
+  })
+
   it('a long message on a large table is quick', () => {
     const big: LoadedTable = {
       ...doctors,
