@@ -106,6 +106,23 @@ describe('review fixes', () => {
     expect(o.kind === 'records' && o.available).toBeFalsy()
   })
 
+  it('a change to a department that is most of the table is not emptied', () => {
+    const many: LoadedTable = {
+      ...doctors,
+      rows: [
+        ...doctors.rows,
+        ...Array.from({ length: 5 }, (_, i) => ({ id: 'e' + i, data: { name: 'Dr. OTO ' + i, spec: 'ENT', op: 'Mon-Sat 09:00AM to 11:00AM' } })),
+      ],
+    }
+    const o = searchTable([many], { table: 'Doctors', filters: [{ column: 'Speciality', match: 'is', value: 'ENT' }] }, today, { ...chat, message: 'is there one for ear pain?' })
+    expect(names(o).join(' ')).toContain('DAS')
+  })
+
+  it('a timing search with few rows still keeps to the chat\'s department', () => {
+    const o = searchTable([doctors], { table: 'Doctors', words: '02:00PM' }, today, { ...chat, message: 'Afternoon' })
+    expect(names(o).join(' ')).not.toMatch(/PRAVEEN|NEETHU/)
+  })
+
   it('a long message on a large table is quick', () => {
     const big: LoadedTable = {
       ...doctors,

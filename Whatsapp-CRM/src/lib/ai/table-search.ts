@@ -597,6 +597,16 @@ export interface SearchFocus {
   message: string
 }
 
+/** One condition of a search, or its words, and the rows it picks out. */
+interface SearchTerm {
+  ids: Set<string>
+  value: string
+  /** The column it is on; null for words, which look at every column. */
+  field: string | null
+  /** has_value says nothing about the subject. */
+  checks: boolean
+}
+
 /**
  * The rows found, kept to what the chat is about.
  *
@@ -611,7 +621,7 @@ function narrowToFocus(
   table: LoadedTable,
   found: LoadedTable['rows'],
   focus: SearchFocus,
-  terms: ReadonlyArray<(r: LoadedTable['rows'][number]) => boolean>,
+  terms: readonly SearchTerm[],
 ): { rows: LoadedTable['rows']; keptTo: string[] } | null {
   if (found.length === 0 || table.rows.length < 2) return null
   // Each row's text normalised once, and each value counted once: a long
@@ -637,16 +647,39 @@ function narrowToFocus(
     })
   if (subjects.length === 0) return null
   const onSubject = new Set(subjects.flatMap((s) => [...matching(s)]))
-  // Picks out a few rows, none of them on the subject: the customer is
-  // asking about something else. The memory is a turn behind, so the
-  // search's own terms count too ("Speciality is Cardiology" for "heart
-  // doctor?"), not only words of the message.
-  const fewOffSubject = (ids: ReadonlyArray<string> | Set<string>) => {
-    const list = [...ids]
-    return list.length > 0 && list.length <= table.rows.length / 2 && !list.some((id) => onSubject.has(id))
+  // The memory is a turn behind, so the search's own terms can show a new
+  // subject ("Speciality is Cardiology" for "heart doctor?"). A term whose
+  // rows are all off the subject changes it when it is in the subject's
+  // own column, or names a whole value there ("ENT"). Part of a timing
+  // ("02:00PM") does not: that is a question about the same subject.
+  const byId = new Map(table.rows.map((r) => [r.id, r]))
+  const cellsOf = new Map<string, Map<string, string>>()
+  const cells = (r: LoadedTable['rows'][number]) => {
+    let c = cellsOf.get(r.id)
+    if (!c) {
+      c = new Map(table.fields.map((f) => [f.key, norm(cellText(r.data[f.key]))]))
+      cellsOf.set(r.id, c)
+    }
+    return c
   }
-  for (const term of terms) {
-    if (fewOffSubject(table.rows.filter(term).map((r) => r.id))) return null
+  const subjectFields = new Set<string>()
+  for (const s of subjects) {
+    const has = matcherFor(s)
+    for (const id of matching(s)) {
+      const r = byId.get(id)
+      if (r) for (const [k, v] of cells(r)) if (v && has(v)) subjectFields.add(k)
+    }
+  }
+  for (const t of terms) {
+    const list = [...t.ids].map((id) => byId.get(id)).filter((r): r is LoadedTable['rows'][number] => Boolean(r))
+    if (list.length === 0 || list.some((r) => onSubject.has(r.id))) continue
+    const has = matcherFor(t.value)
+    const value = norm(t.value)
+    const fieldsOf = (r: LoadedTable['rows'][number]) =>
+      t.field ? [t.field] : [...cells(r)].filter(([, v]) => v && has(v)).map(([k]) => k)
+    const inSubjectColumn = list.some((r) => fieldsOf(r).some((k) => subjectFields.has(k)))
+    const wholeValue = list.every((r) => fieldsOf(r).some((k) => cells(r).get(k) === value))
+    if (inSubjectColumn || wholeValue) return null
   }
   const changed = [...new Set(wordsOf(norm(focus.message)))].slice(0, 30).some((w) => {
     if (w.length < 3 || subjects.some((s) => textHas(s, w))) return false
@@ -721,22 +754,26 @@ export function searchTable(
   }
 
   const before = rows
-  for (const c of conditions) {
-    rows = rows.filter((r) => matchesFilter(r, c.field, c.match, c.value, today, dates.has(c.field.key)))
-  }
+  // Each term's rows worked out once: used for the list and, below, to
+  // tell whether the customer changed the subject.
+  const terms: SearchTerm[] = conditions.map((c) => ({
+    ids: new Set(before.filter((r) => matchesFilter(r, c.field, c.match, c.value, today, dates.has(c.field.key))).map((r) => r.id)),
+    value: c.value,
+    field: c.field.key,
+    checks: c.match !== 'has_value',
+  }))
   if (words) {
-    rows = rows.filter((r) => textHas(table.fields.map((f) => cellText(r.data[f.key])).join(' | '), words))
+    const has = matcherFor(words)
+    terms.push({
+      ids: new Set(before.filter((r) => has(norm(table.fields.map((f) => cellText(r.data[f.key])).join(' | ')))).map((r) => r.id)),
+      value: words,
+      field: null,
+      checks: true,
+    })
   }
+  rows = rows.filter((r) => terms.every((t) => t.ids.has(r.id)))
   // Kept to what this chat is about (SP Fort, 2026-12-23).
-  const wordsHas = words ? matcherFor(words) : null
-  const focused = focus
-    ? narrowToFocus(table, rows, focus, [
-        ...conditions
-          .filter((c) => c.match !== 'has_value')
-          .map((c) => (r: LoadedTable['rows'][number]) => matchesFilter(r, c.field, c.match, c.value, today, dates.has(c.field.key))),
-        ...(wordsHas ? [(r: LoadedTable['rows'][number]) => wordsHas(norm(table.fields.map((f) => cellText(r.data[f.key])).join(' | ')))] : []),
-      ])
-    : null
+  const focused = focus ? narrowToFocus(table, rows, focus, terms.filter((t) => t.checks)) : null
   const leftOut = focused ? rows.length - focused.rows.length : 0
   if (focused) rows = focused.rows
 
