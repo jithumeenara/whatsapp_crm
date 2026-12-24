@@ -584,10 +584,57 @@ function asFilters(args: SearchArgs): { filters: SearchFilter[]; error: string |
   return { filters: [...listed, ...flat].slice(0, 8), error: null }
 }
 
+/** What this chat has settled on (the conversation notes' details) and the
+ *  customer's newest message: a search keeps to it (narrowToFocus). */
+export interface SearchFocus {
+  subjects: readonly string[]
+  message: string
+}
+
+/**
+ * The rows found, kept to what the chat is about.
+ *
+ * A detail counts only if it names some rows of this table but not all —
+ * "Neurology", "Dr. Aruna Murty" — so a name, an age or a weekday in every
+ * row changes nothing. Nothing is narrowed when the customer's newest
+ * message names something else this table tells apart ("an ENT doctor?"):
+ * then they changed the subject. Works for any table: doctors, courses,
+ * products, properties.
+ */
+function narrowToFocus(
+  table: LoadedTable,
+  found: LoadedTable['rows'],
+  focus: SearchFocus,
+): { rows: LoadedTable['rows']; keptTo: string[] } | null {
+  if (found.length === 0 || table.rows.length < 2) return null
+  const text = new Map(table.rows.map((r) => [r.id, table.fields.map((f) => cellText(r.data[f.key])).join(' | ')]))
+  const rowText = (r: LoadedTable['rows'][number]) => text.get(r.id) ?? table.fields.map((f) => cellText(r.data[f.key])).join(' | ')
+  const hits = (value: string) => table.rows.filter((r) => textHas(rowText(r), value)).length
+  const subjects = [...new Set(focus.subjects.map((s) => s.trim()).filter((s) => s.length >= 3 && !/^\d+$/.test(s)))]
+    .slice(0, 12)
+    .filter((s) => {
+      const n = hits(s)
+      return n > 0 && n < table.rows.length
+    })
+  if (subjects.length === 0) return null
+  // A word of the new message that picks out a few rows, and is not part of
+  // the subject: the customer is asking about something else.
+  const changed = wordsOf(norm(focus.message)).some((w) => {
+    if (w.length < 3 || subjects.some((s) => textHas(s, w))) return false
+    const n = hits(w)
+    return n > 0 && n <= table.rows.length / 2
+  })
+  if (changed) return null
+  const kept = found.filter((r) => subjects.some((s) => textHas(rowText(r), s)))
+  if (kept.length === found.length) return null
+  return { rows: kept, keptTo: subjects }
+}
+
 export function searchTable(
   tables: readonly LoadedTable[],
   args: SearchArgs,
   today: string,
+  focus?: SearchFocus,
 ): SearchOutcome {
   const table = findTable(tables, typeof args.table === 'string' ? args.table : '')
   if (!table) {
@@ -651,6 +698,10 @@ export function searchTable(
   if (words) {
     rows = rows.filter((r) => textHas(table.fields.map((f) => cellText(r.data[f.key])).join(' | '), words))
   }
+  // Kept to what this chat is about (SP Fort, 2026-12-23).
+  const focused = focus ? narrowToFocus(table, rows, focus) : null
+  const leftOut = focused ? rows.length - focused.rows.length : 0
+  if (focused) rows = focused.rows
 
   // Soonest first when the rows have dates.
   if (start) {
@@ -726,6 +777,13 @@ export function searchTable(
     if (Object.keys(available).length) outcome.available = available
   } else if (rows.length > records.length) {
     outcome.note = `Showing ${records.length} of ${rows.length}. Tell the customer there are more and ask how to narrow it down.`
+  }
+  if (focused) {
+    const about = focused.keptTo.map((s) => `"${s.replace(/["\n\r]+/g, ' ').slice(0, 60)}"`).join(' / ')
+    outcome.note =
+      rows.length === 0
+        ? `None of the rows found are for ${about}, which this chat is about. Do not offer the others as if they were; tell the customer what there is for ${about}, or search again for it.`
+        : `${outcome.note ? `${outcome.note} ` : ''}Kept to what this chat is about (${about}); ${leftOut} other row${leftOut === 1 ? '' : 's'} left out.`
   }
   if (table.truncated) {
     outcome.note = `${outcome.note ? `${outcome.note} ` : ''}This table is very large and only its first rows were searched.`

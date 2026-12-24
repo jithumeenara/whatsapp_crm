@@ -21,7 +21,7 @@ import { loadKnowledge } from './knowledge-store'
 import { loadSearchableSheets } from './sheet-rows'
 import { isNeverKnowledge } from './data-store-source'
 import { loadCompanyProfile } from './company-profile'
-import { choicesOf, searchTable, type LoadedTable, type SearchArgs, type SearchOutcome } from './table-search'
+import { choicesOf, searchTable, type LoadedTable, type SearchArgs, type SearchFocus, type SearchOutcome } from './table-search'
 
 /** Rows read per table. Enough for any calendar, price list or rota; a
  *  table beyond it says so in its results rather than silently missing
@@ -115,10 +115,10 @@ async function businessToday(accountId: string): Promise<string> {
   return localDate(zone) ?? new Date().toISOString().slice(0, 10)
 }
 
-export async function runTableSearch(args: SearchArgs, accountId: string): Promise<SearchOutcome> {
+export async function runTableSearch(args: SearchArgs, accountId: string, focus?: SearchFocus): Promise<SearchOutcome> {
   const tables = await loadSearchableTables(accountId)
   if (tables.length === 0) return { kind: 'error', error: 'This business has no tables to search.' }
-  return searchTable(tables, args, await businessToday(accountId))
+  return searchTable(tables, args, await businessToday(accountId), focus)
 }
 
 /** Few enough different values to list as choices in the prompt. */

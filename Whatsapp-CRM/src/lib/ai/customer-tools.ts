@@ -49,7 +49,7 @@ import { zonedInstant } from '@/lib/agents/zoned-time'
 import { anyOwner } from '@/lib/agents/ask-callback'
 import { leadOrigin } from '@/lib/leads/origin'
 import { recordContactHandover } from './handover-contact'
-import { FLAT_FILTERS, MATCHES, textHas, type LoadedTable } from './table-search'
+import { FLAT_FILTERS, MATCHES, textHas, type LoadedTable, type SearchFocus } from './table-search'
 import { describeTables, runTableSearch } from './table-search-store'
 import { agentRecordWritten, agentToolCalled, type AgentAuditInfo } from '@/lib/audit/actors'
 import { notifyMember } from '@/lib/notifications/notify-member'
@@ -70,6 +70,8 @@ export interface CustomerToolContext {
   /** The account has tables the assistant may search (table-search.ts).
    *  Without any, search_records is not offered at all. */
   canSearchTables?: boolean
+  /** What this chat has settled on: table searches keep to it (table-search.ts). */
+  focus?: SearchFocus
   /** Only tools that read business data, never a customer's records and
    *  never anything that writes: for the accuracy tests, which ask
    *  questions on nobody's behalf. contactId is empty then. */
@@ -449,7 +451,7 @@ const TOOLS: Record<string, CustomerToolImpl> = {
     // Account-wide rather than per contact, and safely so: only tables
     // that are not people's own submissions ever reach this (see
     // table-search-store.ts), and only the columns knowledge would show.
-    run: (args, ctx) => runTableSearch(args, ctx.accountId),
+    run: (args, ctx) => runTableSearch(args, ctx.accountId, ctx.focus),
   },
 
   start_chatbot: {
