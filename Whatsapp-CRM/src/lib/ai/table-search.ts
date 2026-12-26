@@ -621,6 +621,11 @@ const TOMORROW_WORDS = new Set(['tomorrow', 'naale', 'nale', 'നാളെ'])
 /** The customer wants more than one day: "any other day?", "which days?". */
 const MORE_DAYS = /\b(other|another|day|days|week|else|vere|mattu|mattoru|not|illa|pattilla|pattula|eppozhokke|ethokke)\b|വേറെ|മറ്റ|ഏതൊക്കെ|ഇല്ല|പറ്റില്ല/iu
 
+/** A day word that may also be a name or a thing ("Shani", "velli" is silver),
+ *  or a day this table cannot tell ("mattannal"): the message may be about
+ *  any day, so none is hidden — and never the day noted earlier. */
+const UNSURE_DAY = /\b(shani|sani|velli|chovva|chowva|budhan|budan|azhcha|aazhcha|mattannal|mattanal)\b|ശനി|വെള്ളി|ആഴ്ച|മറ്റന്നാൾ/iu
+
 function weekdayOf(today: string): number {
   const d = new Date(`${today}T12:00:00Z`)
   return Number.isNaN(d.getTime()) ? 0 : d.getUTCDay()
@@ -658,6 +663,7 @@ function dayOfColumn(label: string): number | null {
 function dayOfChat(focus: SearchFocus, today: string): number | null {
   if (MORE_DAYS.test(focus.message)) return null
   const said = daysNamed(focus.message, today)
+  if (said.size === 0 && UNSURE_DAY.test(focus.message)) return null
   if (said.size === 1) return [...said][0]
   if (said.size > 1) return null
   for (let i = focus.subjects.length - 1; i >= 0; i--) {

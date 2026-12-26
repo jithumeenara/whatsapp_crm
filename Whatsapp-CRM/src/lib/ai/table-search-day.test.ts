@@ -118,3 +118,18 @@ describe('review fixes', () => {
     expect(line(o)).not.toMatch(/Tues|Thurs|WEDNESDAY/)
   })
 })
+
+describe('second review (2026-12-26)', () => {
+  const week: LoadedTable = {
+    ...doctors,
+    fields: [...doctors.fields, { key: 'fri', label: 'FRIDAY', type: 'text' }, { key: 'sat', label: 'SATURDAY', type: 'text' }],
+    rows: doctors.rows.map((r) => ({ ...r, data: { ...r.data, fri: '10AM', sat: '11AM' } })),
+  }
+  it('a day word that may be a name keeps every day, not the noted one', () => {
+    for (const message of ['shani aazhcha undo?', 'velli undo?', 'ശനി ആഴ്ച ഉണ്ടോ?', 'mattannal undo?']) {
+      const o = searchTable([week], { table: 'Doctors', words: 'Aruna', details: true }, wed, { subjects: ['Wednesday'], message })
+      expect(line(o), message).toMatch(/SATURDAY/)
+      expect(line(o), message).toMatch(/FRIDAY/)
+    }
+  })
+})
