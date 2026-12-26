@@ -7,9 +7,9 @@
  * ask one thing, offer the next step, calm an angry customer and offer a
  * colleague, or treat it as an emergency.
  *
- * Off / Practice for now. Practice keeps the plan beside each reply
- * (Inbox → Sources) without changing the reply. "On" comes after a week of
- * Practice.
+ * Off / Practice / On. Practice keeps the plan beside each reply
+ * (Inbox → Sources) without changing the reply; On lets the plan steer the
+ * reply. Turn On after a week of Practice looks right.
  */
 
 import { useCallback, useEffect, useState } from 'react';
@@ -27,6 +27,11 @@ const OPTIONS: Array<{ value: Mode; label: string; hint: string }> = [
     value: 'observe',
     label: 'Practice',
     hint: 'Each AI reply also shows what the new way would have done (Inbox → Sources). Replies are not changed. Adds a small cost per message.',
+  },
+  {
+    value: 'act',
+    label: 'On',
+    hint: 'Replies follow the plan, and an emergency or a request for a person reaches the team. Turn on only after a week of Practice looks right.',
   },
 ];
 
@@ -55,7 +60,7 @@ export function UnderstandSetting() {
         body: JSON.stringify({ mode }),
       });
       setState((await res.json()) as State);
-      toast.success(mode === 'off' ? '"Read the message first" turned off' : '"Read the message first" is practising');
+      toast.success(mode === 'off' ? '"Read the message first" turned off' : mode === 'act' ? '"Read the message first" is on' : '"Read the message first" is practising');
     } catch (err) {
       console.error('[understand-setting] save failed:', err);
       toast.error(errorText(err, 'Could not save.'));
@@ -65,8 +70,7 @@ export function UnderstandSetting() {
   }
 
   if (!state) return null;
-  // A saved "act" (not offered yet) shows as Practice, which is what runs.
-  const value = state.mode === 'act' ? 'observe' : state.mode;
+  const value = state.mode;
 
   return (
     <div className="rounded-2xl bg-[#F7F8FC] p-3.5 ring-1 ring-slate-200/70">

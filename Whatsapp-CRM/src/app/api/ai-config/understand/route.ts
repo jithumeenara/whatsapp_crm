@@ -15,7 +15,6 @@ import { UNDERSTAND_MODES, setUnderstandSettings, understandSettingsFor, type Un
 
 export const dynamic = 'force-dynamic'
 
-const AVAILABLE: readonly UnderstandMode[] = ['off', 'observe']
 
 async function view(accountId: string) {
   const [settings, ai] = await Promise.all([
@@ -39,9 +38,7 @@ export async function PUT(req: Request) {
     const ctx = await requireRole('admin')
     const body = (await req.json().catch(() => null)) as { mode?: unknown } | null
     const mode = UNDERSTAND_MODES.find((m) => m === body?.mode) as UnderstandMode | undefined
-    if (!mode) return NextResponse.json({ error: 'Choose off or practice.' }, { status: 400 })
-    // On (replies follow the plan) is not built yet: Practice first, for a week.
-    if (!AVAILABLE.includes(mode)) return NextResponse.json({ error: 'On is not available yet. Use Practice first.' }, { status: 400 })
+    if (!mode) return NextResponse.json({ error: 'Choose Off, Practice or On.' }, { status: 400 })
     const exists = await prisma.aiConfig.findUnique({ where: { account_id: ctx.accountId }, select: { id: true } })
     if (!exists) return NextResponse.json({ error: 'Set up the AI assistant first.' }, { status: 400 })
     if (!(await setUnderstandSettings(ctx.accountId, mode))) {

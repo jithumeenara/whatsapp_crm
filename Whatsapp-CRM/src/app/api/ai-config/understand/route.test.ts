@@ -50,8 +50,9 @@ describe('/api/ai-config/understand', () => {
     expect(h.saved).toHaveLength(0)
   })
 
-  it('only off or observe (Practice) is accepted; On is not built yet', async () => {
-    for (const bad of ['act', 'on', 'ACT', 1, null, undefined, { mode: 'act' }]) expect((await put({ mode: bad })).status).toBe(400)
+  // Owner OK 2026-12-26: On is opened (was "not built yet").
+  it('only off, observe (Practice) or act (On) is accepted', async () => {
+    for (const bad of ['on', 'ACT', 'Act', 1, null, undefined, { mode: 'act' }]) expect((await put({ mode: bad })).status).toBe(400)
     expect((await put(null)).status).toBe(400)
     expect(h.saved).toHaveLength(0)
   })
@@ -74,5 +75,15 @@ describe('/api/ai-config/understand', () => {
     h.column = false
     expect((await put({ mode: 'observe' })).status).toBe(409)
     expect(h.audits).toBe(0)
+  })
+})
+
+describe('On', () => {
+  it('an admin can switch it on, audited, in their own workspace only', async () => {
+    const res = await put({ mode: 'act', account_id: 'other' })
+    expect(res.status).toBe(200)
+    expect(h.saved).toEqual([{ account: 'acc-1', mode: 'act' }])
+    expect(h.audits).toBe(1)
+    expect(await (await GET()).json()).toEqual({ mode: 'act', ready: true })
   })
 })
