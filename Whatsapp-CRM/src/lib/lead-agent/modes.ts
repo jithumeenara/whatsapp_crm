@@ -57,7 +57,7 @@ export function capabilitiesOf(mode: AgentMode): Capabilities {
 export const MODE_COPY: Record<Exclude<AgentMode, 'off'>, { label: string; text: string }> = {
   suggest: {
     label: 'Suggest',
-    text: 'Only recommends. Each lead gets a "next best action" card with the reason. Nothing changes until your team clicks.',
+    text: 'Only recommends. Each lead gets a "next best action" card with the reason. Nothing changes until your team clicks. It also practises: it notes what Assist and Autopilot would have done, so you can compare it with your team in the Practice report.',
   },
   assist: {
     label: 'Assist',
