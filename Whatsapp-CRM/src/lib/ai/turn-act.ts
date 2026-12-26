@@ -13,7 +13,6 @@
  */
 
 import type { StoredPlan } from './turn-practice'
-import { promisesPerson } from './promise-person'
 
 /** Rules for the chosen action, and nothing about the other actions. */
 export function planPromptBlock(plan: StoredPlan): string {
@@ -80,28 +79,20 @@ export function planNeedsPerson(plan: StoredPlan): boolean {
   return plan.action === 'emergency' || plan.rule === 'wants_person'
 }
 
-export type PlanBreach = 'question_on_close' | 'too_many_questions' | 'person_promised'
-
-/** Plans that offer the team; any other plan must not promise a person. */
-const OFFERS_PERSON: ReadonlySet<StoredPlan['action']> = new Set(['offer_person', 'calm_and_offer_person', 'emergency'])
+export type PlanBreach ='question_on_close' | 'too_many_questions'
 
 /** What in the reply goes against the plan. Only what code can see for sure. */
 export function planBreaches(reply: string, plan: StoredPlan): PlanBreach[] {
   const q = questionCount(reply)
-  const out: PlanBreach[] = []
-  if (plan.action === 'close' && q > 0) out.push('question_on_close')
-  else if (q > 1) out.push('too_many_questions')
-  // SP Fort, 2026-12-23: "our team will contact you" in the middle of a
-  // booking nobody asked a person for.
-  if (!OFFERS_PERSON.has(plan.action) && plan.rule !== 'wants_person' && promisesPerson(reply)) out.push('person_promised')
-  return out
+  if (plan.action === 'close' && q > 0) return ['question_on_close']
+  if (q > 1) return ['too_many_questions']
+  return []
 }
 
 export function planCorrection(breaches: readonly PlanBreach[]): string {
   const fix: Record<PlanBreach, string> = {
     question_on_close: 'They were only thanking you or saying goodbye. Rewrite your reply as one warm sentence with no question.',
     too_many_questions: 'Your reply asks more than one question. Rewrite it with at most one question.',
-    person_promised: 'Do not say a colleague or the team will contact or call them: nobody needs to. Answer, or take the next step yourself.',
   }
   return `CORRECTION:\n${breaches.map((b) => `- ${fix[b]}`).join('\n')}`
 }
