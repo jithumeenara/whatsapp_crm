@@ -1018,6 +1018,9 @@ export async function runCustomerTurn(args: {
   if (toolContext && args.memory && args.memory.facts.length > 0) {
     toolContext.focus = { subjects: args.memory.facts.map((f) => f.value), message: args.customerMessage }
   }
+  // Without memory the message alone still tells a timetable which day
+  // the customer means (table-search.ts dayOfChat).
+  if (toolContext && !toolContext.focus) toolContext.focus = { subjects: [], message: args.customerMessage }
 
   // Tables it will search rather than read (table-search.ts) — only when
   // this reply runs with tools; otherwise they stay knowledge as before.

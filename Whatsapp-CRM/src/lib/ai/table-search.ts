@@ -445,11 +445,11 @@ export interface ShortView {
 
 /** The first plain, short text column that is not the name, a date, a
  *  serial number or something the question already settled. */
-function mainDetail(table: LoadedTable, row: LoadedTable['rows'][number], view: ShortView): string {
+function mainDetail(table: LoadedTable, row: LoadedTable['rows'][number], view: ShortView, hide?: ReadonlySet<string>): string {
   const title = titleField(table)
   const dates = new Set(dateFields(table).map((f) => f.key))
   for (const f of table.fields) {
-    if (f === title || dates.has(f.key) || f.type === 'number') continue
+    if (f === title || dates.has(f.key) || f.type === 'number' || hide?.has(f.key)) continue
     if (view.asked.has(f.key) || view.known.has(f.key) || isSerialColumn(f.label)) continue
     const text = cellText(row.data[f.key]).replace(/\*/g, '')
     if (!text || isBlankish(text) || text.length > 60) continue
@@ -461,7 +461,13 @@ function mainDetail(table: LoadedTable, row: LoadedTable['rows'][number], view: 
 /** One row as the customer sees it: the name in bold, then the dates as
  *  a range, then every other filled column as "Label: value". With a
  *  short view, only the main detail and the asked columns. */
-export function renderRow(table: LoadedTable, row: LoadedTable['rows'][number], view?: ShortView): FoundRecord {
+export function renderRow(
+  table: LoadedTable,
+  row: LoadedTable['rows'][number],
+  view?: ShortView,
+  /** Columns left out of what is shown (other days of a timetable). */
+  hide?: ReadonlySet<string>,
+): FoundRecord {
   const title = titleField(table)
   const { start, end } = startAndEnd(table)
   const dates = new Set(dateFields(table).map((f) => f.key))
@@ -479,7 +485,7 @@ export function renderRow(table: LoadedTable, row: LoadedTable['rows'][number], 
     if (!text) continue
     rawParts.push(`${f.label}: ${text}`)
     if (f === title || f === start || f === end) continue
-    if (isBlankish(text) || isSerialColumn(f.label)) continue
+    if (isBlankish(text) || isSerialColumn(f.label) || hide?.has(f.key)) continue
     if (view && !view.asked.has(f.key)) continue
     // The month is already in the dates shown.
     if (s && monthOf(text) !== null && /month|മാസ/i.test(f.label)) continue
@@ -487,7 +493,7 @@ export function renderRow(table: LoadedTable, row: LoadedTable['rows'][number], 
   }
 
   if (view) {
-    const detail = mainDetail(table, row, view)
+    const detail = mainDetail(table, row, view, hide)
     if (detail) parts.splice(s ? 1 : 0, 0, detail)
   }
   const name = title ? cellText(row.data[title.key]).replace(/\*/g, '') : ''
@@ -595,6 +601,70 @@ function asFilters(args: SearchArgs): { filters: SearchFilter[]; error: string |
 export interface SearchFocus {
   subjects: readonly string[]
   message: string
+}
+
+// ── The day a timetable is asked about ──────────────────────────────
+
+/** Sunday first, as Date.getUTCDay counts. Malayalam as word starts, so
+ *  "ബുധനാഴ്ച" and "ബുധൻ" both count. */
+const DAYS: ReadonlyArray<{ name: string; words: readonly string[]; starts: readonly string[] }> = [
+  { name: 'Sunday', words: ['sunday', 'njayar', 'nyayar'], starts: ['ഞായ'] },
+  { name: 'Monday', words: ['monday', 'thinkal', 'tinkal'], starts: ['തിങ്ക'] },
+  { name: 'Tuesday', words: ['tuesday', 'chovva', 'chowva'], starts: ['ചൊവ്വ'] },
+  { name: 'Wednesday', words: ['wednesday', 'budhan', 'budan', 'budhanazhcha'], starts: ['ബുധ'] },
+  { name: 'Thursday', words: ['thursday', 'vyazham', 'vyaazham'], starts: ['വ്യാഴ'] },
+  { name: 'Friday', words: ['friday', 'velli', 'vellyazhcha'], starts: ['വെള്ളി'] },
+  { name: 'Saturday', words: ['saturday', 'shani', 'sani', 'shaniyazhcha'], starts: ['ശനി'] },
+]
+const TODAY_WORDS = new Set(['today', 'innu', 'ഇന്ന്'])
+const TOMORROW_WORDS = new Set(['tomorrow', 'naale', 'nale', 'നാളെ'])
+/** The customer wants more than one day: "any other day?", "which days?". */
+const MORE_DAYS = /\b(other|another|days|vere|mattu|mattoru|not|illa|pattilla|pattula)\b|വേറെ|മറ്റ|ഏതൊക്കെ|ഇല്ല|പറ്റില്ല/iu
+
+function weekdayOf(today: string): number {
+  const d = new Date(`${today}T12:00:00Z`)
+  return Number.isNaN(d.getTime()) ? 0 : d.getUTCDay()
+}
+
+/** The days a text names, by weekday number. */
+function daysNamed(text: string, today: string | null): Set<number> {
+  const out = new Set<number>()
+  for (const w of wordsOf(text)) {
+    DAYS.forEach((d, i) => {
+      if (d.words.includes(w) || d.starts.some((s) => w.startsWith(s))) out.add(i)
+    })
+    if (today && TODAY_WORDS.has(w)) out.add(weekdayOf(today))
+    if (today && TOMORROW_WORDS.has(w)) out.add((weekdayOf(today) + 1) % 7)
+  }
+  return out
+}
+
+/** A column that is one day of a timetable ("MONDAY", "Mon"). */
+function dayOfColumn(label: string): number | null {
+  const words = wordsOf(label)
+  if (words.length === 0 || words.length > 2) return null
+  for (let i = 0; i < DAYS.length; i++) {
+    const d = DAYS[i]
+    if (words.some((w) => d.words.includes(w) || w === d.name.slice(0, 3).toLowerCase() || d.starts.some((s) => w.startsWith(s)))) return i
+  }
+  return null
+}
+
+/**
+ * The one day this chat is about: named in the newest message ("timing on
+ * Wednesday?", "naale?"), or else the newest noted detail that names one
+ * day. None when the customer asks about other or several days.
+ */
+function dayOfChat(focus: SearchFocus, today: string): number | null {
+  if (MORE_DAYS.test(focus.message)) return null
+  const said = daysNamed(focus.message, today)
+  if (said.size === 1) return [...said][0]
+  if (said.size > 1) return null
+  for (let i = focus.subjects.length - 1; i >= 0; i--) {
+    const noted = daysNamed(focus.subjects[i], null)
+    if (noted.size === 1) return [...noted][0]
+  }
+  return null
 }
 
 /** One condition of a search, or its words, and the rows it picks out. */
@@ -803,9 +873,21 @@ export function searchTable(
   const view: ShortView | undefined = short
     ? { asked, known: new Set(conditions.filter((c) => c.match !== 'has_value').map((c) => c.field.key)) }
     : undefined
+  // A timetable with a column per day shows only the day this chat is
+  // about (SP Fort, 2026-12-23: all six days sent for a Wednesday booking).
+  const dayCols = new Map<string, number>()
+  for (const f of table.fields) {
+    const d = dayOfColumn(f.label)
+    if (d !== null) dayCols.set(f.key, d)
+  }
+  const chatDay = focus && dayCols.size >= 2 ? dayOfChat(focus, today) : null
+  const day =
+    chatDay !== null && [...dayCols.values()].includes(chatDay)
+      ? { index: chatDay, hide: new Set([...dayCols].filter(([, d]) => d !== chatDay).map(([k]) => k)) }
+      : null
   let anyEnded = false
   const records = shown.map((r) => {
-    const record = renderRow(table, r, view)
+    const record = renderRow(table, r, view, day?.hide)
     if (!isEnded(r)) return record
     anyEnded = true
     return markEnded(record)
@@ -862,6 +944,11 @@ export function searchTable(
       rows.length === 0
         ? `None of the rows found are for ${about}, which this chat is about. Do not offer the others as if they were; tell the customer what there is for ${about}, or search again for it.`
         : `${outcome.note ? `${outcome.note} ` : ''}Kept to what this chat is about (${about}); ${leftOut} other row${leftOut === 1 ? '' : 's'} left out.`
+  }
+  if (dayCols.size >= 2) {
+    const todayName = DAYS[weekdayOf(today)].name
+    const shownDay = day ? ` Only ${DAYS[day.index].name}'s timing is shown: the day this chat is about.` : ''
+    outcome.note = `${outcome.note ? `${outcome.note} ` : ''}Today is ${todayName}.${shownDay}`
   }
   if (table.truncated) {
     outcome.note = `${outcome.note ? `${outcome.note} ` : ''}This table is very large and only its first rows were searched.`
