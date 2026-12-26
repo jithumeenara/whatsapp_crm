@@ -610,16 +610,16 @@ export interface SearchFocus {
 const DAYS: ReadonlyArray<{ name: string; words: readonly string[]; starts: readonly string[] }> = [
   { name: 'Sunday', words: ['sunday', 'njayar', 'nyayar'], starts: ['ഞായ'] },
   { name: 'Monday', words: ['monday', 'thinkal', 'tinkal'], starts: ['തിങ്ക'] },
-  { name: 'Tuesday', words: ['tuesday', 'chovva', 'chowva'], starts: ['ചൊവ്വ'] },
-  { name: 'Wednesday', words: ['wednesday', 'budhan', 'budan', 'budhanazhcha'], starts: ['ബുധ'] },
-  { name: 'Thursday', words: ['thursday', 'vyazham', 'vyaazham'], starts: ['വ്യാഴ'] },
-  { name: 'Friday', words: ['friday', 'velli', 'vellyazhcha'], starts: ['വെള്ളി'] },
-  { name: 'Saturday', words: ['saturday', 'shani', 'sani', 'shaniyazhcha'], starts: ['ശനി'] },
+  { name: 'Tuesday', words: ['tuesday', 'tues', 'chovvazhcha'], starts: ['ചൊവ്വ'] },
+  { name: 'Wednesday', words: ['wednesday', 'budhanazhcha', 'budanazhcha'], starts: ['ബുധ'] },
+  { name: 'Thursday', words: ['thursday', 'thurs', 'thur', 'vyazhazhcha', 'vyazham'], starts: ['വ്യാഴ'] },
+  { name: 'Friday', words: ['friday', 'velliyazhcha', 'vellyazhcha'], starts: ['വെള്ളിയാഴ്ച'] },
+  { name: 'Saturday', words: ['saturday', 'shaniyazhcha', 'saniyazhcha'], starts: ['ശനിയാഴ്ച'] },
 ]
 const TODAY_WORDS = new Set(['today', 'innu', 'ഇന്ന്'])
 const TOMORROW_WORDS = new Set(['tomorrow', 'naale', 'nale', 'നാളെ'])
 /** The customer wants more than one day: "any other day?", "which days?". */
-const MORE_DAYS = /\b(other|another|days|vere|mattu|mattoru|not|illa|pattilla|pattula)\b|വേറെ|മറ്റ|ഏതൊക്കെ|ഇല്ല|പറ്റില്ല/iu
+const MORE_DAYS = /\b(other|another|day|days|week|else|vere|mattu|mattoru|not|illa|pattilla|pattula|eppozhokke|ethokke)\b|വേറെ|മറ്റ|ഏതൊക്കെ|ഇല്ല|പറ്റില്ല/iu
 
 function weekdayOf(today: string): number {
   const d = new Date(`${today}T12:00:00Z`)
@@ -693,7 +693,7 @@ function narrowToFocus(
   focus: SearchFocus,
   terms: readonly SearchTerm[],
 ): { rows: LoadedTable['rows']; keptTo: string[] } | null {
-  if (found.length === 0 || table.rows.length < 2) return null
+  if (found.length === 0 || table.rows.length < 2 || focus.subjects.length === 0) return null
   // Each row's text normalised once, and each value counted once: a long
   // message on a big table must not stall the server (review 2026-12-24).
   const text = new Map(table.rows.map((r) => [r.id, norm(table.fields.map((f) => cellText(r.data[f.key])).join(' | '))]))
@@ -880,7 +880,9 @@ export function searchTable(
     const d = dayOfColumn(f.label)
     if (d !== null) dayCols.set(f.key, d)
   }
-  const chatDay = focus && dayCols.size >= 2 ? dayOfChat(focus, today) : null
+  // Not when the search itself is on a day column ("who is in on Friday").
+  const onDayColumn = conditions.some((c) => dayCols.has(c.field.key))
+  const chatDay = focus && dayCols.size >= 2 && !onDayColumn ? dayOfChat(focus, today) : null
   const day =
     chatDay !== null && [...dayCols.values()].includes(chatDay)
       ? { index: chatDay, hide: new Set([...dayCols].filter(([, d]) => d !== chatDay).map(([k]) => k)) }

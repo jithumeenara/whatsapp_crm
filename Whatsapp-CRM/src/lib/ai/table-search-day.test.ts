@@ -84,3 +84,37 @@ describe('wiring', () => {
     expect(src).toMatch(/if \(toolContext && !toolContext\.focus\) toolContext\.focus = \{ subjects: \[\], message: args\.customerMessage \}/)
   })
 })
+
+// Security review of ecb45b1f (2026-12-26).
+describe('review fixes', () => {
+  const allDays = /MONDAY[\s\S]*TUESDAY[\s\S]*WEDNESDAY[\s\S]*THURSDAY/
+  it('an open question keeps every day even with a noted day', () => {
+    for (const message of ['which day is she available?', 'when else?', 'day after tomorrow?', 'any time this week?']) {
+      const o = searchTable([doctors], { table: 'Doctors', words: 'Aruna', details: true }, wed, { subjects: ['Wednesday'], message })
+      expect(line(o), message).toMatch(allDays)
+    }
+  })
+
+  it('a search on a day column is not hidden by another day', () => {
+    const o = searchTable([doctors], { table: 'Doctors', filters: [{ column: 'MONDAY', match: 'has_value', value: 'yes' }], details: true }, wed, { subjects: ['Wednesday'], message: 'timings?' })
+    expect(line(o)).toContain('MONDAY')
+  })
+
+  it('a name like Shani or a word like velli is not a day', () => {
+    const week: LoadedTable = {
+      ...doctors,
+      fields: [...doctors.fields, { key: 'fri', label: 'FRIDAY', type: 'text' }, { key: 'sat', label: 'SATURDAY', type: 'text' }],
+      rows: doctors.rows.map((r) => ({ ...r, data: { ...r.data, fri: '10AM', sat: '11AM' } })),
+    }
+    for (const message of ['Dr. Shani timings?', 'sani doctor undo?', 'velli coin price?', 'Dr. Budhan?']) {
+      const o = searchTable([week], { table: 'Doctors', words: 'Aruna', details: true }, wed, { subjects: [], message })
+      expect(line(o), message).toMatch(allDays)
+    }
+  })
+
+  it('"Tues" and "Thurs" columns count as days', () => {
+    const short = { ...doctors, fields: doctors.fields.map((f) => (f.key === 'tue' ? { ...f, label: 'Tues' } : f.key === 'thu' ? { ...f, label: 'Thurs' } : f)) }
+    const o = searchTable([short], { table: 'Doctors', words: 'Aruna', details: true }, wed, { subjects: [], message: 'monday timing?' })
+    expect(line(o)).not.toMatch(/Tues|Thurs|WEDNESDAY/)
+  })
+})
