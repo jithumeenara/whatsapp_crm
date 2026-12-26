@@ -10,12 +10,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Loader2, RefreshCw } from 'lucide-react'
 import { apiFetch, errorText } from '@/lib/api-fetch'
-import type { PracticeReport } from '@/lib/lead-agent/practice-report'
+import type { PracticeReport, Readiness } from '@/lib/lead-agent/practice-report'
+import type { AgentMode } from '@/lib/lead-agent/modes'
+
+type ReportWithReady = PracticeReport & { ready?: Readiness }
 
 function minutes(m: number | null): string {
   if (m === null) return '—'
   if (m < 60) return `${m} min`
-  if (m < 1440) {
+  if (m < 2880) {
     const h = Math.floor(m / 60)
     const r = m % 60
     return r ? `${h} h ${r} min` : `${h} h`
@@ -44,8 +47,8 @@ function Measure({ title, children, figure, figureLabel }: { title: string; chil
   )
 }
 
-export function LeadAgentPractice() {
-  const [report, setReport] = useState<PracticeReport | null>(null)
+export function LeadAgentPractice({ mode, canEdit }: { mode: AgentMode; canEdit: boolean }) {
+  const [report, setReport] = useState<ReportWithReady | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const loadSeq = useRef(0)
@@ -55,7 +58,7 @@ export function LeadAgentPractice() {
     setLoading(true)
     try {
       const res = await apiFetch('/api/lead-agent/practice')
-      const j = (await res.json()) as PracticeReport
+      const j = (await res.json()) as ReportWithReady
       if (seq !== loadSeq.current) return
       setReport(j)
       setError(null)
@@ -102,6 +105,8 @@ export function LeadAgentPractice() {
   const notAssigned = Math.max(0, a.total - a.done - a.pending)
   const notReplied = Math.max(0, w.total - w.done - w.pending)
   const sinceText = r.since ? new Date(r.since).toLocaleDateString(undefined, { day: 'numeric', month: 'short' }) : null
+  const ready = r.ready
+  const anything = Boolean(r.since) || scores.length > 0
 
   return (
     <div className="space-y-3" aria-busy={loading}>
@@ -114,33 +119,56 @@ export function LeadAgentPractice() {
       </div>
       {error && <p role="alert" className="text-[12px] text-rose-700">{error}</p>}
 
-      {!r.since ? (
+      {mode === 'suggest' && ready && (
+        ready.ready ? (
+          <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-[12px] leading-relaxed text-emerald-900">
+            <p className="font-semibold">Assist would have helped</p>
+            <p className="mt-0.5">
+              It has practised for {ready.daysPractised} days. In that time Assist would have assigned {plural(ready.gains.slowAssign, 'lead')} that waited over an hour,
+              nudged the owner about {plural(ready.gains.slowReply, 'customer')} still unanswered an hour after a long wait, and set {plural(ready.gains.missedFollowUp, 'follow-up')} nobody did.
+              {canEdit ? ' You can switch to Assist under Mode & limits: customer messages stay drafts your team approves.' : ' An owner or admin can switch it to Assist.'}
+            </p>
+          </div>
+        ) : ready.why === 'too_soon' ? (
+          <p className="text-[12px] text-slate-500">Practising for {plural(ready.daysPractised, 'day')}. In about {plural(ready.daysLeft, 'day')} this says whether Assist would help.</p>
+        ) : ready.why === 'covered' ? (
+          <p className="text-[12px] text-slate-500">After {plural(ready.daysPractised, 'day')} of practice, your team already assigns, replies and follows up in time. Assist would add little; Suggest is fine.</p>
+        ) : ready.why === 'too_few' ? (
+          <p className="text-[12px] text-slate-500">Not enough leads yet to say whether Assist would help.</p>
+        ) : null
+      )}
+
+      {!anything ? (
         <div className="rounded-xl border border-dashed border-slate-200 p-4 text-[12px] leading-relaxed text-slate-500">
           Nothing practised yet. Choose <span className="font-medium text-slate-700">Suggest</span> under Mode &amp; limits, and this fills in as leads come in.
         </div>
       ) : (
         <>
-          <Measure title="Assigning new leads" figure={pct(a.quick, a.total)} figureLabel="within the hour">
-            The AI would have assigned {plural(a.total, 'lead')} at once. Your team assigned {a.done}
-            {a.done > 0 && <>, usually after {minutes(a.medianMinutes)}</>}.
-            {notAssigned > 0 && <> {plural(notAssigned, 'lead is', 'leads are')} still not assigned.</>}
-          </Measure>
+          {r.since && (
+            <>
+              <Measure title="Assigning new leads" figure={pct(a.quick, a.total - a.pending)} figureLabel="within the hour">
+                {a.total > 0 && <>The AI would have assigned {plural(a.total, 'lead')} at once. Your team assigned {a.done}{a.done > 0 && <>, usually after {minutes(a.medianMinutes)}</>}.</>}
+                {notAssigned > 0 && <> {plural(notAssigned, 'lead is', 'leads are')} still not assigned.</>}
+                {a.auto > 0 && <> {plural(a.auto, 'lead was', 'leads were')} assigned by your automatic rules first, so {a.auto === 1 ? 'it is' : 'they are'} left out.</>}
+              </Measure>
 
-          <Measure title="Customers waiting for a person" figure={pct(w.quick, w.total)} figureLabel="answered within the hour">
-            {plural(w.total, 'customer was', 'customers were')} waiting for a reply, and the AI would have nudged the owner.
-            Your team replied to {w.done}{w.done > 0 && <>, usually after {minutes(w.medianMinutes)}</>}.
-            {notReplied > 0 && <> {notReplied} {notReplied === 1 ? 'has' : 'have'} had no reply from a person yet.</>}
-          </Measure>
+              <Measure title="Customers waiting for a person" figure={pct(w.quick, w.total - w.pending)} figureLabel="answered within an hour of the nudge">
+                {plural(w.total, 'customer was', 'customers were')} left waiting for a reply long enough that the AI would have nudged the owner.
+                Your team replied to {w.done}{w.done > 0 && <>, usually {minutes(w.medianMinutes)} after the customer wrote</>}.
+                {notReplied > 0 && <> {notReplied} {notReplied === 1 ? 'has' : 'have'} had no reply from a person yet.</>}
+              </Measure>
 
-          <Measure title="Follow-ups" figure={pct(f.done, f.total - f.pending)} figureLabel="followed up in 48 h">
-            The AI would have planned a follow-up for {plural(f.total, 'lead')}. Your team followed up {f.done} within 48 hours
-            (a follow-up set, or a message).{f.pending > 0 && <> {f.pending} {f.pending === 1 ? 'is' : 'are'} still inside the 48 hours.</>}
-          </Measure>
+              <Measure title="Follow-ups" figure={pct(f.done, f.total - f.pending)} figureLabel="contacted in 48 h">
+                The AI would have planned a follow-up for {plural(f.total, 'lead')}. Your team contacted {f.done} of them within 48 hours.
+                {f.pending > 0 && <> {f.pending} {f.pending === 1 ? 'is' : 'are'} still inside the 48 hours.</>}
+              </Measure>
 
-          <Measure title="Follow-up messages" figure={`${d.wouldSend}`} figureLabel="Autopilot would send">
-            The AI would have messaged {plural(d.total, 'quiet lead')} and wrote {d.written} of the messages (it writes one only when it rates the lead, so it costs no extra AI).
-            Your team messaged the customer within 48 hours in {d.done} of these.
-          </Measure>
+              <Measure title="Follow-up messages" figure={`${d.wouldSend}`} figureLabel="Autopilot would send">
+                The AI would have sent {plural(d.total, 'follow-up message')} to quiet leads and wrote {d.written} of them (it writes one only when it rates the lead, so it costs no extra AI).
+                Your team messaged the customer within 48 hours after {d.done}.{d.pending > 0 && <> {d.pending} {d.pending === 1 ? 'is' : 'are'} still inside the 48 hours.</>}
+              </Measure>
+            </>
+          )}
 
           {samples.length > 0 && (
             <div className="rounded-xl border border-slate-200 p-3">
@@ -164,29 +192,37 @@ export function LeadAgentPractice() {
 
           {scores.length > 0 && (
             <div className="rounded-xl border border-slate-200 p-3">
-              <h4 className="text-[13px] font-semibold text-slate-800">The AI&apos;s rating and how the lead ended</h4>
+              <h4 className="text-[13px] font-semibold text-slate-800">The AI&apos;s first rating and how the lead ended</h4>
               <div className="mt-2 overflow-x-auto">
                 <table className="w-full text-left text-[12px] tabular-nums">
                   <thead className="text-slate-500">
-                    <tr><th scope="col" className="py-1 pr-3 font-medium">Rated</th><th scope="col" className="py-1 pr-3 font-medium">Leads</th><th scope="col" className="py-1 pr-3 font-medium">Won</th><th scope="col" className="py-1 font-medium">Lost</th></tr>
+                    <tr>
+                      <th scope="col" className="py-1 pr-3 font-medium">Rated</th>
+                      <th scope="col" className="py-1 pr-3 font-medium">Leads</th>
+                      <th scope="col" className="py-1 pr-3 font-medium">Won</th>
+                      <th scope="col" className="py-1 pr-3 font-medium">Lost</th>
+                      <th scope="col" className="py-1 font-medium">Open</th>
+                    </tr>
                   </thead>
                   <tbody className="text-slate-700">
                     {scores.map((s) => (
                       <tr key={s.score} className="border-t border-slate-100">
                         <td className="py-1.5 pr-3 capitalize">{s.score}</td>
                         <td className="py-1.5 pr-3">{s.leads}</td>
-                        <td className="py-1.5 pr-3">{s.won} <span className="text-slate-400">({pct(s.won, s.leads)})</span></td>
-                        <td className="py-1.5">{s.lost}</td>
+                        <td className="py-1.5 pr-3">{s.won} <span className="text-slate-400">({pct(s.won, s.won + s.lost)})</span></td>
+                        <td className="py-1.5 pr-3">{s.lost}</td>
+                        <td className="py-1.5">{Math.max(0, s.leads - s.won - s.lost)}</td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
               </div>
-              <p className="mt-1 text-[11px] text-slate-400">A good rating shows more wins among hot leads than cold ones.</p>
+              <p className="mt-1 text-[11px] text-slate-400">Won % is of the leads that have ended. A good rating shows more wins among hot leads than cold ones.</p>
             </div>
           )}
 
-          <p className="text-[11px] text-slate-400">Compared since {sinceText}. The AI did none of this; it only noted it.</p>
+          {r.truncated && <p className="text-[11px] text-slate-400">Many leads: the newest 2,000 of each kind are counted.</p>}
+          {sinceText && <p className="text-[11px] text-slate-400">Compared since {sinceText}. The AI did none of this; it only noted it.</p>}
         </>
       )}
     </div>

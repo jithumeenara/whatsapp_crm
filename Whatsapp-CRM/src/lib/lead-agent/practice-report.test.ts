@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { summarise, type PracticeRows } from './practice-report'
+import { readiness, summarise, type PracticeRows } from './practice-report'
 
 const now = new Date('2026-12-26T12:00:00Z')
 const ago = (h: number) => new Date(now.getTime() - h * 3_600_000)
@@ -9,7 +9,7 @@ describe('Practice report: what the AI would have done vs what the team did', ()
   it('nothing practised yet: all zero, no start date, no samples', () => {
     const r = summarise(empty, now)
     expect(r.since).toBeNull()
-    expect(r.assign).toEqual({ total: 0, done: 0, quick: 0, medianMinutes: null, pending: 0 })
+    expect(r.assign).toEqual({ total: 0, done: 0, quick: 0, medianMinutes: null, pending: 0, auto: 0 })
     expect(r.drafts.samples).toEqual([])
     expect(r.scores).toEqual([])
   })
@@ -25,7 +25,7 @@ describe('Practice report: what the AI would have done vs what the team did', ()
         { at: ago(0.5), teamAt: null }, // too new
       ],
     }, now)
-    expect(r.assign).toEqual({ total: 5, done: 3, quick: 2, medianMinutes: 60, pending: 1 })
+    expect(r.assign).toEqual({ total: 5, done: 3, quick: 2, medianMinutes: 60, pending: 1, auto: 0 })
     expect(r.since).toBe(ago(10).toISOString())
   })
 
@@ -89,5 +89,74 @@ describe('Practice report: what the AI would have done vs what the team did', ()
       { score: 'warm', leads: 1, won: 1, lost: 0 },
       { score: 'cold', leads: 1, won: 0, lost: 1 },
     ])
+  })
+})
+
+/**
+ * Step 4c: after 30 days of practice with enough leads, the report says the AI
+ * looks ready for Assist and names what the team would gain. Never earlier,
+ * and never on a handful of leads.
+ */
+describe('ready for Assist', () => {
+  const base = (over: Partial<PracticeRows> = {}) => ({ ...empty, ...over })
+  const many = (n: number, at: Date, teamAt: Date | null) => Array.from({ length: n }, () => ({ at, teamAt }))
+
+  it('nothing practised: not ready, and says so', () => {
+    expect(readiness(summarise(empty, now), now)).toEqual({ ready: false, why: 'none', daysPractised: 0, daysLeft: 30 })
+  })
+  it('under 30 days: not ready yet, with the days left', () => {
+    const r = summarise(base({ assign: many(40, ago(24 * 10), null) }), now)
+    expect(readiness(r, now)).toMatchObject({ ready: false, why: 'too_soon', daysPractised: 10, daysLeft: 20 })
+  })
+  it('30 days but only a few leads: not enough to judge', () => {
+    const r = summarise(base({ assign: many(5, ago(24 * 31), null) }), now)
+    expect(readiness(r, now)).toMatchObject({ ready: false, why: 'too_few' })
+  })
+  it('30 days and enough leads: ready, naming what the team was slow on or missed', () => {
+    const r = summarise(base({
+      assign: [...many(15, ago(24 * 31), ago(24 * 31 - 3)), ...many(5, ago(24 * 31), ago(24 * 31 - 0.5))],
+      waiting: many(4, ago(24 * 20), null),
+      followUp: many(6, ago(24 * 20), null),
+    }), now)
+    expect(readiness(r, now)).toEqual({
+      ready: true, daysPractised: 31,
+      gains: { slowAssign: 15, slowReply: 4, missedFollowUp: 6 },
+    })
+  })
+})
+
+describe('ready for Assist counts from the first practice ever, not the 30-day window', () => {
+  it('rows in the window start 29 days ago, but practice began 40 days ago: ready', () => {
+    const rows: PracticeRows = { ...empty, firstAt: ago(24 * 40), assign: Array.from({ length: 25 }, () => ({ at: ago(24 * 29), teamAt: null })) }
+    const r = summarise(rows, now)
+    expect(r.practisingSince).toBe(ago(24 * 40).toISOString())
+    expect(readiness(r, now)).toMatchObject({ ready: true, daysPractised: 40 })
+  })
+})
+
+describe('review fixes 2026-12-26', () => {
+  it('a lead an automatic rule assigned first is not counted as the team: it is left out and counted apart', () => {
+    const r = summarise({ ...empty, assign: [{ at: ago(10), teamAt: ago(9.9), auto: true }, { at: ago(10), teamAt: ago(8) }] }, now)
+    expect(r.assign).toMatchObject({ total: 1, done: 1, quick: 0, auto: 1 })
+  })
+  it('the cap is reported when a measure hit it', () => {
+    expect(summarise({ ...empty, truncated: true }, now).truncated).toBe(true)
+    expect(summarise(empty, now).truncated).toBe(false)
+  })
+})
+
+describe('second review fixes 2026-12-26', () => {
+  it('waiting: "within the hour" counts from when the AI would have nudged, the wait itself from the customer\'s message', () => {
+    const r = summarise({ ...empty, waiting: [
+      { at: ago(5), noticeAt: ago(3), teamAt: ago(2.5) },   // replied 30 min after the nudge; waited 2.5 h
+      { at: ago(2.5), noticeAt: ago(0.5), teamAt: null },   // nudge 30 min ago, no reply yet: still pending
+      { at: ago(9), noticeAt: ago(7), teamAt: null },       // never answered
+    ] }, now)
+    expect(r.waiting).toEqual({ total: 3, done: 1, quick: 1, medianMinutes: 150, pending: 1 })
+  })
+  it('30 days and enough leads, but the team already did all of it quickly: not ready, the team covers it', () => {
+    const fast = Array.from({ length: 25 }, () => ({ at: ago(24 * 31), teamAt: ago(24 * 31 - 0.2) }))
+    const r = summarise({ ...empty, assign: fast }, now)
+    expect(readiness(r, now)).toMatchObject({ ready: false, why: 'covered', daysPractised: 31 })
   })
 })

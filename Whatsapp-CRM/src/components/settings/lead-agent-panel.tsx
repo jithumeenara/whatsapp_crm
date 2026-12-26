@@ -307,7 +307,7 @@ export function LeadAgentPanel() {
 
             {/* Not kept mounted: the report is read when the tab is opened. */}
             <TabsContent value="practice" className="pt-3">
-              <LeadAgentPractice />
+              <LeadAgentPractice mode={data.mode} canEdit={canEdit} />
             </TabsContent>
           </Tabs>
         </div>
