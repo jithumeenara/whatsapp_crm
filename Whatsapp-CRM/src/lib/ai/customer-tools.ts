@@ -1110,7 +1110,7 @@ const READ_ONLY_TOOLS = new Set(['search_records', 'product_catalog', 'registrat
  *  handover, save or edit a registration. A draft must not do any of them
  *  — pressing "AI" in the composer saved a registration nobody sent, and
  *  the next draft called it a duplicate. */
-const SIDE_EFFECT_TOOLS = new Set([
+export const SIDE_EFFECT_TOOLS: ReadonlySet<string> = new Set([
   'start_chatbot',
   'schedule_callback',
   'cancel_callback',

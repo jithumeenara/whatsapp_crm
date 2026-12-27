@@ -114,7 +114,7 @@ export type PlanBreach = 'question_on_close' | 'too_many_questions' | 'no_fit_qu
 const APOLOGY = /\b(sorry|apologi[sz]e|apologies|kshamikkanam|kshamikanam|maaf|maafi)\b|ക്ഷമിക്കണം|ക്ഷമിക്കുക|ക്ഷമ ചോദിക്കുന്നു|ക്ഷമാപണം/iu
 /** Remarking that the customer is testing the assistant. Not "a blood test" or "try it". */
 // Aimed at the customer only: Hinglish "test me" means "in the test".
-const TEST_TALK = /\byou('re| are| were)? (just )?testing (me|us)\b|(ഞങ്ങളെ|എന്നെ|നമ്മളെ) പരീക്ഷിച്ച/iu
+const TEST_TALK = /\byou(['’]re| are| were)? (just )?testing (me|us)\b|(ഞങ്ങളെ|എന്നെ|നമ്മളെ) പരീക്ഷിച്ച/iu
 /** Sympathy, not an apology: "sorry to hear about the pain". */
 const SYMPATHY = /\bsorry (to hear|for your loss)\b/giu
 const apologises = (text: string) => APOLOGY.test(text.replace(SYMPATHY, ' '))
@@ -141,7 +141,7 @@ export function noNewBreach(second: string, reply: string, plan: StoredPlan, ear
 
 /** Tools that only read. Anything else (booking, saving, scheduling, a tool
  *  added later) changed something the reply must not hide. */
-const READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
+export const NO_CHANGE_TOOLS: ReadonlySet<string> = new Set([
   'my_enquiries', 'my_appointments', 'my_orders', 'product_catalog', 'search_records',
   'my_conversation_history', 'check_availability', 'registration_forms', 'my_registrations',
 ])
@@ -150,7 +150,7 @@ const READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
  *  no tools and could turn "Booked for tomorrow" into a question, hiding
  *  the booking (review of the fit check, 2026-12-27). */
 export function changedSomething(toolsUsed: readonly string[]): boolean {
-  return toolsUsed.some((t) => !READ_ONLY_TOOLS.has(t))
+  return toolsUsed.some((t) => !NO_CHANGE_TOOLS.has(t))
 }
 
 export function planCorrection(breaches: readonly PlanBreach[]): string {

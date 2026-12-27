@@ -188,3 +188,25 @@ describe('review fixes', () => {
     expect(planBreaches('I am sorry to hear about the pain. General OP is at 9.', stored({}), ['Sorry for the wait.'])).toEqual([])
   })
 })
+
+describe('second review', () => {
+  const pipeline = async () => (await import('node:fs')).readFileSync(new URL('./customer-pipeline.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
+
+  it('MEDIUM: the style and claim rewrites also never run after a booking, save or call-back', async () => {
+    const src = await pipeline()
+    expect(src).toMatch(/\} else if \(styleFound\.length > 0 && !changedSomething\(generated\.toolsUsed\)\) \{/)
+    expect(src).toMatch(/if \(claimMode === 'act' && [^\n]*!changedSomething\(generated\.toolsUsed\)/)
+  })
+
+  it('LOW: every customer tool is either a no-change tool or a side-effect tool, never both', async () => {
+    const { NO_CHANGE_TOOLS } = await import('./turn-act')
+    const { CUSTOMER_TOOL_NAMES, SIDE_EFFECT_TOOLS } = await import('./customer-tools')
+    for (const name of CUSTOMER_TOOL_NAMES) {
+      expect(NO_CHANGE_TOOLS.has(name) !== SIDE_EFFECT_TOOLS.has(name), name).toBe(true)
+    }
+  }, 30_000)
+
+  it('LOW: a phone keyboard\'s curly apostrophe is caught too', () => {
+    expect(planBreaches('I think you’re testing us.', stored({}))).toEqual(['mentions_test'])
+  })
+})

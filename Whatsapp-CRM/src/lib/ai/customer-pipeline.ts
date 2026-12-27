@@ -1347,7 +1347,8 @@ export async function runCustomerTurn(args: {
     : []
   if (styleFound.length > 0 && args.styleChecks === 'observe') {
     console.log(`[reply-style] would redo (${styleFound.join(',')}) account=${args.accountId}`)
-  } else if (styleFound.length > 0) {
+  } else if (styleFound.length > 0 && !changedSomething(generated.toolsUsed)) {
+    // Not after a booking, a save or a call-back: the tool-less rewrite could hide it.
     const styleStartedAt = Date.now()
     try {
       const second = await regenerateReply(styleCorrection(styleFound, styleCtx))
@@ -1419,7 +1420,7 @@ export async function runCustomerTurn(args: {
       // Not when the material was cut short (a true detail may be in the
       // part left out), nor after the list check changed the reply: a second
       // draft is not list-checked again.
-      if (claimMode === 'act' && found.sentences.length > 0 && !found.partial && groundingCaught.length === 0) {
+      if (claimMode === 'act' && found.sentences.length > 0 && !found.partial && groundingCaught.length === 0 && !changedSomething(generated.toolsUsed)) {
         const againStartedAt = Date.now()
         try {
           const second = await regenerateReply(claimCorrection(found.sentences))
