@@ -27,7 +27,8 @@ import { looksLikeQuestion } from './decisions/text'
 import { AGENT_CHANNELS, channelLabel, hasReplyWindow, NO_TEMPLATE_REASON, normalizeChannel, outsideWindowReason, TEMPLATE_WHATSAPP_ONLY_REASON, type AgentChannel } from './channels'
 import { DOUBT_TEXT, leadRouting, routeDoubt, type AssignMethod } from './routing'
 import { chooseBestCloser } from './best-closer'
-import { followUpAt, holdUntil, hourText, loadTeamRotas, loadUsualHour, teamOpenAt, type UsualHour } from './reply-hour'
+import { followUpAt, holdUntil, hourText, loadTeamRotas, loadUsualHour, nextDate, teamOpenAt, type UsualHour } from './reply-hour'
+import { customerClock, EVENING_HOUR, isNightFor, loadFestivalCheck, openTimeOnDay, pastFestivals, type CustomerClock, type FestivalCheck } from './customer-clock'
 import type { WorkingHours } from '@/lib/agents/working-hours'
 import type { AgentSettings } from './store'
 import type { AgentAlertRequest, RunDeps, TemplateChoice } from './run'
@@ -237,9 +238,19 @@ export async function buildDeps(args: {
   let usualMemo: Promise<UsualHour | null> | undefined
   const usual = () => (usualMemo ??= loadUsualHour(accountId, lead.contact_id ?? null, tz, now))
   let rotasMemo: Promise<WorkingHours[]> | undefined
+  // Step 6d: the customer's own clock (from their phone's country code) and the business's festival days.
+  let clockMemo: Promise<CustomerClock | null> | undefined
+  const clock = () => (clockMemo ??= lead.contact_id
+    ? prisma.contact.findFirst({ where: { id: lead.contact_id, account_id: accountId }, select: { phone: true } })
+        .then((c) => customerClock(c?.phone, tz, now))
+        .catch((err) => { console.warn('[lead-agent] customer clock not read:', err instanceof Error ? err.message : err); return null })
+    : Promise.resolve(null))
+  let festivalMemo: Promise<FestivalCheck> | undefined
+  const festival = () => (festivalMemo ??= loadFestivalCheck(accountId))
+  /** The team is in, and it is not night where the customer is. */
   const openAt = async () => {
-    const rotas = await (rotasMemo ??= loadTeamRotas(accountId))
-    return (at: Date) => teamOpenAt(rotas, at, tz)
+    const [rotas, c] = await Promise.all([(rotasMemo ??= loadTeamRotas(accountId)), clock()])
+    return (at: Date) => teamOpenAt(rotas, at, tz) && !isNightFor(c, at)
   }
 
   /**
@@ -437,11 +448,31 @@ export async function buildDeps(args: {
         const at = u ? followUpAt({ now, tz, hour: u.hour, openAt: await openAt() }) : null
         if (u && at) { dueAt = at; usualNote = `They usually write ${hourText(u.hour)}.` }
       }
+      // Step 6d: no learned hour and the customer is abroad: their evening, when the team is in then.
+      if (!dueAt) {
+        const c = await clock()
+        const theirToday = c ? localDate(c.tz, now) : null
+        const theirTomorrow = theirToday ? nextDate(theirToday) : null
+        const at = c && theirTomorrow ? zonedInstant(c.tz, theirTomorrow, `${String(EVENING_HOUR).padStart(2, '0')}:00`) : null
+        if (c && at && at.getTime() > now.getTime() && (await openAt())(at)) { dueAt = at; usualNote = `Their evening in ${c.label}.` }
+      }
       if (!dueAt) {
         const tomorrow = localDate(tz, new Date(now.getTime() + DAY))
         dueAt = tomorrow ? zonedInstant(tz, tomorrow, '10:30') : null
       }
       if (!dueAt || dueAt.getTime() <= now.getTime()) dueAt = new Date(now.getTime() + DAY)
+      // Step 6d: never on a festival day the owner turned on; the next day, same time.
+      const moved = pastFestivals(dueAt, tz, await festival())
+      dueAt = moved.dueAt
+      if (moved.skipped.length) usualNote = [usualNote, `Moved past ${moved.skipped.join(', ')}.`].filter(Boolean).join(' ')
+      // Step 6d: a customer abroad never gets a follow-up in their night; the first time that day that suits both.
+      if (lead.score !== 'hot') {
+        const c = await clock()
+        if (c && isNightFor(c, dueAt)) {
+          const better = openTimeOnDay(dueAt, tz, await openAt())
+          if (better && better.getTime() > now.getTime()) { dueAt = better; usualNote = [usualNote, `Their daytime in ${c.label}.`].filter(Boolean).join(' ') }
+        }
+      }
       await prisma.followUp.create({
         data: {
           account_id: accountId, user_id: ownerId, contact_id: lead.contact_id, lead_id: lead.id,
@@ -501,6 +532,7 @@ export async function buildDeps(args: {
       const dayStart = startIso ? new Date(startIso) : new Date(now.getTime() - DAY)
       const mine = sentRows.filter((r) => r.lead_id === lead.id)
       const lastAuto = mine.reduce<Date | null>((m, r) => (!m || r.created_at > m ? r.created_at : m), null)
+      const [theirClock, festivalOf] = await Promise.all([clock(), festival()])
       return {
         channel,
         customerStarted: customerAt !== null,
@@ -511,6 +543,8 @@ export async function buildDeps(args: {
         leadLost: lead.lost_at !== null,
         leadWon: lead.converted_at !== null,
         inWorkingHours: team.open,
+        festivalToday: festivalOf(localDate(tz, now)),
+        customerNight: theirClock && isNightFor(theirClock, now) ? theirClock.label : null,
         // WhatsApp, Instagram, Messenger: the customer's last message in this chat is under 24 hours old. Other channels have no window.
         windowOpen: hasReplyWindow(channel) ? customerAt !== null && now.getTime() - customerAt.getTime() < DAY : true,
         kind,
@@ -565,7 +599,7 @@ export async function buildDeps(args: {
         select: { id: true, payload: true },
       })
       const p = (row?.payload ?? {}) as Record<string, unknown>
-      if (!row || (p.held !== 'outside_hours' && p.held !== 'customer_hour') || typeof p.text !== 'string') return null
+      if (!row || (p.held !== 'outside_hours' && p.held !== 'customer_hour' && p.held !== 'customer_night') || typeof p.text !== 'string') return null
       return { id: row.id, payload: p }
     },
 

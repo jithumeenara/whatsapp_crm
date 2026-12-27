@@ -66,6 +66,11 @@ export interface SendFacts {
   templatesSinceCustomer?: number
   /** Hours since the agent's newest template; null when none. */
   hoursSinceLastTemplate?: number | null
+  // Step 6d — absent means not known, which blocks nothing.
+  /** It is night where the customer is (their country's label), from their phone's country code. */
+  customerNight?: string | null
+  /** Today is a festival day the owner turned on (its name). */
+  festivalToday?: string | null
 }
 
 export type SendVerdict = { allow: true } | { allow: false; code: string; reason: string }
@@ -85,6 +90,8 @@ export function checkAutoSend(f: SendFacts): SendVerdict {
   }
   if (f.humanActiveRecently) return no('human_active', 'A team member is already talking to this customer.')
   if (!f.inWorkingHours) return no('outside_hours', 'Outside the team working hours.')
+  if (f.festivalToday) return no('festival', `Today is ${f.festivalToday}, so no sales follow-ups go out.`)
+  if (f.customerNight) return no('customer_night', `It is night where the customer is (${f.customerNight}). It waits as a draft until it is day there.`)
   if (f.sentToLeadLast24h >= PER_LEAD_PER_DAY) return no('lead_daily', 'Already messaged this lead in the last 24 hours.')
   if (f.sentToLeadLast7d >= PER_LEAD_PER_WEEK) return no('lead_weekly', 'Already messaged this lead three times this week.')
   if (f.sentTodayInWorkspace >= f.dailyCap) return no('daily_cap', `The daily limit of ${f.dailyCap} automatic messages is reached.`)

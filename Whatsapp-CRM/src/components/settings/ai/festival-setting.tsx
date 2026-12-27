@@ -105,7 +105,7 @@ export function FestivalSetting() {
               <p id="festival-setting-label" className="text-[13px] font-medium text-slate-800">Festival greetings</p>
               <p className="mt-0.5 text-[11.5px] leading-relaxed text-slate-500">
                 On a festival or national day, the first reply of the day wishes the customer in their language,
-                then answers. Only the days switched on below are used.
+                then answers. Only the days switched on below are used. On these days Lead AI Autopilot also sends no sales follow-ups.
               </p>
             </div>
             <Switch
