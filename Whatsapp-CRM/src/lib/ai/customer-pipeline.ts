@@ -1403,11 +1403,18 @@ export async function runCustomerTurn(args: {
   if (claimMode !== 'off' && reply) {
     const claimStartedAt = Date.now()
     const draft: string = reply
-    const found = await checkClaims({ accountId: args.accountId, apiKey: geminiCredentials(args.aiConfig).apiKey ?? '', reply: draft, material: validationContext })
+    // The step's own instruction and the tool results first: a long
+    // material is cut at the end, and those are what a reply's details
+    // most often come from (review 2026-12-27).
+    const claimMaterial = [turnInstructions(args.aiConfig.system_prompt, args.stepInstruction), ...(generated.toolOutputs ?? []), ...validationContext]
+    const found = await checkClaims({ accountId: args.accountId, apiKey: geminiCredentials(args.aiConfig).apiKey ?? '', reply: draft, material: claimMaterial })
     timings.checks += Date.now() - claimStartedAt
     if (found.ok) {
       claims = { mode: claimMode, found: found.sentences, rewritten: false, partial: found.partial }
-      if (claimMode === 'act' && found.sentences.length > 0) {
+      // Not when the material was cut short (a true detail may be in the
+      // part left out), nor after the list check changed the reply: a second
+      // draft is not list-checked again.
+      if (claimMode === 'act' && found.sentences.length > 0 && !found.partial && groundingCaught.length === 0) {
         const againStartedAt = Date.now()
         try {
           const second = await regenerateReply(claimCorrection(found.sentences))

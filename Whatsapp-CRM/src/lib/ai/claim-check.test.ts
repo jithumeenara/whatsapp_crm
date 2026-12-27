@@ -123,3 +123,17 @@ describe('wiring', () => {
     expect(read('reply-sources.ts')).toMatch(/\.\.\.\(args\.claims \? \{ claims: args\.claims \} : \{\}\)/)
   })
 })
+
+// Review of aca0f452 (2026-12-27).
+describe('review fixes', () => {
+  const read = (f: string) => readFileSync(join(__dirname, f), 'utf8').replace(/\r\n/g, '\n')
+  it('chatbot flow replies keep what was found too', () => {
+    expect(readFileSync(join(__dirname, '..', 'flows', 'engine.ts'), 'utf8')).toMatch(/plan: turn\.plan,\s*claims: turn\.claims,/)
+  })
+  it('the step instruction, tool results and instructions come first in the material', () => {
+    expect(read('customer-pipeline.ts')).toMatch(/const claimMaterial = \[turnInstructions\(args\.aiConfig\.system_prompt, args\.stepInstruction\), \.\.\.\(generated\.toolOutputs \?\? \[\]\), \.\.\.validationContext\]/)
+  })
+  it('no rewrite when the material was cut short, or after the list check already changed the reply', () => {
+    expect(read('customer-pipeline.ts')).toMatch(/claimMode === 'act' && found\.sentences\.length > 0 && !found\.partial && groundingCaught\.length === 0/)
+  })
+})
