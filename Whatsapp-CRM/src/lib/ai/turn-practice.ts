@@ -18,7 +18,7 @@ import { understandTurn, INTENTS, EMOTIONS, type Intent, type Emotion } from './
 import { decideReply, planLogLine, REPLY_PLANS, type ReplyPlan, type ReplyPlanAction } from './turn-decide'
 import type { NextStep } from './next-step'
 
-const RULES: ReadonlyArray<ReplyPlan['rule']> = ['emergency_code', 'emergency_model', 'awaiting_person', 'wants_person', 'angry', 'thanks_or_bye', 'next_step', 'default']
+const RULES: ReadonlyArray<ReplyPlan['rule']> = ['emergency_code', 'emergency_model', 'awaiting_person', 'wants_person', 'angry', 'thanks_or_bye', 'doesnt_fit', 'next_step', 'default']
 
 /** What is stored in ai_meta.plan. */
 export interface StoredPlan {

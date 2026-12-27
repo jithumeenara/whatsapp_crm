@@ -52,6 +52,11 @@ export interface Understanding {
   situation?: number
   /** That row's "go further when" is met: they asked past the first step. */
   further?: boolean
+  /** They ask for something (a department, course, product…) that does not
+   *  fit what they said earlier in this chat. Only present when true. */
+  doesntFit?: boolean
+  /** What they said earlier, in a few plain words, when doesntFit. */
+  fitNote?: string
 }
 
 export interface UnderstandInput {
@@ -86,8 +91,10 @@ const responseSchema = (): ResponseSchema => ({
     look_for: { type: SchemaType.STRING, description: 'Words to find in those tables: a name, course, product, place or date from the message. Empty if none.' },
     situation: { type: SchemaType.INTEGER, description: 'The number of the situation from the business\'s list that this message is, or 0 when none fits or there is no list.' },
     further: { type: SchemaType.BOOLEAN, description: 'True only when that situation\'s "go further when" is clearly met by what the customer said.' },
+    doesnt_fit: { type: SchemaType.BOOLEAN, description: 'True only when the newest message asks for a specific department, course, product or service that clearly does not fit the problem or need they described earlier in this chat, and they have not already confirmed it is what they want. Most messages: false.' },
+    fit_note: { type: SchemaType.STRING, description: 'When doesnt_fit: what they said earlier, in at most 12 plain English words. Otherwise empty.' },
   },
-  required: ['want', 'intent', 'emotion', 'red_flag', 'wants_person', 'tables', 'look_for', 'situation', 'further'],
+  required: ['want', 'intent', 'emotion', 'red_flag', 'wants_person', 'tables', 'look_for', 'situation', 'further', 'doesnt_fit', 'fit_note'],
 })
 
 const CONTROL = /[\u0000-\u001f\u007f]+/g
@@ -111,6 +118,7 @@ export function normalizeUnderstanding(parsed: unknown, tableNames: readonly str
     tables,
     lookFor: tables.length ? clean(o.look_for, 80) : '',
     ...(situationCount > 0 ? situationOf(o, situationCount) : {}),
+    ...(o.doesnt_fit === true ? { doesntFit: true, fitNote: clean(o.fit_note, 120) } : {}),
   }
 }
 

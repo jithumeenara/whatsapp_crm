@@ -24,7 +24,7 @@ import type { NextStep } from './next-step'
 import type { FirstStep } from './playbook'
 import type { Understanding } from './turn-understand'
 
-export const REPLY_PLANS = ['emergency', 'answer', 'answer_and_ask', 'offer_step', 'offer_person', 'calm_and_offer_person', 'close'] as const
+export const REPLY_PLANS = ['emergency', 'answer', 'answer_and_ask', 'offer_step', 'offer_person', 'calm_and_offer_person', 'close', 'check_fit'] as const
 export type ReplyPlanAction = (typeof REPLY_PLANS)[number]
 
 export interface ReplyPlan {
@@ -37,7 +37,7 @@ export interface ReplyPlan {
    *  rebuild phase 3), when one matched and they did not ask past it. */
   first: string | null
   /** Which rule decided it, for the log and for staff. */
-  rule: 'emergency_code' | 'emergency_model' | 'awaiting_person' | 'wants_person' | 'angry' | 'thanks_or_bye' | 'next_step' | 'default'
+  rule: 'emergency_code' | 'emergency_model' | 'awaiting_person' | 'wants_person' | 'angry' | 'thanks_or_bye' | 'doesnt_fit' | 'next_step' | 'default'
 }
 
 export interface DecideContext {
@@ -61,6 +61,9 @@ export function decideReply(u: Understanding | null, ctx: DecideContext): ReplyP
   if (u.wantsPerson) return plan('offer_person', 'wants_person')
   if (u.emotion === 'angry') return plan('calm_and_offer_person', 'angry')
   if (u.intent === 'thanks_or_bye') return plan('close', 'thanks_or_bye')
+  // They ask for something that does not fit what they said before (a
+  // nerve doctor for a diabetic wound): check once before going ahead.
+  if (u.doesntFit) return plan('check_fit', 'doesnt_fit', { ask: u.fitNote || null })
 
   // 7. A playbook row matched and they did not ask past it: start where
   //    this business starts (headache → general OP, not a specialist).
@@ -90,6 +93,7 @@ export const PLAN_LABEL: Record<ReplyPlanAction, string> = {
   offer_person: 'Offer a colleague',
   calm_and_offer_person: 'Calm them first, then offer a colleague',
   close: 'Close warmly, push nothing',
+  check_fit: 'Check it fits what they said before',
 }
 
 export const INTENT_LABEL: Record<string, string> = {

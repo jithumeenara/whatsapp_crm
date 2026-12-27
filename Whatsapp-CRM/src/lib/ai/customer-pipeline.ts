@@ -1370,7 +1370,9 @@ export async function runCustomerTurn(args: {
   // Rebuild phase 2, "On" (turn-act.ts): a reply that went against the plan
   // is written once more; the second is kept only if it keeps the plan and
   // passes every other check.
-  const planFound = turnPlan && reply && !generated.handedToChatbot && groundingCaught.length === 0 ? planBreaches(reply, turnPlan) : []
+  // The assistant's own earlier replies: one apology per chat (turn-act.ts).
+  const earlierReplies = history.filter((t) => t.role === 'model').map((t) => t.text)
+  const planFound = turnPlan && reply && !generated.handedToChatbot && groundingCaught.length === 0 ? planBreaches(reply, turnPlan, earlierReplies) : []
   if (turnPlan && planFound.length > 0) {
     const planStartedAt = Date.now()
     try {
@@ -1378,7 +1380,7 @@ export async function runCustomerTurn(args: {
       const secondCheck = second.trim() ? checkReply(second) : null
       if (
         second.trim() &&
-        planBreaches(second, turnPlan).length === 0 &&
+        planBreaches(second, turnPlan, earlierReplies).length === 0 &&
         (!secondCheck || secondCheck.ok) &&
         (!args.memory || asksForKnown(second, args.memory).length === 0)
       ) {
@@ -1423,7 +1425,7 @@ export async function runCustomerTurn(args: {
             second.trim() &&
             claimsGone(second, found.sentences) &&
             (!secondCheck || secondCheck.ok) &&
-            (!turnPlan || planBreaches(second, turnPlan).length === 0) &&
+            (!turnPlan || planBreaches(second, turnPlan, earlierReplies).length === 0) &&
             (!args.memory || asksForKnown(second, args.memory).length === 0)
           ) {
             reply = second

@@ -24,6 +24,8 @@ export function planPromptBlock(plan: StoredPlan): string {
   const firstStep = plan.first
     ? `- For this kind of request this business starts with: ${quoted(plan.first, 160)}. Offer that first; point them further (a specialist, a bigger package…) only when they ask for it.`
     : null
+  // SP Fort, 2026-12-27: three departments in turn for one wound.
+  const stayOne = '- If you already suggested one department, course, product or option in this chat, stay with it unless they ask for another or tell you something new; give a list from that one only.'
   switch (plan.action) {
     case 'emergency':
       lines.push(
@@ -41,6 +43,7 @@ export function planPromptBlock(plan: StoredPlan): string {
         '- At most one question, and only if you cannot answer without it.',
       )
       if (firstStep && plan.rule !== 'awaiting_person') lines.push(firstStep)
+      lines.push(stayOne)
       if (plan.rule !== 'awaiting_person') lines.push(noPromise)
       break
     case 'answer_and_ask':
@@ -50,6 +53,7 @@ export function planPromptBlock(plan: StoredPlan): string {
         noPromise,
       )
       if (firstStep) lines.push(firstStep)
+      lines.push(stayOne)
       break
     case 'offer_step':
       lines.push(
@@ -58,6 +62,7 @@ export function planPromptBlock(plan: StoredPlan): string {
         noPromise,
       )
       if (firstStep) lines.push(firstStep)
+      lines.push(stayOne)
       break
     case 'offer_person':
       lines.push(
@@ -75,6 +80,14 @@ export function planPromptBlock(plan: StoredPlan): string {
         '- Answer what you can, then ask whether they would like a colleague to help. Ask; do not promise.',
       )
       break
+    case 'check_fit':
+      lines.push(
+        `- What they ask for now may not fit what they told you earlier${plan.ask ? ` (${quoted(plan.ask)})` : ''}.`,
+        '- Ask once, gently, whether it is for that or for something else. If your information shows which option fits what they told you, name that one.',
+        '- Do not book, order or confirm anything in this reply. Exactly one question.',
+        noPromise,
+      )
+      break
     case 'close':
       lines.push(
         '- They are thanking you or saying goodbye. Reply warmly in one short sentence.',
@@ -82,6 +95,8 @@ export function planPromptBlock(plan: StoredPlan): string {
       )
       break
   }
+  // SP Fort, 2026-12-27: apology after apology, and "you were testing us".
+  if (plan.action !== 'emergency') lines.push('- Apologise at most once in the whole chat, and never remark that they are testing you.')
   return lines.join('\n')
 }
 
@@ -92,13 +107,24 @@ export function planNeedsPerson(plan: StoredPlan): boolean {
   return plan.action === 'emergency' || plan.rule === 'wants_person'
 }
 
-export type PlanBreach ='question_on_close' | 'too_many_questions'
+export type PlanBreach = 'question_on_close' | 'too_many_questions' | 'no_fit_question' | 'repeat_apology' | 'mentions_test'
 
-/** What in the reply goes against the plan. Only what code can see for sure. */
-export function planBreaches(reply: string, plan: StoredPlan): PlanBreach[] {
+/** "Sorry" in the languages customers write; one per chat is enough. */
+const APOLOGY = /\b(sorry|apologi[sz]e|apologies|kshamikkanam|kshamikanam|maaf|maafi)\b|ക്ഷമിക്കണം|ക്ഷമിക്കുക|ക്ഷമ ചോദിക്കുന്നു|ക്ഷമാപണം/iu
+/** Remarking that the customer is testing the assistant. Not "a blood test" or "try it". */
+const TEST_TALK = /\b(testing|tested|test) (me|us)\b|\byou were testing\b|(ഞങ്ങളെ|എന്നെ|നമ്മളെ) പരീക്ഷിച്ച/iu
+
+/**
+ * What in the reply goes against the plan. Only what code can see for sure.
+ * earlierReplies: the assistant's own earlier replies in this chat.
+ */
+export function planBreaches(reply: string, plan: StoredPlan, earlierReplies: readonly string[] = []): PlanBreach[] {
   const q = questionCount(reply)
   if (plan.action === 'close' && q > 0) return ['question_on_close']
   if (q > 1) return ['too_many_questions']
+  if (plan.action === 'check_fit' && q === 0) return ['no_fit_question']
+  if (TEST_TALK.test(reply)) return ['mentions_test']
+  if (plan.action !== 'emergency' && APOLOGY.test(reply) && earlierReplies.some((r) => APOLOGY.test(r))) return ['repeat_apology']
   return []
 }
 
@@ -106,6 +132,9 @@ export function planCorrection(breaches: readonly PlanBreach[]): string {
   const fix: Record<PlanBreach, string> = {
     question_on_close: 'They were only thanking you or saying goodbye. Rewrite your reply as one warm sentence with no question.',
     too_many_questions: 'Your reply asks more than one question. Rewrite it with at most one question.',
+    no_fit_question: 'Do not go ahead yet. Rewrite your reply as one gentle question: is what they ask for meant for what they told you earlier, or for something else?',
+    repeat_apology: 'You already apologised earlier in this chat. Rewrite your reply without an apology.',
+    mentions_test: 'Do not remark that the customer is testing you. Rewrite your reply without it.',
   }
   return `CORRECTION:\n${breaches.map((b) => `- ${fix[b]}`).join('\n')}`
 }
