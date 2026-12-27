@@ -112,6 +112,8 @@ export function AiFallbackBanner() {
         ])
         if (!aiRes.ok || cancelled) return
         const data = await aiRes.json()
+        // No AI set up yet: the route answers null and the card stays hidden.
+        if (!data) return
         let knowledgeCount: number | null = null
         if (knowledgeRes.ok) {
           const k = await knowledgeRes.json()

@@ -40,7 +40,8 @@ export function AssistantPausedNotice({
         const res = await fetch("/api/ai-config");
         if (!res.ok || cancelled) return;
         const data = await res.json();
-        if (cancelled) return;
+        // No AI set up yet: the route answers null, so nothing is paused.
+        if (cancelled || !data) return;
         setAutoReplyOn(!!data.ai_auto_reply_enabled);
         setPauseOnAgent(data.ai_auto_reply_pause_on_agent !== false);
       } catch {
