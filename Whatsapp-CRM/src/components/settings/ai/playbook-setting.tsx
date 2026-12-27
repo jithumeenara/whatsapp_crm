@@ -17,6 +17,7 @@ import { apiFetch, errorText } from '@/lib/api-fetch';
 
 type Action = string;
 interface Item { key: string; label: string }
+interface FirstStep { when: string; first: string; further: string; urgent: string }
 interface Playbook {
   goal: string;
   find_out: Item[];
@@ -26,6 +27,7 @@ interface Playbook {
   escalate_when: string[];
   avoid: string[];
   glossary: Array<{ term: string; meaning: string }>;
+  first_steps?: FirstStep[];
 }
 interface View {
   enabled: boolean;
@@ -48,7 +50,12 @@ interface Draft {
   escalate: string;
   avoid: string;
   glossary: string;
+  firstSteps: FirstStep[];
 }
+
+/** Rows of "when the customer… → start with…" (rebuild phase 3); the server caps them too. */
+const MAX_FIRST_STEPS = 8;
+const EMPTY_STEP: FirstStep = { when: '', first: '', further: '', urgent: '' };
 
 const ACTION_LABEL: Record<string, string> = {
   booking: 'Booking',
@@ -75,6 +82,7 @@ function toDraft(p: Playbook): Draft {
     escalate: p.escalate_when.join('\n'),
     avoid: p.avoid.join('\n'),
     glossary: p.glossary.map((g) => `${g.term}: ${g.meaning}`).join('\n'),
+    firstSteps: (p.first_steps ?? []).map((r) => ({ ...r })),
   };
 }
 
@@ -95,6 +103,10 @@ function fromDraft(d: Draft, keysFrom: Playbook | null) {
       const at = l.indexOf(':');
       return at > 0 ? [{ term: l.slice(0, at).trim(), meaning: l.slice(at + 1).trim() }] : [];
     }),
+    // A row needs both "when" and "start with"; a half-filled row is dropped.
+    first_steps: d.firstSteps
+      .map((r) => ({ when: r.when.trim(), first: r.first.trim(), further: r.further.trim(), urgent: r.urgent.trim() }))
+      .filter((r) => r.when && r.first),
   };
 }
 
@@ -161,7 +173,10 @@ export function PlaybookSetting() {
     }
   }
 
-  const field = (key: keyof Draft) => ({
+  const setStep = (i: number, key: keyof FirstStep, value: string) =>
+    setDraft((d) => (d ? { ...d, firstSteps: d.firstSteps.map((r, j) => (j === i ? { ...r, [key]: value } : r)) } : d));
+
+  const field = (key: Exclude<keyof Draft, 'firstSteps'>) => ({
     value: draft?.[key] ?? '',
     onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => setDraft((d) => (d ? { ...d, [key]: e.target.value } : d)),
     disabled: saving,
@@ -214,6 +229,12 @@ export function PlaybookSetting() {
               <p><span className="font-medium text-slate-700">Goal:</span> {draft.goal}</p>
               <p><span className="font-medium text-slate-700">Step to offer:</span> {draft.actionLabel}</p>
               <p className="break-words"><span className="font-medium text-slate-700">Finds out:</span> {split(draft.findOut).join(' · ')}</p>
+              {draft.firstSteps.length > 0 && (
+                <p className="break-words">
+                  <span className="font-medium text-slate-700">Where it starts:</span>{' '}
+                  {draft.firstSteps.map((r) => `${r.when} → ${r.first}`).join(' · ')}
+                </p>
+              )}
             </div>
           )}
 
@@ -256,6 +277,43 @@ export function PlaybookSetting() {
                 <label htmlFor={`${id}-avoid`} className="block text-[12px] font-medium text-slate-700">Never (one per line)</label>
                 <Textarea id={`${id}-avoid`} rows={2} className="mt-1 text-[12.5px]" {...field('avoid')} />
               </div>
+              <fieldset className="space-y-2">
+                <legend className="text-[12px] font-medium text-slate-700">Where to start (up to {MAX_FIRST_STEPS})</legend>
+                <p className="text-[11.5px] leading-relaxed text-slate-500">
+                  For a kind of request, the step your business takes first. The assistant points further only when the
+                  customer asks. Example: a common symptom → a general consultation first.
+                </p>
+                {draft.firstSteps.map((r, i) => (
+                  <div key={i} className="space-y-2 rounded-lg bg-white p-2.5 ring-1 ring-slate-200">
+                    <div>
+                      <label htmlFor={`${id}-fs-when-${i}`} className="block text-[11.5px] font-medium text-slate-700">When the customer…</label>
+                      <Input id={`${id}-fs-when-${i}`} maxLength={160} className="mt-1 text-[12.5px]" value={r.when} disabled={saving} onChange={(e) => setStep(i, 'when', e.target.value)} />
+                    </div>
+                    <div>
+                      <label htmlFor={`${id}-fs-first-${i}`} className="block text-[11.5px] font-medium text-slate-700">Start with</label>
+                      <Input id={`${id}-fs-first-${i}`} maxLength={160} className="mt-1 text-[12.5px]" value={r.first} disabled={saving} onChange={(e) => setStep(i, 'first', e.target.value)} />
+                    </div>
+                    <div>
+                      <label htmlFor={`${id}-fs-further-${i}`} className="block text-[11.5px] font-medium text-slate-700">Go further when (optional)</label>
+                      <Input id={`${id}-fs-further-${i}`} maxLength={160} className="mt-1 text-[12.5px]" value={r.further} disabled={saving} onChange={(e) => setStep(i, 'further', e.target.value)} />
+                    </div>
+                    <div>
+                      <label htmlFor={`${id}-fs-urgent-${i}`} className="block text-[11.5px] font-medium text-slate-700">Urgent if (optional)</label>
+                      <Input id={`${id}-fs-urgent-${i}`} maxLength={160} className="mt-1 text-[12.5px]" value={r.urgent} disabled={saving} onChange={(e) => setStep(i, 'urgent', e.target.value)} />
+                    </div>
+                    <Button size="sm" variant="ghost" disabled={saving}
+                      onClick={() => setDraft((d) => (d ? { ...d, firstSteps: d.firstSteps.filter((_, j) => j !== i) } : d))}>
+                      Remove
+                    </Button>
+                  </div>
+                ))}
+                {draft.firstSteps.length < MAX_FIRST_STEPS && (
+                  <Button size="sm" variant="outline" disabled={saving}
+                    onClick={() => setDraft((d) => (d ? { ...d, firstSteps: [...d.firstSteps, { ...EMPTY_STEP }] } : d))}>
+                    Add a situation
+                  </Button>
+                )}
+              </fieldset>
               <div>
                 <label htmlFor={`${id}-glossary`} className="block text-[12px] font-medium text-slate-700">Words your customers use (word: meaning, one per line)</label>
                 <Textarea id={`${id}-glossary`} rows={3} className="mt-1 text-[12.5px]" {...field('glossary')} />

@@ -21,6 +21,7 @@
  */
 
 import type { NextStep } from './next-step'
+import type { FirstStep } from './playbook'
 import type { Understanding } from './turn-understand'
 
 export const REPLY_PLANS = ['emergency', 'answer', 'answer_and_ask', 'offer_step', 'offer_person', 'calm_and_offer_person', 'close'] as const
@@ -32,6 +33,9 @@ export interface ReplyPlan {
   ask: string | null
   /** offer_step: the business's next step ("Book a test drive"). */
   step: string | null
+  /** Where this business starts for this kind of request (playbook row,
+   *  rebuild phase 3), when one matched and they did not ask past it. */
+  first: string | null
   /** Which rule decided it, for the log and for staff. */
   rule: 'emergency_code' | 'emergency_model' | 'awaiting_person' | 'wants_person' | 'angry' | 'thanks_or_bye' | 'next_step' | 'default'
 }
@@ -43,10 +47,12 @@ export interface DecideContext {
   awaitingHuman: boolean
   /** The stored next step for this conversation, or null. */
   nextStep: NextStep | null
+  /** The playbook's first-step rows, in the order understand was shown them. */
+  firstSteps?: readonly FirstStep[]
 }
 
 export function decideReply(u: Understanding | null, ctx: DecideContext): ReplyPlan {
-  const plan = (action: ReplyPlanAction, rule: ReplyPlan['rule'], extra: Partial<Pick<ReplyPlan, 'ask' | 'step'>> = {}): ReplyPlan => ({ action, ask: null, step: null, rule, ...extra })
+  const plan = (action: ReplyPlanAction, rule: ReplyPlan['rule'], extra: Partial<Pick<ReplyPlan, 'ask' | 'step' | 'first'>> = {}): ReplyPlan => ({ action, ask: null, step: null, first: null, rule, ...extra })
 
   if (ctx.emergencyByCode) return plan('emergency', 'emergency_code')
   if (u?.redFlag) return plan('emergency', 'emergency_model')
@@ -56,11 +62,16 @@ export function decideReply(u: Understanding | null, ctx: DecideContext): ReplyP
   if (u.emotion === 'angry') return plan('calm_and_offer_person', 'angry')
   if (u.intent === 'thanks_or_bye') return plan('close', 'thanks_or_bye')
 
+  // 7. A playbook row matched and they did not ask past it: start where
+  //    this business starts (headache → general OP, not a specialist).
+  const row = u.situation && !u.further ? ctx.firstSteps?.[u.situation - 1] : undefined
+  const first = row?.first ? { first: row.first } : {}
+
   const n = ctx.nextStep
-  if (n?.action === 'ask_detail' && n.detail) return plan('answer_and_ask', 'next_step', { ask: n.detail })
-  if (n?.action === 'offer_step' && n.step) return plan('offer_step', 'next_step', { step: n.step })
+  if (n?.action === 'ask_detail' && n.detail) return plan('answer_and_ask', 'next_step', { ask: n.detail, ...first })
+  if (n?.action === 'offer_step' && n.step) return plan('offer_step', 'next_step', { step: n.step, ...first })
   if (n?.action === 'callback' || n?.action === 'handover') return plan('offer_person', 'next_step')
-  return plan('answer', 'default')
+  return plan('answer', 'default', first)
 }
 
 /** One log line, no customer words: what was read and what code decided. */

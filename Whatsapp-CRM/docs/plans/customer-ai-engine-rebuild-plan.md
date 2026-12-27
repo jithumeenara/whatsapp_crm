@@ -166,6 +166,28 @@ Sector-specific safety lives inside its pack. For example, the health pack follo
 never names medicines, and never says "it's nothing". The engine itself only knows the generic
 action "urgent → give the business's emergency contact and alert the team".
 
+**How it is built (owner OK 2026-12-27; industries: hospital, training centre, shop, real
+estate, driving school).** Code check first: the S4 "Industry playbook" (`src/lib/ai/playbook.ts`)
+already has editable presets for all five (shop = electronics, grocery, clothing, furniture,
+sports, beauty store), so phase 3 extends it instead of adding a second module or setting:
+- `Playbook.first_steps`: at most 8 rows `{ when, first, further, urgent }`, stored in the same
+  `ai_configs.playbook_settings` JSON (no migration). Presets ship defaults; other presets and
+  a custom playbook start empty (the neutral default above).
+- **Understand** gets the rows' "when" texts as a numbered list and returns `situation` (a
+  number from that list, 0 = none) and `further` (the row's "go further when" is met). Code
+  checks the number against the list. The rows' "urgent if" texts are added to what counts as
+  a red flag.
+- **Decide** (code) puts the row's first step on the plan when a row matched and `further` is
+  false; it never overrides emergency, a waiting person, a request for a person, anger or a
+  goodbye.
+- **Write**: with "On", the plan block says "for this kind of request the business starts
+  with …; point further only when they ask". In Practice it is only stored and shown in the
+  Inbox Sources box, so the owner sees it for a week first.
+- **Settings**: the playbook card shows and edits the rows. Turning the playbook on stays the
+  owner's choice (existing switch); not switched on for existing tenants.
+- Not in this step: a code check that the reply named the wrong first step (needs phase 6
+  scenarios first).
+
 ### Phase 4 — The owner's example chats drive tone and flow
 - Settings → AI → **Example conversations**: paste a demo chat (WhatsApp export or plain text).
 - It is split into turns, and each turn is tagged by situation (first message, symptom,
@@ -216,7 +238,8 @@ Owner answers (2026-12-20):
 1. **Rollout:** shadow (Observe) on SP Fort Hospital for ~1 week before it sends replies
    (recommended), or switch directly?
 2. **Speed:** replies may take 1–2 s longer for better quality. OK?
-3. **Industry pack defaults:** the first version ships packs for hospital/clinic, training centre,
+3. **Industry pack defaults:** answered 2026-12-27: hospital, training centre, shop, real
+   estate, driving school. The first version ships packs for hospital/clinic, training centre,
    shop, real estate and service businesses. Should any other kind of business be added? Each
    tenant's owner reviews their own pack, and the health pack is checked by the hospital's
    doctor.

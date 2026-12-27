@@ -20,6 +20,10 @@ export function planPromptBlock(plan: StoredPlan): string {
   // SP Fort, 2026-12-23: "our team will contact you" mid-booking. Said, it
   // still alerts the team (auto-reply promisedPerson); this says when not to.
   const noPromise = '- Do not say a colleague or the team will contact them unless you cannot give what they asked for.'
+  // Rebuild phase 3: the business's own first step for this kind of request.
+  const firstStep = plan.first
+    ? `- For this kind of request this business starts with: ${quoted(plan.first)}. Offer that first; point them further (a specialist, a bigger package…) only when they ask for it.`
+    : null
   switch (plan.action) {
     case 'emergency':
       lines.push(
@@ -36,6 +40,7 @@ export function planPromptBlock(plan: StoredPlan): string {
           : '- Answer what they asked from the information you have. If it is not there, say so plainly; do not fill the gap.',
         '- At most one question, and only if you cannot answer without it.',
       )
+      if (firstStep && plan.rule !== 'awaiting_person') lines.push(firstStep)
       if (plan.rule !== 'awaiting_person') lines.push(noPromise)
       break
     case 'answer_and_ask':
@@ -44,6 +49,7 @@ export function planPromptBlock(plan: StoredPlan): string {
         `- Then ask exactly one question: ${quoted(plan.ask)}.`,
         noPromise,
       )
+      if (firstStep) lines.push(firstStep)
       break
     case 'offer_step':
       lines.push(
@@ -51,6 +57,7 @@ export function planPromptBlock(plan: StoredPlan): string {
         `- Then offer this next step, once and briefly: ${quoted(plan.step)}.`,
         noPromise,
       )
+      if (firstStep) lines.push(firstStep)
       break
     case 'offer_person':
       lines.push(

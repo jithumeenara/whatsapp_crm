@@ -12,6 +12,7 @@
  */
 
 import { loadSearchableTables } from './table-search-store'
+import { playbookFor } from './playbook-store'
 import { understandSettingsFor } from './turn-plan-store'
 import { understandTurn, INTENTS, EMOTIONS, type Intent, type Emotion } from './turn-understand'
 import { decideReply, planLogLine, REPLY_PLANS, type ReplyPlan, type ReplyPlanAction } from './turn-decide'
@@ -30,6 +31,8 @@ export interface StoredPlan {
   rule: ReplyPlan['rule']
   ask: string | null
   step: string | null
+  /** The playbook's first step this reply starts from (rebuild phase 3), when one matched. */
+  first?: string | null
   intent: Intent | null
   emotion: Emotion | null
   red_flag: boolean
@@ -59,18 +62,26 @@ export async function startPractice(args: {
     if (!apiKey) return null
     // The history already ends with this message: send it once.
     const history = args.history.at(-1)?.role === 'user' && args.history.at(-1)?.text.trim() === args.customerMessage.trim() ? args.history.slice(0, -1) : args.history
-    const tables = await loadSearchableTables(args.accountId).catch(() => [])
+    const [tables, playbook] = await Promise.all([
+      loadSearchableTables(args.accountId).catch(() => []),
+      // Only a playbook the owner switched on (rebuild phase 3 rows).
+      playbookFor(args.accountId).catch(() => null),
+    ])
+    const firstSteps = playbook?.first_steps ?? []
     const read = await understandTurn({
       accountId: args.accountId,
       apiKey,
       history,
       customerMessage: args.customerMessage,
       tableNames: tables.map((t) => t.name),
+      ...(firstSteps.length
+        ? { situations: firstSteps.map((r) => r.when), further: firstSteps.map((r) => r.further), urgentAlso: firstSteps.map((r) => r.urgent).filter(Boolean) }
+        : {}),
     })
     const u = read.ok ? read.understanding : null
     // The code's emergency check already ran before this turn could reach
     // here: a message it caught never gets a reply, so it is false here.
-    const plan = decideReply(u, { emergencyByCode: false, awaitingHuman: args.awaitingHuman, nextStep: args.nextStep })
+    const plan = decideReply(u, { emergencyByCode: false, awaitingHuman: args.awaitingHuman, nextStep: args.nextStep, firstSteps })
     console.log(`[turn-plan] practice · ${planLogLine(u, plan)} · ${read.latencyMs}ms`)
     return {
       mode: 'observe',
@@ -80,6 +91,7 @@ export async function startPractice(args: {
       rule: plan.rule,
       ask: plan.ask,
       step: plan.step,
+      ...(plan.first ? { first: plan.first } : {}),
       intent: u?.intent ?? null,
       emotion: u?.emotion ?? null,
       red_flag: u?.redFlag ?? false,
@@ -107,6 +119,7 @@ export function readStoredPlan(raw: unknown): StoredPlan | null {
     rule: RULES.find((r) => r === o.rule) ?? 'default',
     ask: str(o.ask, 120) || null,
     step: str(o.step, 120) || null,
+    first: str(o.first, 160) || null,
     intent: INTENTS.find((i) => i === o.intent) ?? null,
     emotion: EMOTIONS.find((e) => e === o.emotion) ?? null,
     red_flag: o.red_flag === true,

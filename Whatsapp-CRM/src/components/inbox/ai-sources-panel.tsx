@@ -49,6 +49,7 @@ interface Meta {
     action?: unknown;
     ask?: unknown;
     step?: unknown;
+    first?: unknown;
     intent?: unknown;
     emotion?: unknown;
     red_flag?: unknown;
@@ -114,6 +115,7 @@ function PracticePlan({ plan }: { plan: NonNullable<Meta["plan"]> }) {
         {action}
         {extra ? ` — ${extra}` : ""}
       </p>
+      {text(plan.first, 160) && <p className="mt-0.5 break-words text-[11.5px] text-indigo-800">Starts with: {text(plan.first, 160)}</p>}
       {read.length > 0 && <p className="mt-0.5 break-words text-[11.5px] text-indigo-800">Read as: {read.join(", ")}</p>}
       {text(plan.want) && <p className="mt-0.5 break-words text-[11.5px] text-indigo-800">Wants: {text(plan.want)}</p>}
       <p className="mt-1 text-[11px] text-indigo-700/80">

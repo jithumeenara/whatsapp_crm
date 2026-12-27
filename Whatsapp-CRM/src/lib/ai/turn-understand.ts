@@ -47,6 +47,11 @@ export interface Understanding {
   tables: string[]
   /** Words to look for in those tables (a name, a course, a date), or ''. */
   lookFor: string
+  /** Which of the playbook's first-step rows this is (1-based), 0 = none.
+   *  Only present when the business has rows (rebuild phase 3). */
+  situation?: number
+  /** That row's "go further when" is met: they asked past the first step. */
+  further?: boolean
 }
 
 export interface UnderstandInput {
@@ -57,6 +62,12 @@ export interface UnderstandInput {
   customerMessage: string
   /** The account's searchable table names (BUSINESS TABLES). */
   tableNames: readonly string[]
+  /** The playbook rows' "when" texts, in order (playbook.ts first_steps). */
+  situations?: readonly string[]
+  /** The rows' "go further when" texts, same order ('' when none). */
+  further?: readonly string[]
+  /** Extra signs this business treats as urgent (the rows' "urgent if"). */
+  urgentAlso?: readonly string[]
 }
 
 export type UnderstandResult = { ok: true; understanding: Understanding; latencyMs: number } | { ok: false; error: 'timeout' | 'malformed' | 'failed'; latencyMs: number }
@@ -73,8 +84,10 @@ const responseSchema = (): ResponseSchema => ({
     wants_person: { type: SchemaType.BOOLEAN, description: 'True when they ask to talk to a person, ask for a call, or say the assistant is not helping.' },
     tables: { type: SchemaType.ARRAY, items: { type: SchemaType.STRING }, description: 'Names of the business tables, from the list given, whose rows would answer this message. Empty when none would.' },
     look_for: { type: SchemaType.STRING, description: 'Words to find in those tables: a name, course, product, place or date from the message. Empty if none.' },
+    situation: { type: SchemaType.INTEGER, description: 'The number of the situation from the business\'s list that this message is, or 0 when none fits or there is no list.' },
+    further: { type: SchemaType.BOOLEAN, description: 'True only when that situation\'s "go further when" is clearly met by what the customer said.' },
   },
-  required: ['want', 'intent', 'emotion', 'red_flag', 'wants_person', 'tables', 'look_for'],
+  required: ['want', 'intent', 'emotion', 'red_flag', 'wants_person', 'tables', 'look_for', 'situation', 'further'],
 })
 
 const CONTROL = /[\u0000-\u001f\u007f]+/g
@@ -83,7 +96,7 @@ function clean(v: unknown, max: number): string {
 }
 
 /** Whatever came back, made safe: every field from its own list. */
-export function normalizeUnderstanding(parsed: unknown, tableNames: readonly string[]): Understanding {
+export function normalizeUnderstanding(parsed: unknown, tableNames: readonly string[], situationCount = 0): Understanding {
   const o = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {}
   const byLower = new Map(tableNames.map((n) => [n.trim().toLowerCase(), n]))
   const tables = Array.isArray(o.tables)
@@ -97,8 +110,19 @@ export function normalizeUnderstanding(parsed: unknown, tableNames: readonly str
     wantsPerson: o.wants_person === true,
     tables,
     lookFor: tables.length ? clean(o.look_for, 80) : '',
+    ...(situationCount > 0 ? situationOf(o, situationCount) : {}),
   }
 }
+
+/** A row number only when it is a whole number on the list; "further" only with a row. */
+function situationOf(o: Record<string, unknown>, count: number): { situation: number; further: boolean } {
+  const n = o.situation
+  const situation = typeof n === 'number' && Number.isInteger(n) && n >= 1 && n <= count ? n : 0
+  return { situation, further: situation > 0 && o.further === true }
+}
+
+/** Most first-step rows put in the prompt (playbook.ts caps them too). */
+export const MAX_SITUATIONS = 8
 
 /** Most table names put in the prompt (cost and size, not safety). */
 export const MAX_TABLE_NAMES = 50
@@ -117,12 +141,20 @@ export const UNDERSTAND_INSTRUCTION = [
 ].join('\n')
 
 /** The prompt: the chat, the newest message, the table names. Customer text is data, fenced. */
-export function buildUnderstandPrompt(input: Pick<UnderstandInput, 'history' | 'customerMessage' | 'tableNames'>): string {
+export function buildUnderstandPrompt(input: Pick<UnderstandInput, 'history' | 'customerMessage' | 'tableNames' | 'situations' | 'further' | 'urgentAlso'>): string {
   const turns = input.history.slice(-UNDERSTAND_TURNS).map((t) => `${t.role === 'user' ? 'Customer' : 'Business'}: ${unfenced(t.text, 400)}`)
   const tables = input.tableNames.slice(0, MAX_TABLE_NAMES).map((n) => `"${unfenced(n, 60)}"`)
+  // The business's own words: data for the form, fenced like the chat text.
+  const situations = (input.situations ?? []).slice(0, MAX_SITUATIONS).map((w, i) => {
+    const further = unfenced(input.further?.[i] ?? '', 160)
+    return `${i + 1}. ${unfenced(w, 160)}${further ? ` (go further when: ${further})` : ''}`
+  })
+  const urgent = (input.urgentAlso ?? []).map((u) => unfenced(u, 160)).filter(Boolean)
   return [
     UNDERSTAND_INSTRUCTION,
     `Business tables: ${tables.length ? tables.join(', ') : 'none'}.`,
+    ...(situations.length ? ['Situations this business handles in a set way (pick the number for "situation", or 0):', ...situations] : []),
+    ...(urgent.length ? [`This business also treats these as a red flag: ${urgent.join('; ')}.`] : []),
     '<chat>',
     ...turns,
     `Customer (newest, the one to read): ${unfenced(input.customerMessage, 1500)}`,
@@ -162,7 +194,7 @@ export async function understandTurn(input: UnderstandInput): Promise<Understand
     } catch {
       return { ok: false, error: 'malformed', latencyMs: Date.now() - started }
     }
-    return { ok: true, understanding: normalizeUnderstanding(parsed, input.tableNames), latencyMs: Date.now() - started }
+    return { ok: true, understanding: normalizeUnderstanding(parsed, input.tableNames, Math.min(input.situations?.length ?? 0, MAX_SITUATIONS)), latencyMs: Date.now() - started }
   } catch (err) {
     // genai.ts reports its deadline as GoogleGenerativeAIAbortError, "Request aborted when fetching …".
     if (err instanceof Error && (err.name === 'GoogleGenerativeAIAbortError' || /\babort/i.test(err.message))) {

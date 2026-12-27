@@ -26,6 +26,22 @@ export interface PlaybookItem {
   label: string
 }
 
+/**
+ * One row of "when the customer… → first step → go further when… → urgent
+ * if…" (rebuild phase 3). Understand picks the row, code puts the first
+ * step on the plan; the reply only points further when the customer asks.
+ */
+export interface FirstStep {
+  /** The kind of request, in plain words ("describes a common symptom"). */
+  when: string
+  /** Where this business starts ("A General OP consultation first"). */
+  first: string
+  /** When to go past the first step, or ''. */
+  further: string
+  /** Signs that make it urgent, or ''. Added to what counts as a red flag. */
+  urgent: string
+}
+
 export interface Playbook {
   goal: string
   find_out: PlaybookItem[]
@@ -35,6 +51,8 @@ export interface Playbook {
   escalate_when: string[]
   avoid: string[]
   glossary: Array<{ term: string; meaning: string }>
+  /** Only present when there is at least one row, so older playbooks read the same. */
+  first_steps?: FirstStep[]
 }
 
 export const PLAYBOOK_LIMITS = {
@@ -48,6 +66,7 @@ export const PLAYBOOK_LIMITS = {
   avoid: 8,
   glossary: 20,
   term: 40,
+  firstSteps: 8,
 } as const
 
 // ── Cleaning ───────────────────────────────────────────────────────────
@@ -134,6 +153,21 @@ export function normalizePlaybook(raw: unknown): Playbook | null {
     }
   }
 
+  const first_steps: FirstStep[] = []
+  if (Array.isArray(o.first_steps)) {
+    const seen = new Set<string>()
+    for (const item of o.first_steps) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue
+      const r = item as Record<string, unknown>
+      const when = line(r.when, PLAYBOOK_LIMITS.line)
+      const first = line(r.first, PLAYBOOK_LIMITS.line)
+      if (!when || !first || seen.has(when.toLowerCase())) continue
+      seen.add(when.toLowerCase())
+      first_steps.push({ when, first, further: line(r.further, PLAYBOOK_LIMITS.line), urgent: line(r.urgent, PLAYBOOK_LIMITS.line) })
+      if (first_steps.length >= PLAYBOOK_LIMITS.firstSteps) break
+    }
+  }
+
   const goal = line(o.goal, PLAYBOOK_LIMITS.goal)
   if (!goal && !find_out.length) return null
   return {
@@ -145,6 +179,7 @@ export function normalizePlaybook(raw: unknown): Playbook | null {
     escalate_when: lines(o.escalate_when, PLAYBOOK_LIMITS.escalate),
     avoid: lines(o.avoid, PLAYBOOK_LIMITS.avoid),
     glossary,
+    ...(first_steps.length ? { first_steps } : {}),
   }
 }
 
@@ -257,6 +292,13 @@ export function isPresetId(v: unknown): v is PresetId {
 }
 
 const F = (label: string, key: string): PlaybookItem => ({ key, label })
+const R = (when: string, first: string, further = '', urgent = ''): FirstStep => ({ when, first, further, urgent })
+
+/** The same two rows for every kind of shop. */
+const SHOP_ROWS = (urgent = ''): FirstStep[] => [
+  R('asks the price or whether something is in stock', 'Give the price and stock from the catalogue or knowledge, then offer to order or reserve it', 'they want a bulk, corporate or custom order'),
+  R('complains about a damaged, wrong or late order', 'Say sorry once, ask for the order number and a photo, then offer a colleague', '', urgent),
+]
 
 export const PLAYBOOK_PRESETS: Record<PresetId, { label: string; playbook: Playbook }> = {
   hospital: {
@@ -270,6 +312,11 @@ export const PLAYBOOK_PRESETS: Record<PresetId, { label: string; playbook: Playb
       escalate_when: ['Chest pain, breathing trouble, heavy bleeding, fainting, stroke signs or a serious injury: give the casualty contact first', 'The patient asks for a specific doctor\'s personal opinion or test results'],
       avoid: ['Diagnosing, naming a disease or suggesting medicine or doses', 'Promising a time slot or a doctor before the team confirms it'],
       glossary: [{ term: 'OP', meaning: 'outpatient consultation' }, { term: 'casualty', meaning: 'emergency department' }, { term: 'IP', meaning: 'admission as an in-patient' }],
+      first_steps: [
+        R('describes a common symptom (headache, fever, cough, body pain, stomach upset)', 'A General Medicine (general OP) consultation first; the doctor refers them to a specialist if needed', 'they ask for a specialist or a department by name, or say a doctor referred them', 'chest pain, breathing trouble, fainting, heavy bleeding, stroke signs, a serious injury or poisoning'),
+        R('asks about a test or a scan', 'Say whether a doctor\'s prescription is needed, the timing and how to book', 'they already have a prescription'),
+        R('asks about a child\'s health problem', 'A consultation with the children\'s doctor (paediatrics) if the hospital has one, else general OP', 'they ask for a specialist by name', 'a child with fits, high fever with drowsiness, or not responding'),
+      ],
     },
   },
   training: {
@@ -283,6 +330,10 @@ export const PLAYBOOK_PRESETS: Record<PresetId, { label: string; playbook: Playb
       escalate_when: ['Asks for a fee discount or scholarship beyond what is published', 'A parent wants to speak to a counsellor'],
       avoid: ['Guaranteeing a job or a placement', 'Quoting a fee or batch date that is not in the knowledge'],
       glossary: [{ term: 'batch', meaning: 'a class group starting on a set date' }, { term: 'fees', meaning: 'course fee' }],
+      first_steps: [
+        R('asks about a course in general', 'A short answer and the next batch date, then offer a counselling call or a demo class', 'they ask about fees, syllabus or placement in detail'),
+        R('is not sure which course to choose', 'Ask their current qualification and goal, then suggest at most two courses', 'they name the course they want'),
+      ],
     },
   },
   electronics: {
@@ -296,6 +347,7 @@ export const PLAYBOOK_PRESETS: Record<PresetId, { label: string; playbook: Playb
       escalate_when: ['A bulk or corporate order', 'A warranty or repair complaint'],
       avoid: ['Inventing specifications, stock or offers not in the knowledge'],
       glossary: [{ term: 'EMI', meaning: 'monthly instalments' }, { term: 'config', meaning: 'specifications' }],
+      first_steps: SHOP_ROWS(),
     },
   },
   furniture: {
@@ -309,6 +361,7 @@ export const PLAYBOOK_PRESETS: Record<PresetId, { label: string; playbook: Playb
       escalate_when: ['Custom-made or bulk orders', 'A damage or delivery complaint'],
       avoid: ['Promising a delivery date the team has not confirmed'],
       glossary: [{ term: 'cot', meaning: 'bed frame' }, { term: 'teak', meaning: 'teak wood' }],
+      first_steps: SHOP_ROWS(),
     },
   },
   grocery: {
@@ -322,6 +375,7 @@ export const PLAYBOOK_PRESETS: Record<PresetId, { label: string; playbook: Playb
       escalate_when: ['A wrong or missing item in a delivered order', 'A bulk or shop order'],
       avoid: ['Confirming stock or prices that are not in the knowledge'],
       glossary: [{ term: 'kilo', meaning: 'kilogram (kg)' }],
+      first_steps: SHOP_ROWS(),
     },
   },
   sports: {
@@ -335,6 +389,7 @@ export const PLAYBOOK_PRESETS: Record<PresetId, { label: string; playbook: Playb
       escalate_when: ['Team, school or club bulk orders'],
       avoid: ['Inventing stock, sizes or offers'],
       glossary: [],
+      first_steps: SHOP_ROWS(),
     },
   },
   driving_school: {
@@ -348,6 +403,10 @@ export const PLAYBOOK_PRESETS: Record<PresetId, { label: string; playbook: Playb
       escalate_when: ['Licence test or RTO questions the knowledge does not answer'],
       avoid: ['Guaranteeing that they will pass the test'],
       glossary: [{ term: 'LL', meaning: 'learner\'s licence' }, { term: 'RTO', meaning: 'regional transport office' }, { term: 'H test', meaning: 'the driving test track' }],
+      first_steps: [
+        R('asks for a class slot or how to join', 'Give the course options and free slots, then offer to enrol', 'they ask for a special timing or a home pick-up'),
+        R('asks about the licence process', 'The learner\'s licence comes first, then the driving test, as the knowledge says', 'they already have a learner\'s licence'),
+      ],
     },
   },
   real_estate: {
@@ -361,6 +420,10 @@ export const PLAYBOOK_PRESETS: Record<PresetId, { label: string; playbook: Playb
       escalate_when: ['Price negotiation', 'Legal or document questions'],
       avoid: ['Promising a price, a discount or clear title before the team confirms it'],
       glossary: [{ term: 'cent', meaning: 'unit of land area (about 435.6 sq ft)' }, { term: 'villa', meaning: 'independent house in a project' }],
+      first_steps: [
+        R('asks about a particular property', 'Give the key facts (location, size, price if published), then offer a site visit', 'they talk about budget, a loan or a price negotiation'),
+        R('asks what properties are available', 'Ask buy or rent and the area, then share up to three matches', 'they give a budget and an area'),
+      ],
     },
   },
   vehicle_showroom: {
@@ -387,6 +450,7 @@ export const PLAYBOOK_PRESETS: Record<PresetId, { label: string; playbook: Playb
       escalate_when: ['An exchange, a return or a damaged item', 'Bulk or wedding orders'],
       avoid: ['Inventing stock, sizes or discounts'],
       glossary: [],
+      first_steps: SHOP_ROWS(),
     },
   },
   beauty_store: {
@@ -400,6 +464,7 @@ export const PLAYBOOK_PRESETS: Record<PresetId, { label: string; playbook: Playb
       escalate_when: ['A skin reaction or an allergy complaint'],
       avoid: ['Medical or treatment claims', 'Promising results'],
       glossary: [],
+      first_steps: SHOP_ROWS('swelling of the face or lips, or trouble breathing after using a product'),
     },
   },
   restaurant: {
