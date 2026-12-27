@@ -55,9 +55,36 @@ interface Meta {
     wants_person?: unknown;
     want?: unknown;
   };
+  /** "Check what the reply says" (lib/ai/claim-check.ts). Read defensively: stored JSON. */
+  claims?: { mode?: unknown; found?: unknown; rewritten?: unknown };
 }
 
 const text = (v: unknown, max = 120) => (typeof v === "string" ? v.slice(0, max) : "");
+
+/** Sentences about the business the claim check did not find in its information. */
+function ClaimsFound({ claims }: { claims: NonNullable<Meta["claims"]> }) {
+  const found = Array.isArray(claims.found) ? claims.found.map((f) => text(f, 300)).filter(Boolean).slice(0, 5) : [];
+  if (found.length === 0) return null;
+  const fixed = claims.mode === "act" && claims.rewritten === true;
+  return (
+    <div className={fixed ? "rounded-lg bg-emerald-50 px-3 py-2 text-emerald-900 ring-1 ring-emerald-200" : "rounded-lg bg-amber-50 px-3 py-2 text-amber-900 ring-1 ring-amber-200"}>
+      <p className="flex items-center gap-1.5 font-semibold">
+        {fixed ? <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" /> : <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />}
+        {fixed ? "Taken out before sending" : "Not in your information"}
+      </p>
+      <p className={fixed ? "mt-0.5 text-[11.5px] text-emerald-800" : "mt-0.5 text-[11.5px] text-amber-800"}>
+        {fixed
+          ? "The first draft said these about your business. They are not in your information, so the reply was written again without them."
+          : claims.mode === "act"
+            ? "The reply says these about your business, and they are not in your information. A second draft could not leave them out, so this reply went as written."
+            : "Practice: the reply says these about your business, and they are not in your information. The reply was not changed."}
+      </p>
+      <ul className="mt-1.5 list-disc space-y-0.5 pl-4">
+        {found.map((l, i) => <li key={i} className={fixed ? "break-words line-through decoration-emerald-400" : "break-words"}>{l}</li>)}
+      </ul>
+    </div>
+  );
+}
 
 /** What the new way (rebuild phase 2) would have done with this message. The reply itself was not changed. */
 function PracticePlan({ plan }: { plan: NonNullable<Meta["plan"]> }) {
@@ -241,6 +268,8 @@ function MetaView({ meta }: { meta: Meta }) {
       </div>
 
       {meta.plan && typeof meta.plan === "object" && <PracticePlan plan={meta.plan} />}
+
+      {meta.claims && typeof meta.claims === "object" && <ClaimsFound claims={meta.claims} />}
 
       {meta.unsupported.length > 0 && (
         <div className="rounded-lg bg-amber-50 px-3 py-2 text-amber-900 ring-1 ring-amber-200">

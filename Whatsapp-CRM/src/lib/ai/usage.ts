@@ -53,6 +53,10 @@ export type UsageFeature =
   /// written (turn-understand.ts). Its own line: it runs on every message
   /// when switched on, so its cost must be visible by itself.
   | 'understand'
+  /// Checking a reply's statements about the business against its
+  /// material before sending (claim-check.ts). Its own line, like
+  /// 'understand': it runs on every reply when switched on.
+  | 'claim_check'
   /// Grading a run of the evaluation suite. Tracked separately from
   /// 'test' so a suite run's cost is visible as its own line rather
   /// than blurred into the Test AI screen's usage.

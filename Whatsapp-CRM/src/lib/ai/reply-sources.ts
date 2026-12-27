@@ -28,6 +28,7 @@
 
 import type { ReplyChecks } from './reply-checks'
 import type { StoredPlan } from './turn-practice'
+import type { StoredClaims } from './claim-check'
 import { prisma } from '@/lib/db'
 import { onceSchemaPatch } from '@/lib/db/schema-patch'
 import type { SelectedContext } from './knowledge'
@@ -73,6 +74,7 @@ export interface AiReplyMeta {
   checks?: ReplyChecks
   /** Rebuild phase 2, Practice: what the new engine read and would have done (turn-practice.ts). */
   plan?: StoredPlan
+  claims?: StoredClaims
   at: string
 }
 
@@ -172,6 +174,7 @@ export async function buildReplyMeta(args: {
   corrected?: string[]
   checks?: ReplyChecks
   plan?: StoredPlan
+  claims?: StoredClaims
 }): Promise<AiReplyMeta> {
   const { selected } = args
   // Ranked: Q&A first (the most direct answers), then document passages.
@@ -276,6 +279,7 @@ export async function buildReplyMeta(args: {
     unsupported: lines.filter((l) => l.source === null).slice(0, MAX_UNSUPPORTED).map((l) => clip(l.line, 200)),
     ...(args.checks ? { checks: args.checks } : {}),
     ...(args.plan ? { plan: args.plan } : {}),
+    ...(args.claims ? { claims: args.claims } : {}),
     ...(args.corrected?.length
       ? { corrected: args.corrected.slice(0, MAX_UNSUPPORTED).map((l) => clip(l.replace(/^[\s\-•–▪◦*\d.)]+/, ''), 200)) }
       : {}),

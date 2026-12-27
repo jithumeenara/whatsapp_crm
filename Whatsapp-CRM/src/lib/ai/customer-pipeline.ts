@@ -61,6 +61,8 @@ import { geminiCredentials, getProviderKeys } from './providers/registry'
 import { PRACTICE_GRACE_MS, practiceWithin, startPractice, type StoredPlan } from './turn-practice'
 import { planBreaches, planCorrection, planNeedsPerson, planPromptBlock } from './turn-act'
 import { understandSettingsFor } from './turn-plan-store'
+import { checkClaims, claimCorrection, claimsGone, type StoredClaims } from './claim-check'
+import { claimCheckSettingsFor } from './claim-check-store'
 import { UNDERSTAND_TIMEOUT_MS } from './turn-understand'
 import { decrypt } from '@/lib/whatsapp/encryption'
 import { GROUNDING_RULES, LONG_LIST_RULES, enforceGroundedList } from './list-grounding'
@@ -855,6 +857,8 @@ export interface CustomerTurnResult {
   checks?: ReplyChecks
   /** Rebuild phase 2, Practice: what the new engine read and would do. Stored in ai_meta; the reply is unchanged. */
   plan?: StoredPlan
+  /** "Check what the reply says" (claim-check.ts): sentences not in the business's information. Stored in ai_meta. */
+  claims?: StoredClaims
 }
 
 /**
@@ -1387,6 +1391,46 @@ export async function runCustomerTurn(args: {
     timings.generation += Date.now() - planStartedAt
   }
 
+  // Statements about the business that are not in its information (SP
+  // Fort, 2026-12-23: "packaged mineral water", "registered donors";
+  // claim-check.ts). Practice keeps what was found beside the reply; On
+  // writes it once more without them, kept only if it passes every check.
+  const claimMode =
+    reply && !generated.handedToChatbot && Boolean(args.conversationId) && !args.noSideEffects
+      ? ((await claimCheckSettingsFor(args.accountId).catch(() => null))?.mode ?? 'off')
+      : 'off'
+  let claims: StoredClaims | undefined
+  if (claimMode !== 'off' && reply) {
+    const claimStartedAt = Date.now()
+    const draft: string = reply
+    const found = await checkClaims({ accountId: args.accountId, apiKey: geminiCredentials(args.aiConfig).apiKey ?? '', reply: draft, material: validationContext })
+    timings.checks += Date.now() - claimStartedAt
+    if (found.ok) {
+      claims = { mode: claimMode, found: found.sentences, rewritten: false, partial: found.partial }
+      if (claimMode === 'act' && found.sentences.length > 0) {
+        const againStartedAt = Date.now()
+        try {
+          const second = await regenerateReply(claimCorrection(found.sentences))
+          const secondCheck = second.trim() ? checkReply(second) : null
+          if (
+            second.trim() &&
+            claimsGone(second, found.sentences) &&
+            (!secondCheck || secondCheck.ok) &&
+            (!turnPlan || planBreaches(second, turnPlan).length === 0) &&
+            (!args.memory || asksForKnown(second, args.memory).length === 0)
+          ) {
+            reply = second
+            validation = secondCheck
+            claims.rewritten = true
+          }
+        } catch (err) {
+          console.error('[customer-pipeline] claim retry failed:', err instanceof Error ? err.message : err)
+        }
+        timings.generation += Date.now() - againStartedAt
+      }
+    }
+  }
+
   const checks = replyChecksFor({
     memoryUsed: Boolean(args.memory) && !generated.handedToChatbot,
     askedAgain,
@@ -1411,6 +1455,7 @@ export async function runCustomerTurn(args: {
     validation,
     selected,
     ...(plan ? { plan } : {}),
+    ...(claims ? { claims } : {}),
     systemPrompt: assembly.systemPrompt,
     toolsUsed: generated.toolsUsed,
     knowledgeUsed,

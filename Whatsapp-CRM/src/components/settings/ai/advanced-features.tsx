@@ -23,6 +23,7 @@ import { MemorySetting } from './memory-setting';
 import { StyleChecksSetting } from './style-setting';
 import { FestivalSetting } from './festival-setting';
 import { UnderstandSetting } from './understand-setting';
+import { ClaimCheckSetting } from './claim-check-setting';
 import { PlaybookSetting } from './playbook-setting';
 import { TemperatureSetting } from './temperature-setting';
 import { NextStepSetting } from './next-step-setting';
@@ -560,6 +561,9 @@ export function AdvancedFeatures(props: AdvancedFeaturesProps) {
 
               {/* Rebuild phase 2: read the message, then one plan (Practice first). */}
               <UnderstandSetting />
+
+              {/* Sentences about the business that are not in its information. */}
+              <ClaimCheckSetting />
 
               {/* One question, the customer's script, no hello mid-chat. */}
               <StyleChecksSetting />

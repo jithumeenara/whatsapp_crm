@@ -833,6 +833,7 @@ async function runAutoReply(args: AutoReplyArgs): Promise<AutoReplyOutcome> {
     corrected: turn.groundingCaught,
     checks: turn.checks,
     plan: turn.plan,
+    claims: turn.claims,
   }).catch(() => null)
   const explain = (providerMessageId: string | undefined) =>
     void recordReplyMeta({ conversationId: args.conversationId, providerMessageId, meta: replyMeta })
