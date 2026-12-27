@@ -59,7 +59,7 @@ import { DEFAULT_REPLY_FORMAT, replyFormatBlock, replyFormatFor } from './reply-
 import { markdownToWhatsApp } from '@/lib/whatsapp/markdown-to-whatsapp'
 import { geminiCredentials, getProviderKeys } from './providers/registry'
 import { PRACTICE_GRACE_MS, practiceWithin, startPractice, type StoredPlan } from './turn-practice'
-import { changedSomething, noNewBreach, planBreaches, planCorrection, planNeedsPerson, planPromptBlock } from './turn-act'
+import { betterRewrite, changedSomething, noNewBreach, planBreaches, planCorrection, planNeedsPerson, planPromptBlock } from './turn-act'
 import { understandSettingsFor } from './turn-plan-store'
 import { checkClaims, claimCorrection, claimsGone, type StoredClaims } from './claim-check'
 import { claimCheckSettingsFor } from './claim-check-store'
@@ -1382,14 +1382,19 @@ export async function runCustomerTurn(args: {
     try {
       const second = await regenerateReply(planCorrection(planFound))
       const secondCheck = second.trim() ? checkReply(second) : null
-      if (
-        second.trim() &&
-        planBreaches(second, turnPlan, earlierReplies).length === 0 &&
-        (!secondCheck || secondCheck.ok) &&
-        (!args.memory || asksForKnown(second, args.memory).length === 0)
-      ) {
+      const fixed = second.trim()
+        ? planBreaches(second, turnPlan, earlierReplies).length === 0 || betterRewrite(second, reply, turnPlan, earlierReplies)
+        : false
+      const checkOk = !secondCheck || secondCheck.ok
+      const knownOk = !args.memory || asksForKnown(second, args.memory).length === 0
+      // Not undoing the style check's fix (another script, hello again).
+      const styleOk = !args.styleChecks || args.styleChecks === 'off' || !second.trim() || styleIssues(second, styleCtx).length <= styleIssues(reply, styleCtx).length
+      if (second.trim() && fixed && checkOk && knownOk && styleOk) {
         reply = second
         validation = secondCheck
+      } else {
+        // Why the first draft went out after all (no customer words).
+        console.log(`[turn-act] rewrite not kept (${planFound.join(',')}): empty=${!second.trim()} better=${fixed} check=${checkOk} asksKnown=${!knownOk} style=${styleOk} still=${second.trim() ? planBreaches(second, turnPlan, earlierReplies).join(',') || 'none' : '-'} account=${args.accountId}`)
       }
     } catch (err) {
       console.error('[customer-pipeline] plan retry failed:', err instanceof Error ? err.message : err)

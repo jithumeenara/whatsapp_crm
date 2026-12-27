@@ -22,6 +22,11 @@ import { anyOwner, loadAccountHours } from './ask-callback'
  *  "times already offered" and would skip the time buttons (review). */
 export const PROMISE_TITLE = 'Contact the customer — the assistant said a colleague will be in touch'
 
+/** A call back keeps a promise made now only if it is due in this window:
+ *  not one set for next week, nor one long overdue (owner, 2026-12-27). */
+const KEEPS_PROMISE_BEFORE_MS = 2 * 60 * 60_000
+const KEEPS_PROMISE_AFTER_MS = 24 * 60 * 60_000
+
 /** No working hours to read: due this long after the promise. */
 const FALLBACK_MINUTES = 60
 
@@ -51,11 +56,20 @@ export async function keepContactPromise(args: {
     return await prisma.$transaction(async (tx) => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`promise-follow-up:${args.accountId}:${contactId}`}))`
       const open = await tx.followUp.findFirst({
-        // An arranged call back (a time they named or tapped) keeps the
-        // promise already: no second, earlier one (review 2026-12-27).
+        // An arranged call back due soon (a time they named or tapped) keeps
+        // the promise already: no second, earlier one (review 2026-12-27).
         where: {
           account_id: args.accountId, contact_id: contactId, status: 'pending',
-          OR: [{ title: PROMISE_TITLE }, { title: { startsWith: 'Call back' } }],
+          OR: [
+            { title: PROMISE_TITLE },
+            {
+              title: { startsWith: 'Call back' },
+              due_at: { gte: new Date(now.getTime() - KEEPS_PROMISE_BEFORE_MS), lte: new Date(now.getTime() + KEEPS_PROMISE_AFTER_MS) },
+            },
+            // Arranged in this chat lately ("call me Tuesday"), whenever due:
+            // the row exists, so the tool really saved it (review).
+            { title: { startsWith: 'Call back' }, created_at: { gte: new Date(now.getTime() - KEEPS_PROMISE_AFTER_MS) } },
+          ],
         },
         select: { id: true },
       })

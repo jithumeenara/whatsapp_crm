@@ -125,16 +125,8 @@ const apologises = (text: string) => APOLOGY.test(text.replace(SYMPATHY, ' '))
  * earlierReplies: the assistant's own earlier replies in this chat.
  */
 export function planBreaches(reply: string, plan: StoredPlan, earlierReplies: readonly string[] = []): PlanBreach[] {
-  const q = questionCount(reply)
-  if (plan.action === 'close' && q > 0) return ['question_on_close']
-  if (q > 1) return ['too_many_questions']
-  if (plan.action === 'check_fit' && q === 0) return ['no_fit_question']
-  if (TEST_TALK.test(reply)) return ['mentions_test']
-  if (plan.action !== 'emergency' && apologises(reply) && earlierReplies.some(apologises)) return ['repeat_apology']
-  // Not on goodbye: a question there is its own breach (question_on_close).
-  if (plan.action !== 'emergency' && plan.action !== 'close' && promisesPerson(reply) && !NAMES_TIME.test(reply) && !TIME_ASK.test(lastQuestion(reply) ?? '')) return ['no_time_question']
-  if (plan.action !== 'emergency' && asksAgain(reply, earlierReplies.slice(-2))) return ['repeat_question']
-  return []
+  // The first breach only; allBreaches holds the one list of rules.
+  return [...allBreaches(reply, plan, earlierReplies)].slice(0, 1)
 }
 
 /** A promised call names its time already: "at 10:30 am", "10 മണിക്ക്". */
@@ -189,10 +181,37 @@ function asksAgain(reply: string, lastReplies: readonly string[]): boolean {
   })
 }
 
+/** Every breach, not only the first (planBreaches stops at the first). */
+function allBreaches(reply: string, plan: StoredPlan, earlierReplies: readonly string[]): Set<PlanBreach> {
+  const q = questionCount(reply)
+  const out = new Set<PlanBreach>()
+  if (plan.action === 'close' && q > 0) out.add('question_on_close')
+  if (q > 1) out.add('too_many_questions')
+  if (plan.action === 'check_fit' && q === 0) out.add('no_fit_question')
+  if (TEST_TALK.test(reply)) out.add('mentions_test')
+  if (plan.action !== 'emergency' && apologises(reply) && earlierReplies.some(apologises)) out.add('repeat_apology')
+  if (plan.action !== 'emergency' && plan.action !== 'close' && promisesPerson(reply) && !NAMES_TIME.test(reply) && !TIME_ASK.test(lastQuestion(reply) ?? '')) out.add('no_time_question')
+  if (plan.action !== 'emergency' && asksAgain(reply, earlierReplies.slice(-2))) out.add('repeat_question')
+  return out
+}
+
+/**
+ * The plan rewrite fixed at least one breach and added none (live test
+ * 2026-12-27: a better second draft was dropped because it was not
+ * perfect, and the worse first one went out). Same rule as the style check.
+ */
+export function betterRewrite(second: string, reply: string, plan: StoredPlan, earlierReplies: readonly string[] = []): boolean {
+  const before = allBreaches(reply, plan, earlierReplies)
+  const after = allBreaches(second, plan, earlierReplies)
+  return after.size < before.size && [...after].every((b) => before.has(b))
+}
+
 /** A rewrite (for an invented claim) adds no breach the reply did not have. */
 export function noNewBreach(second: string, reply: string, plan: StoredPlan, earlierReplies: readonly string[] = []): boolean {
-  const before = new Set(planBreaches(reply, plan, earlierReplies))
-  return planBreaches(second, plan, earlierReplies).every((b) => before.has(b))
+  // Every breach, not only the first (review: a kept draft with one breach
+  // let a second one through).
+  const before = allBreaches(reply, plan, earlierReplies)
+  return [...allBreaches(second, plan, earlierReplies)].every((b) => before.has(b))
 }
 
 /** Tools that only read. Anything else (booking, saving, scheduling, a tool

@@ -103,17 +103,49 @@ describe('keepContactPromise', () => {
 // Review 2026-12-27: the customer named a time this turn (schedule_callback
 // wrote "Call back — Mon 10:00"), then the reply said "our team will call\n// you at 10": a second, earlier call must not be added.
 describe('an arranged call back is enough', () => {
-  it('any open call back for the contact counts, not only the placeholder', async () => {
-    await keepContactPromise({ accountId: 'acc', conversationId: 'conv', customerMessage: 'x' })
+  // Owner OK 2026-12-27: only a call back near enough to keep "we will
+  // contact you soon" counts. Live test: a call back set for 1 Jan (and one
+  // two days overdue) stopped a new one, so the CT-price promise had nobody.
+  it('an open call back due soon counts, not only the placeholder', async () => {
+    const now = new Date('2026-12-27T11:27:00Z')
+    await keepContactPromise({ accountId: 'acc', conversationId: 'conv', customerMessage: 'x', now })
     expect(h.lookups[0]).toEqual({
       account_id: 'acc', contact_id: 'c1', status: 'pending',
-      OR: [{ title: PROMISE_TITLE }, { title: { startsWith: 'Call back' } }],
+      OR: [
+        { title: PROMISE_TITLE },
+        { title: { startsWith: 'Call back' }, due_at: { gte: new Date('2026-12-27T09:27:00Z'), lte: new Date('2026-12-28T11:27:00Z') } },
+        { title: { startsWith: 'Call back' }, created_at: { gte: new Date('2026-12-26T11:27:00Z') } },
+      ],
     })
+  })
+
+  it('a call back days away or long overdue does not keep a promise made now', async () => {
+    const now = new Date('2026-12-27T11:27:00Z')
+    await keepContactPromise({ accountId: 'acc', conversationId: 'conv', customerMessage: 'x', now })
+    const window = (h.lookups[0].OR as Array<{ due_at?: { gte: Date; lte: Date } }>)[1].due_at!
+    const jan1 = new Date('2027-01-01T04:30:00Z')
+    const dec25 = new Date('2026-12-25T04:30:00Z')
+    expect(jan1 > window.lte).toBe(true)
+    expect(dec25 < window.gte).toBe(true)
   })
 
   it('the placeholder is not itself a "Call back", so time buttons are still offered later', () => {
     // advance-offers.ts giveUp() skips asking when a "Call back…" row is open.
     expect(PROMISE_TITLE.startsWith('Call back')).toBe(false)
+  })
+})
+
+describe('a time arranged in this chat', () => {
+  // "Call me Tuesday at 10": schedule_callback wrote it, then this reply or
+  // the next said "our team will call you on Tuesday". Tuesday is past the
+  // 24-hour window, but the row was just made, so it keeps the promise.
+  // A schedule_callback that failed (a past time, a failed save) wrote no
+  // row, so the placeholder is still written (review 2026-12-27).
+  it('a call back created in the last day counts whenever it is due', async () => {
+    const now = new Date('2026-12-27T11:27:00Z')
+    await keepContactPromise({ accountId: 'acc', conversationId: 'conv', customerMessage: 'x', now })
+    const recent = (h.lookups[0].OR as Array<{ created_at?: { gte: Date } }>)[2].created_at!
+    expect(recent.gte).toEqual(new Date('2026-12-26T11:27:00Z'))
   })
 })
 
