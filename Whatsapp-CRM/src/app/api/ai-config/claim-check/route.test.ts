@@ -9,6 +9,7 @@ const h = vi.hoisted(() => ({
   audits: 0,
   column: true,
   ai: true as boolean,
+  key: 'secret-key' as string | null,
 }))
 
 vi.mock('@/lib/auth/account', () => ({
@@ -29,7 +30,9 @@ vi.mock('@/lib/ai/claim-check-store', () => ({
     return true
   },
 }))
-vi.mock('@/lib/db', () => ({ prisma: { aiConfig: { findUnique: async () => (h.ai ? { id: 'cfg' } : null) } } }))
+vi.mock('@/lib/db', () => ({ prisma: { aiConfig: { findUnique: async () => (h.ai ? { id: 'cfg', provider_keys: {} } : null) } } }))
+// Owner OK 2026-12-27: the view also says whether a Gemini key is set.
+vi.mock('@/lib/ai/providers/registry', () => ({ geminiCredentials: () => ({ apiKey: h.key, model: null }) }))
 
 import { GET, PUT } from './route'
 
@@ -40,6 +43,7 @@ beforeEach(() => {
   h.audits = 0
   h.column = true
   h.ai = true
+  h.key = 'secret-key'
 })
 
 describe('/api/ai-config/claim-check', () => {
@@ -62,7 +66,7 @@ describe('/api/ai-config/claim-check', () => {
     expect(res.status).toBe(200)
     expect(h.saved).toEqual([{ account: 'acc-1', mode: 'observe' }])
     expect(h.audits).toBe(1)
-    expect(await (await GET()).json()).toEqual({ mode: 'observe', ready: true })
+    expect(await (await GET()).json()).toEqual({ mode: 'observe', ready: true, gemini: true })
   })
 
   it('needs the AI assistant set up first', async () => {
@@ -84,6 +88,15 @@ describe('On', () => {
     expect(res.status).toBe(200)
     expect(h.saved).toEqual([{ account: 'acc-1', mode: 'act' }])
     expect(h.audits).toBe(1)
-    expect(await (await GET()).json()).toEqual({ mode: 'act', ready: true })
+    expect(await (await GET()).json()).toEqual({ mode: 'act', ready: true, gemini: true })
+  })
+})
+
+describe('Gemini key', () => {
+  it('says when there is none, and never sends the key itself', async () => {
+    h.key = null
+    expect(await (await GET()).json()).toEqual({ mode: 'off', ready: true, gemini: false })
+    h.key = 'secret-key'
+    expect(JSON.stringify(await (await GET()).json())).not.toContain('secret-key')
   })
 })

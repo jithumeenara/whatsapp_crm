@@ -15,7 +15,7 @@ import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { apiFetch, errorText } from '@/lib/api-fetch';
 
 type Mode = 'off' | 'observe' | 'act';
-type State = { mode: Mode; ready: boolean };
+type State = { mode: Mode; ready: boolean; gemini?: boolean };
 
 const OPTIONS: Array<{ value: Mode; label: string; hint: string }> = [
   { value: 'off', label: 'Off', hint: 'Replies work as they do today.' },
@@ -96,6 +96,9 @@ export function ClaimCheckSetting() {
             Before a reply goes, the AI checks what it says about your business against your own information, and finds anything that is not there, such as a service you never mentioned. Try it in Practice for a week before it changes any reply.
           </p>
           {!state.ready && <p className="mt-1 text-[11.5px] text-amber-700">Set up the AI assistant first.</p>}
+          {state.ready && state.gemini === false && (
+            <p className="mt-1 text-[11.5px] text-amber-700">Needs a Gemini API key — connect Gemini in AI settings first, or this check will not run.</p>
+          )}
           <RadioGroup
             aria-labelledby="claim-check-setting-label"
             value={value}

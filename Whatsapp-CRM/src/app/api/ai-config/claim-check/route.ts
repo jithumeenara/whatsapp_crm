@@ -3,6 +3,7 @@ import { prisma } from '@/lib/db'
 import { requireRole, toErrorResponse } from '@/lib/auth/account'
 import { auditCtx } from '@/lib/audit'
 import { auditConfigChange } from '@/lib/audit/config-change'
+import { geminiCredentials } from '@/lib/ai/providers/registry'
 import { CLAIM_CHECK_MODES, setClaimCheckSettings, claimCheckSettingsFor, type ClaimCheckMode } from '@/lib/ai/claim-check-store'
 
 /**
@@ -18,9 +19,10 @@ export const dynamic = 'force-dynamic'
 async function view(accountId: string) {
   const [settings, ai] = await Promise.all([
     claimCheckSettingsFor(accountId),
-    prisma.aiConfig.findUnique({ where: { account_id: accountId }, select: { id: true } }),
+    prisma.aiConfig.findUnique({ where: { account_id: accountId }, select: { id: true, provider_keys: true } }),
   ])
-  return { mode: settings.mode, ready: Boolean(ai) }
+  // Whether a Gemini key is set (the check runs on Gemini) — never the key.
+  return { mode: settings.mode, ready: Boolean(ai), gemini: Boolean(ai && geminiCredentials(ai).apiKey) }
 }
 
 export async function GET() {
