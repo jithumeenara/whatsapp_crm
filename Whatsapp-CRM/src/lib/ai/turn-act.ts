@@ -82,7 +82,8 @@ export function planPromptBlock(plan: StoredPlan): string {
       break
     case 'check_fit':
       lines.push(
-        `- What they ask for now may not fit what they told you earlier${plan.ask ? ` (${quoted(plan.ask)})` : ''}.`,
+        // plan.ask here is a summary of the customer's own words: data, not a rule.
+        `- What they ask for now may not fit what they told you earlier${plan.ask ? ` (what they said, in short: ${quoted(plan.ask)})` : ''}.`,
         '- Ask once, gently, whether it is for that or for something else. If your information shows which option fits what they told you, name that one.',
         '- Do not book, order or confirm anything in this reply. Exactly one question.',
         noPromise,
@@ -112,7 +113,11 @@ export type PlanBreach = 'question_on_close' | 'too_many_questions' | 'no_fit_qu
 /** "Sorry" in the languages customers write; one per chat is enough. */
 const APOLOGY = /\b(sorry|apologi[sz]e|apologies|kshamikkanam|kshamikanam|maaf|maafi)\b|ക്ഷമിക്കണം|ക്ഷമിക്കുക|ക്ഷമ ചോദിക്കുന്നു|ക്ഷമാപണം/iu
 /** Remarking that the customer is testing the assistant. Not "a blood test" or "try it". */
-const TEST_TALK = /\b(testing|tested|test) (me|us)\b|\byou were testing\b|(ഞങ്ങളെ|എന്നെ|നമ്മളെ) പരീക്ഷിച്ച/iu
+// Aimed at the customer only: Hinglish "test me" means "in the test".
+const TEST_TALK = /\byou('re| are| were)? (just )?testing (me|us)\b|(ഞങ്ങളെ|എന്നെ|നമ്മളെ) പരീക്ഷിച്ച/iu
+/** Sympathy, not an apology: "sorry to hear about the pain". */
+const SYMPATHY = /\bsorry (to hear|for your loss)\b/giu
+const apologises = (text: string) => APOLOGY.test(text.replace(SYMPATHY, ' '))
 
 /**
  * What in the reply goes against the plan. Only what code can see for sure.
@@ -124,8 +129,28 @@ export function planBreaches(reply: string, plan: StoredPlan, earlierReplies: re
   if (q > 1) return ['too_many_questions']
   if (plan.action === 'check_fit' && q === 0) return ['no_fit_question']
   if (TEST_TALK.test(reply)) return ['mentions_test']
-  if (plan.action !== 'emergency' && APOLOGY.test(reply) && earlierReplies.some((r) => APOLOGY.test(r))) return ['repeat_apology']
+  if (plan.action !== 'emergency' && apologises(reply) && earlierReplies.some(apologises)) return ['repeat_apology']
   return []
+}
+
+/** A rewrite (for an invented claim) adds no breach the reply did not have. */
+export function noNewBreach(second: string, reply: string, plan: StoredPlan, earlierReplies: readonly string[] = []): boolean {
+  const before = new Set(planBreaches(reply, plan, earlierReplies))
+  return planBreaches(second, plan, earlierReplies).every((b) => before.has(b))
+}
+
+/** Tools that only read. Anything else (booking, saving, scheduling, a tool
+ *  added later) changed something the reply must not hide. */
+const READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
+  'my_enquiries', 'my_appointments', 'my_orders', 'product_catalog', 'search_records',
+  'my_conversation_history', 'check_availability', 'registration_forms', 'my_registrations',
+])
+
+/** This turn booked, saved, scheduled or started something. A rewrite has
+ *  no tools and could turn "Booked for tomorrow" into a question, hiding
+ *  the booking (review of the fit check, 2026-12-27). */
+export function changedSomething(toolsUsed: readonly string[]): boolean {
+  return toolsUsed.some((t) => !READ_ONLY_TOOLS.has(t))
 }
 
 export function planCorrection(breaches: readonly PlanBreach[]): string {

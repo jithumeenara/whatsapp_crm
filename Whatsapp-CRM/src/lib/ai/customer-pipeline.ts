@@ -59,7 +59,7 @@ import { DEFAULT_REPLY_FORMAT, replyFormatBlock, replyFormatFor } from './reply-
 import { markdownToWhatsApp } from '@/lib/whatsapp/markdown-to-whatsapp'
 import { geminiCredentials, getProviderKeys } from './providers/registry'
 import { PRACTICE_GRACE_MS, practiceWithin, startPractice, type StoredPlan } from './turn-practice'
-import { planBreaches, planCorrection, planNeedsPerson, planPromptBlock } from './turn-act'
+import { changedSomething, noNewBreach, planBreaches, planCorrection, planNeedsPerson, planPromptBlock } from './turn-act'
 import { understandSettingsFor } from './turn-plan-store'
 import { checkClaims, claimCorrection, claimsGone, type StoredClaims } from './claim-check'
 import { claimCheckSettingsFor } from './claim-check-store'
@@ -1371,8 +1371,11 @@ export async function runCustomerTurn(args: {
   // is written once more; the second is kept only if it keeps the plan and
   // passes every other check.
   // The assistant's own earlier replies: one apology per chat (turn-act.ts).
-  const earlierReplies = history.filter((t) => t.role === 'model').map((t) => t.text)
-  const planFound = turnPlan && reply && !generated.handedToChatbot && groundingCaught.length === 0 ? planBreaches(reply, turnPlan, earlierReplies) : []
+  // Only the assistant's: a colleague's or a chatbot flow's "sorry" is theirs.
+  const earlierReplies = history.filter((t) => t.role === 'model' && (t as HistoryTurn).byAssistant).map((t) => t.text)
+  // Not after a booking, a save or a call-back was made this turn: the
+  // rewrite has no tools and could hide it behind a question.
+  const planFound = turnPlan && reply && !generated.handedToChatbot && groundingCaught.length === 0 && !changedSomething(generated.toolsUsed) ? planBreaches(reply, turnPlan, earlierReplies) : []
   if (turnPlan && planFound.length > 0) {
     const planStartedAt = Date.now()
     try {
@@ -1425,7 +1428,7 @@ export async function runCustomerTurn(args: {
             second.trim() &&
             claimsGone(second, found.sentences) &&
             (!secondCheck || secondCheck.ok) &&
-            (!turnPlan || planBreaches(second, turnPlan, earlierReplies).length === 0) &&
+            (!turnPlan || noNewBreach(second, reply, turnPlan, earlierReplies)) &&
             (!args.memory || asksForKnown(second, args.memory).length === 0)
           ) {
             reply = second

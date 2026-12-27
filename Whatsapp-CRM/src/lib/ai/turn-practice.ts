@@ -7,8 +7,9 @@
  *
  * Runs only on a live chat, with the switch on (turn-plan-store.ts) and a
  * Gemini key. Never throws; a failed reading is kept as "not understood".
- * Customer words kept: only the short "want" (120 characters), which staff
- * can see in the chat anyway; it never goes into another prompt.
+ * Customer words kept: the short "want" and, for a fit check, "ask" (120
+ * characters each), which staff can see in the chat anyway. "ask" also goes
+ * into this reply's plan block, marked as the customer's words.
  */
 
 import { loadSearchableTables } from './table-search-store'
@@ -49,7 +50,7 @@ export async function startPractice(args: {
   geminiApiKey: () => string | null
   /** A live chat (auto-reply or a chatbot step), not a draft, test or eval. */
   live: boolean
-  history: ReadonlyArray<{ role: 'user' | 'model'; text: string }>
+  history: ReadonlyArray<{ role: 'user' | 'model'; text: string; checkedFit?: boolean }>
   customerMessage: string
   awaitingHuman: boolean
   nextStep: NextStep | null
@@ -81,7 +82,7 @@ export async function startPractice(args: {
     const u = read.ok ? read.understanding : null
     // The code's emergency check already ran before this turn could reach
     // here: a message it caught never gets a reply, so it is false here.
-    const plan = decideReply(u, { emergencyByCode: false, awaitingHuman: args.awaitingHuman, nextStep: args.nextStep, firstSteps })
+    const plan = decideReply(u, { emergencyByCode: false, awaitingHuman: args.awaitingHuman, nextStep: args.nextStep, firstSteps, fitChecked: args.history.some((t) => t.checkedFit === true) })
     console.log(`[turn-plan] practice · ${planLogLine(u, plan)} · ${read.latencyMs}ms`)
     return {
       mode: 'observe',

@@ -119,9 +119,72 @@ describe('wiring', () => {
   it('every plan check in the pipeline sees the earlier replies', async () => {
     const { readFileSync } = await import('node:fs')
     const src = readFileSync(new URL('./customer-pipeline.ts', import.meta.url), 'utf8')
-    const calls = src.match(/planBreaches\([^)]*\)/g) ?? []
+    // The plan check and its retry use planBreaches; the claim rewrite uses noNewBreach.
+    const calls = [...(src.match(/planBreaches\([^)]*\)/g) ?? []), ...(src.match(/noNewBreach\([^)]*\)/g) ?? [])]
     expect(calls.length).toBeGreaterThanOrEqual(3)
     for (const c of calls) expect(c, c).toContain('earlierReplies')
-    expect(src).toMatch(/earlierReplies = history\.filter\(\(t\) => t\.role === 'model'\)/)
+  })
+})
+
+describe('review fixes', () => {
+  it('HIGH: a turn that already booked, saved or scheduled is never rewritten into a question', async () => {
+    const { changedSomething } = await import('./turn-act')
+    expect(changedSomething(['book_appointment'])).toBe(true)
+    expect(changedSomething(['search_records', 'submit_registration'])).toBe(true)
+    expect(changedSomething(['some_new_tool'])).toBe(true) // unknown counts as a change, to be safe
+    expect(changedSomething(['search_records', 'check_availability', 'my_appointments'])).toBe(false)
+    expect(changedSomething([])).toBe(false)
+  })
+
+  it('HIGH: the pipeline skips the plan rewrite when something was changed', async () => {
+    const { readFileSync } = await import('node:fs')
+    const src = readFileSync(new URL('./customer-pipeline.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
+    expect(src).toMatch(/const planFound =[^\n]*!changedSomething\(generated\.toolsUsed\)/)
+  })
+
+  it('MEDIUM: once a check was asked with On, it is not asked again in this chat', () => {
+    const u = read({ doesntFit: true, fitNote: 'n' })
+    expect(decideReply(u, { ...ctx, fitChecked: true }).action).not.toBe('check_fit')
+  })
+
+  it('MEDIUM: history marks the reply that asked the check (On only)', async () => {
+    const { historyTurns } = await import('./history')
+    const meta = (mode: string) => ({ plan: { mode, understood: true, action: 'check_fit', rule: 'doesnt_fit' } })
+    const turns = historyTurns([
+      { sender_type: 'customer', content_text: 'book neurology' },
+      { sender_type: 'bot', bot_source: 'ai_auto_reply', content_text: 'Is it for the wound?', ai_meta: meta('act') },
+      { sender_type: 'bot', bot_source: 'ai_auto_reply', content_text: 'Practice only', ai_meta: meta('observe') },
+    ])
+    expect(turns[1]).toMatchObject({ checkedFit: true })
+    expect(turns[2]).not.toHaveProperty('checkedFit')
+    expect(turns[0]).not.toHaveProperty('checkedFit')
+  })
+
+  it('MEDIUM: Hinglish "test me" (= in the test) and ordinary test talk are not remarks about testing', () => {
+    const plan = stored({})
+    for (const t of ['Aapke blood test me sugar high hai', 'Test me kitna time lagega?', 'Testing me 2 din lagte hain', 'You can test us with a free trial', 'The lab tested us last week']) {
+      expect(planBreaches(t, plan), t).not.toContain('mentions_test')
+    }
+    expect(planBreaches('You are testing us, I see.', plan)).toEqual(['mentions_test'])
+  })
+
+  it('MEDIUM: a claim rewrite is kept when it adds no new plan breach', async () => {
+    const { readFileSync } = await import('node:fs')
+    const src = readFileSync(new URL('./customer-pipeline.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
+    expect(src).toMatch(/noNewBreach\(second, reply, turnPlan, earlierReplies\)/)
+    const { noNewBreach } = await import('./turn-act')
+    const plan = stored({})
+    expect(noNewBreach('Sorry, it is at 9.', 'Sorry, it is at 9 and parking is free.', plan, ['Sorry for the wait.'])).toBe(true)
+    expect(noNewBreach('Is it 9? Or 10?', 'It is at 9.', plan, [])).toBe(false)
+  })
+
+  it('LOW: only the assistant\'s own earlier replies count for the one apology', async () => {
+    const { readFileSync } = await import('node:fs')
+    const src = readFileSync(new URL('./customer-pipeline.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
+    expect(src).toMatch(/earlierReplies = history\.filter\(\(t\) => t\.role === 'model' && \(t as HistoryTurn\)\.byAssistant\)/)
+  })
+
+  it('LOW: sympathy is not an apology', () => {
+    expect(planBreaches('I am sorry to hear about the pain. General OP is at 9.', stored({}), ['Sorry for the wait.'])).toEqual([])
   })
 })

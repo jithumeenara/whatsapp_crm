@@ -20,6 +20,8 @@ export interface HistoryTurn {
   text: string
   /** Written by the assistant, not by the customer or a person. */
   byAssistant?: boolean
+  /** This reply asked the "does it fit what you said?" check, with On (turn-decide.ts). */
+  checkedFit?: boolean
 }
 
 export interface HistoryRow {
@@ -131,7 +133,9 @@ export function historyTurns(rows: readonly HistoryRow[]): HistoryTurn[] {
     // designation?" for its own question, read the customer's answer as
     // a registration step, and asked for a month nobody had mentioned.
     if (row.sender_type === 'agent') text = `${TEAM_MEMBER_MARKER} ${text}`
-    out.push({ role: row.sender_type === 'customer' ? 'user' : 'model', text, ...(byAssistant ? { byAssistant: true } : {}) })
+    const plan = byAssistant ? (row.ai_meta as { plan?: { mode?: unknown; action?: unknown } } | null)?.plan : undefined
+    const checkedFit = plan?.mode === 'act' && plan.action === 'check_fit'
+    out.push({ role: row.sender_type === 'customer' ? 'user' : 'model', text, ...(byAssistant ? { byAssistant: true } : {}), ...(checkedFit ? { checkedFit: true } : {}) })
   }
   return out
 }

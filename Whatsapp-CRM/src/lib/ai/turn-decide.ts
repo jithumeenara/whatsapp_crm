@@ -49,6 +49,8 @@ export interface DecideContext {
   nextStep: NextStep | null
   /** The playbook's first-step rows, in the order understand was shown them. */
   firstSteps?: readonly FirstStep[]
+  /** A fit check was already asked in this chat (with On): never twice. */
+  fitChecked?: boolean
 }
 
 export function decideReply(u: Understanding | null, ctx: DecideContext): ReplyPlan {
@@ -63,7 +65,7 @@ export function decideReply(u: Understanding | null, ctx: DecideContext): ReplyP
   if (u.intent === 'thanks_or_bye') return plan('close', 'thanks_or_bye')
   // They ask for something that does not fit what they said before (a
   // nerve doctor for a diabetic wound): check once before going ahead.
-  if (u.doesntFit) return plan('check_fit', 'doesnt_fit', { ask: u.fitNote || null })
+  if (u.doesntFit && !ctx.fitChecked) return plan('check_fit', 'doesnt_fit', { ask: u.fitNote || null })
 
   // 7. A playbook row matched and they did not ask past it: start where
   //    this business starts (headache → general OP, not a specialist).
