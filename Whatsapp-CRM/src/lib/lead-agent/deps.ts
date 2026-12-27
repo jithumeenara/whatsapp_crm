@@ -26,6 +26,7 @@ import { followUpGuardFacts } from './limits'
 import { looksLikeQuestion } from './decisions/text'
 import { AGENT_CHANNELS, channelLabel, hasReplyWindow, NO_TEMPLATE_REASON, normalizeChannel, outsideWindowReason, TEMPLATE_WHATSAPP_ONLY_REASON, type AgentChannel } from './channels'
 import { DOUBT_TEXT, leadRouting, routeDoubt, type AssignMethod } from './routing'
+import { chooseBestCloser } from './best-closer'
 import type { AgentSettings } from './store'
 import type { AgentAlertRequest, RunDeps, TemplateChoice } from './run'
 import type { LeadFacts } from './plan'
@@ -384,10 +385,12 @@ export async function buildDeps(args: {
       // "Ask the owner when stuck": when the router would only be guessing, ask a person instead of assigning.
       const asked = await askWhoShouldTake(routing)
       if (asked) return asked
-      const choice = await chooseAssignee({
-        accountId, method: routing.method, scope: 'lead-agent',
-        ...(routing.userId ? { userId: routing.userId } : {}),
-      })
+      const choice = routing.method === 'best_closer'
+        ? await chooseBestCloser({ accountId, source: lead.source ?? null, now, scope: 'lead-agent' })
+        : await chooseAssignee({
+            accountId, method: routing.method, scope: 'lead-agent',
+            ...(routing.userId ? { userId: routing.userId } : {}),
+          })
       if (!choice.userId) return null
       // keepUpdatedAt: the agent's own claim must not make a stale lead look worked.
       const ok = await claimIfUnassigned({ accountId, leadId: lead.id, userId: choice.userId, how: 'by the Lead AI agent', keepUpdatedAt: true })

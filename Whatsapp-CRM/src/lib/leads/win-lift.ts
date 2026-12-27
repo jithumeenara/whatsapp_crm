@@ -55,7 +55,8 @@ const SOURCE_LABELS: Record<string, string> = {
   lead_ad: 'Leads from lead forms', google_sheet: 'Leads from Google Sheets', api: 'Leads from the API',
 }
 
-function sourceLabel(source: string): string {
+/** "Leads from Instagram", "Leads added by hand", ... for any source. */
+export function sourceLabel(source: string): string {
   const known = SOURCE_LABELS[source.toLowerCase()]
   if (known) return known
   const plain = cleanLine(maskPhones(source.replace(/[_-]+/g, ' ')), 30)

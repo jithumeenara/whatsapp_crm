@@ -35,10 +35,11 @@ interface Payload {
 
 const MODES: Array<Exclude<AgentMode, 'off'>> = ['suggest', 'assist', 'autopilot']
 
-type AssignMethod = 'round_robin' | 'least_busy' | 'specific' | 'pool'
+type AssignMethod = 'round_robin' | 'least_busy' | 'best_closer' | 'specific' | 'pool'
 const ASSIGN_OPTIONS: Array<{ value: AssignMethod; label: string; hint: string }> = [
   { value: 'round_robin', label: 'Round robin', hint: 'The team takes turns, among people who are signed in and on shift.' },
   { value: 'least_busy', label: 'Least busy', hint: 'The person with the fewest open chats.' },
+  { value: 'best_closer', label: 'Best closer', hint: 'Whoever has the best win rate on leads from the same source, among people signed in and on shift. Nobody gets far more open leads than the rest; with no history yet, the team takes turns.' },
   { value: 'specific', label: 'One person', hint: 'Every new lead goes to the person you pick.' },
   { value: 'pool', label: 'Leave in the pool', hint: 'The agent assigns nobody; your team claims leads from the pool.' },
 ]

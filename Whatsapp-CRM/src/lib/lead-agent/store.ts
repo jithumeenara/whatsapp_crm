@@ -13,7 +13,7 @@ export interface AgentSettings {
   dailyCap: number
   template: string | null
   templateLanguage: string | null
-  /** Who gets new leads: round_robin | least_busy | specific | pool (see routing.ts). */
+  /** Who gets new leads: round_robin | least_busy | best_closer | specific | pool (see routing.ts). */
   assignMethod: string
   assignUserId: string | null
   /** "Ask the owner when stuck" (migration 218). Absent = off. */

@@ -5,6 +5,7 @@
  *
  *   round_robin  the team takes turns (the default)
  *   least_busy   the person with the fewest open chats
+ *   best_closer  the person who wins most leads like this one (best-closer.ts)
  *   specific     one person, when they are an active member of THIS workspace;
  *                otherwise round robin
  *   pool         the agent assigns nobody: the lead stays in the pool
@@ -15,7 +16,7 @@
  */
 import { prisma } from '@/lib/db'
 
-export const ASSIGN_METHODS = ['round_robin', 'least_busy', 'specific', 'pool'] as const
+export const ASSIGN_METHODS = ['round_robin', 'least_busy', 'best_closer', 'specific', 'pool'] as const
 export type AssignMethod = (typeof ASSIGN_METHODS)[number]
 
 export interface AgentRouting {
@@ -75,7 +76,8 @@ export interface RouteAgent {
  *  - nobody eligible;
  *  - "one person" is chosen but is offline or off shift;
  *  - "least busy" and two or more eligible people share the lowest load (a tie, with at least one open chat each).
- * Round robin takes turns by design, so it is never in doubt while somebody is eligible.
+ * Round robin takes turns by design, so it is never in doubt while somebody is eligible; best closer takes turns
+ * when nobody stands out, so it too is only in doubt when nobody is available.
  */
 export function routeDoubt(method: AssignMethod, namedUserId: string | undefined, agents: RouteAgent[]): RouteDoubt | null {
   if (method === 'pool') return null

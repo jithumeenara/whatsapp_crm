@@ -105,7 +105,7 @@ export async function PATCH(req: NextRequest) {
     if (body.assign_method !== undefined || body.assign_user_id !== undefined) {
       const method = body.assign_method !== undefined ? body.assign_method : normalizeAssignMethod(before.assignMethod)
       if (typeof method !== 'string' || !(ASSIGN_METHODS as readonly string[]).includes(method)) {
-        return NextResponse.json({ error: 'Choose Round robin, Least busy, One person or Leave in the pool.' }, { status: 400 })
+        return NextResponse.json({ error: 'Choose Round robin, Least busy, Best closer, One person or Leave in the pool.' }, { status: 400 })
       }
       data.assign_method = method
       if (method === 'specific') {

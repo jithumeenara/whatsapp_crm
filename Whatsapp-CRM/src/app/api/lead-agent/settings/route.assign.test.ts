@@ -52,6 +52,11 @@ describe('who gets new leads — settings route', () => {
     const j = await (await GET()).json()
     expect(j).toMatchObject({ assign_method: 'round_robin', assign_user_id: null })
   })
+  it('Best closer saves, with no person stored', async () => {
+    h.stored = { assignMethod: 'specific', assignUserId: PERSON }
+    expect((await patch({ assign_method: 'best_closer', assign_user_id: PERSON })).status).toBe(200)
+    expect(created()).toMatchObject({ account_id: 'acc', assign_method: 'best_closer', assign_user_id: null })
+  })
   it('each allowed method saves, and the audit entry carries the change', async () => {
     for (const m of ['round_robin', 'least_busy', 'pool']) {
       h.upserts = []; h.audits = []
