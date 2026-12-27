@@ -605,6 +605,8 @@ export async function buildDeps(args: {
         select: { id: true, payload: true },
       })
       const p = (row?.payload ?? {}) as Record<string, unknown>
+      // Step 7a: a win-back message is never Autopilot's to send.
+      if (typeof p.win_back_offer_id === 'string') return null
       if (!row || (p.held !== 'outside_hours' && p.held !== 'customer_hour' && p.held !== 'customer_night') || typeof p.text !== 'string') return null
       return { id: row.id, payload: p }
     },

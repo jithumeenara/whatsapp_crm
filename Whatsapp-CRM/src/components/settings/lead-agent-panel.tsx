@@ -19,6 +19,7 @@ import { TrainAgentSection } from '@/components/ai-agents/train-agent-section'
 import { AgentAlertsBlock } from '@/components/ai-agents/agent-alerts-block'
 import { LeadDecisionsTab } from './lead-decisions-tab'
 import { LeadAgentPractice } from './lead-agent-practice'
+import { LeadAgentOffers } from './lead-agent-offers'
 import { MODE_COPY, RECOMMENDED_MODE, MAX_DAILY_CAP, type AgentMode } from '@/lib/lead-agent/modes'
 
 interface Payload {
@@ -174,6 +175,7 @@ export function LeadAgentPanel() {
                 <TabsTrigger value="train" className="px-3">Train your agent</TabsTrigger>
                 <TabsTrigger value="alerts" className="px-3">Alerts</TabsTrigger>
                 <TabsTrigger value="decisions" className="px-3">Decisions when stuck</TabsTrigger>
+                <TabsTrigger value="winback" className="px-3">Win back</TabsTrigger>
                 <TabsTrigger value="practice" className="px-3">Practice report</TabsTrigger>
               </TabsList>
             </div>
@@ -304,6 +306,11 @@ export function LeadAgentPanel() {
 
             <TabsContent value="decisions" keepMounted className="pt-3">
               <LeadDecisionsTab canEdit={canEdit} agentOn={on} />
+            </TabsContent>
+
+            {/* Not kept mounted: the offers are read when the tab is opened. */}
+            <TabsContent value="winback" className="pt-3">
+              <LeadAgentOffers canEdit={canEdit} agentOn={on} />
             </TabsContent>
 
             {/* Not kept mounted: the report is read when the tab is opened. */}

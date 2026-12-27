@@ -12,6 +12,9 @@ import { normalizeMode } from './modes'
 import { chatBelongsToSomeoneElse } from './scope'
 import { channelLabel, needsCustomerStart, normalizeChannel } from './channels'
 import { NO_EMAIL_REASON } from './limits'
+import { OFFER_ENDED_REASON } from './win-back'
+
+const OFFER_ENDED_TEXT = 'This offer has ended, so the message was not sent.'
 
 export const MAX_APPROVED_TEXT = 1000
 
@@ -67,20 +70,45 @@ export async function approveDraft(accountId: string, actionId: string, who: Who
   }
   if (!text) throw new DecideError('The message is empty.', 400)
   if (text.length > MAX_APPROVED_TEXT) throw new DecideError(`The message is too long (limit ${MAX_APPROVED_TEXT} characters).`, 400)
-
+  const offerId = (action.payload as { win_back_offer_id?: unknown } | null)?.win_back_offer_id
   // Claim before sending: the second click finds nothing to claim.
   const claim = await prisma.leadAgentAction.updateMany({
     where: { id: action.id, account_id: accountId, status: 'draft' },
     data: { status: 'approved', decided_by: who.userId, decided_at: new Date() },
   })
-  if (claim.count === 0) throw new DecideError('Somebody already decided on this draft.', 409)
+  if (claim.count === 0) {
+    // A win-back cleared because its offer ended says so, not that somebody decided.
+    if (typeof offerId === 'string') {
+      const now = await prisma.leadAgentAction.findFirst({ where: { id: action.id, account_id: accountId }, select: { status: true, reason: true } })
+      if (now?.status === 'skipped' && now.reason === OFFER_ENDED_REASON) throw new DecideError(OFFER_ENDED_TEXT, 409)
+    }
+    throw new DecideError('Somebody already decided on this draft.', 409)
+  }
 
-  const revert = (why: string) =>
-    prisma.leadAgentAction.updateMany({ where: { id: action.id, account_id: accountId, status: 'approved' }, data: { status: 'draft', decided_by: null, decided_at: null, reason: why.slice(0, 600) } })
+  /** Step 7a: has this win-back's offer ended (its date, the owner, or gone)? */
+  const offerEnded = async (): Promise<boolean> => {
+    if (typeof offerId !== 'string') return false
+    const offer = await prisma.leadAgentOffer.findFirst({ where: { id: offerId, account_id: accountId }, select: { status: true, ends_at: true } })
+    return !offer || offer.status !== 'active' || offer.ends_at.getTime() <= Date.now()
+  }
+  const skipEnded = () =>
+    prisma.leadAgentAction.updateMany({ where: { id: action.id, account_id: accountId, status: 'approved' }, data: { status: 'skipped', reason: OFFER_ENDED_REASON, decided_by: null, decided_at: null } })
+  // Nothing went out: a draft again, to approve later. A win-back whose offer ended meanwhile is closed instead,
+  // so it never sits in the card after its offer.
+  const revert = async (why: string) => {
+    if (await offerEnded().catch(() => false)) return skipEnded()
+    return prisma.leadAgentAction.updateMany({ where: { id: action.id, account_id: accountId, status: 'approved' }, data: { status: 'draft', decided_by: null, decided_at: null, reason: why.slice(0, 600) } })
+  }
 
   let deps: Awaited<ReturnType<typeof context>>['deps']
   let kind: 'text' | 'template'
   try {
+    // Step 7a: checked after the claim (an offer ended a moment ago cannot slip one out) and inside the try,
+    // so a failed read reverts the draft instead of leaving it approved.
+    if (await offerEnded()) {
+      await skipEnded()
+      throw new DecideError(OFFER_ENDED_TEXT, 409)
+    }
     // The chat the draft was written for — never "whatever chat is newest now". Drafts from before channels were
     // recorded are WhatsApp drafts.
     const c = await context(accountId, lead, who.userId, {

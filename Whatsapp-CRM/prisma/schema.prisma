@@ -4849,6 +4849,27 @@ model LeadAgentAction {
   @@map("lead_agent_actions")
 }
 
+/// Lead AI step 7a (migration 247): an offer that wins back leads lost for the reasons it answers.
+/// The win-back drafts are lead_agent_actions rows with payload.win_back_offer_id; each needs a person to approve it.
+model LeadAgentOffer {
+  id                String    @id @default(uuid()) @db.Uuid
+  account_id        String    @db.Uuid
+  offer_text        String
+  reasons           String[]  @default([])
+  template          String?
+  template_language String?
+  ends_at           DateTime  @db.Timestamptz(6)
+  status            String    @default("active")
+  created_by        String?   @db.Uuid
+  ended_by          String?   @db.Uuid
+  ended_at          DateTime? @db.Timestamptz(6)
+  created_at        DateTime  @default(now()) @db.Timestamptz(6)
+  updated_at        DateTime  @default(now()) @updatedAt @db.Timestamptz(6)
+
+  @@index([account_id, status, ends_at], map: "lead_agent_offers_account_status")
+  @@map("lead_agent_offers")
+}
+
 /// What a business tells an AI agent about itself (migration 217): layer 2 of
 /// the three-layer instructions, shared by every agent and keyed by agent_key.
 /// Alerts for the agent (off by default) live on the same row.

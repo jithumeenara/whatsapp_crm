@@ -15,6 +15,7 @@
  * planning a follow-up are internal and go on at any hour.
  */
 import { Prisma } from '@prisma/client'
+import { winBackRound } from './win-back'
 import { prisma } from '@/lib/db'
 import { withJobAudit } from '@/lib/audit/actors'
 import { businessTimezone } from '@/lib/ai/human-date'
@@ -144,6 +145,11 @@ export async function sweepAccount(accountId: string, now: Date, started = Date.
   if (Date.now() - started <= RUN_BUDGET_MS) {
     const r = await scanStaffPromises({ accountId, mode, now, tz })
     actions += r.made + r.suggested
+  }
+
+  // Step 7a: an offer for leads lost for the reasons it answers. Drafts only: a person approves each one.
+  if (Date.now() - started <= RUN_BUDGET_MS) {
+    actions += await winBackRound({ accountId, settings, mode, now, tz, timeLeft: () => Date.now() - started <= RUN_BUDGET_MS })
   }
 
   // "Ask the owner when stuck": new chats that may be leads (one cheap AI call each, once per chat, ever).

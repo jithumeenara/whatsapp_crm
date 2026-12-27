@@ -367,6 +367,8 @@ export async function runLead(mode: AgentMode, facts: LeadFacts, d: RunDeps): Pr
 
   /** Autopilot: send a staged draft if every limit passes, claiming it first so a staff Approve cannot also send it. */
   async function deliver(draftId: string, why: string, payload: Record<string, unknown>): Promise<void> {
+    // Step 7a: a win-back message always waits for a person, in every mode.
+    if (typeof payload.win_back_offer_id === 'string') return
     const text = typeof payload.text === 'string' ? payload.text : ''
     const kind: 'text' | 'template' = payload.kind === 'template' ? 'template' : 'text'
     const tpl: TemplateSend | undefined = kind === 'template' && typeof payload.template === 'string'

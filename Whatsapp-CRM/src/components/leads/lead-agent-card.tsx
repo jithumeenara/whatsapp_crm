@@ -27,6 +27,8 @@ export interface AgentItem {
   template: string | null
   /** Step 6c: written in the style of replies that won this many sales here. */
   style_won?: number | null
+  /** Step 7a: a win-back for a lost lead; the reason it was lost for (may be empty). */
+  win_back?: string | null
   created_at: string
 }
 
@@ -39,6 +41,12 @@ const STEP_TEXT: Record<string, string> = {
 }
 const ACTION_TEXT: Record<string, string> = {
   qualify: 'Rated', assign: 'Assigned', follow_up: 'Follow-up set', nudge: 'Owner nudged', draft_message: 'Message drafted', send_message: 'Message sent', next_action: 'Recommended',
+}
+
+/** A past item's label. Step 7a: a win-back says what became of it, not "Message drafted". */
+function doneLabel(i: AgentItem): string {
+  if (typeof i.win_back === 'string') return i.status === 'sent' ? 'Win-back sent' : i.status === 'rejected' ? 'Win-back rejected' : 'Win-back not sent'
+  return ACTION_TEXT[i.action] ?? i.action
 }
 
 /** One proposal with its buttons. Used on the lead page and in the drafts list. */
@@ -93,6 +101,7 @@ export function AgentItemRow({ item, onChanged, showLead }: { item: AgentItem; o
           ) : (
             <p className="whitespace-pre-wrap rounded-lg bg-slate-50 p-2 text-[13px] text-slate-700">{item.text}</p>
           )}
+          {typeof item.win_back === 'string' ? <p className="mt-1 text-[11px] text-slate-500">Win-back offer for a lost lead{item.win_back ? ` (lost for: ${item.win_back})` : ''}.</p> : null}
           {!isTemplate && item.style_won ? <p className="mt-1 text-[11px] text-slate-500">Written in the style of replies that won {item.style_won} sales here.</p> : null}
           {item.held && <p className="mt-1 text-[11px] text-amber-600">Kept for your approval: {item.reason}</p>}
         </div>
@@ -162,7 +171,7 @@ export function LeadAgentCard({ leadId }: { leadId: string }) {
       <div className="mt-2 empty:hidden"><OpenDecisions leadId={leadId} wrap={false} /></div>
       {done.length > 0 && (
         <ul className="mt-2 space-y-1 text-[11.5px] text-slate-500">
-          {done.map((i) => <li key={i.id}><span className="font-medium text-slate-600">{ACTION_TEXT[i.action] ?? i.action}</span>: {i.reason}</li>)}
+          {done.map((i) => <li key={i.id}><span className="font-medium text-slate-600">{doneLabel(i)}</span>: {i.reason}</li>)}
         </ul>
       )}
     </section>

@@ -28,13 +28,29 @@ export async function GET(req: NextRequest) {
     if (leadId !== null && !UUID.test(leadId)) return NextResponse.json({ error: 'That lead id is not valid.' }, { status: 400 })
 
     const leadScope = canViewAllLeads(ctx.role) ? {} : agentLeadScope(ctx.userId)
+    // Step 7a: win-back drafts are on lost leads, often older than the 500 most recently updated ones below.
+    // In the drafts view they are found by the draft first, then checked against the same lead scope.
+    const winBackTitles = new Map<string, string>()
+    if (!leadId) {
+      const wb = await prisma.leadAgentAction.findMany({
+        where: { account_id: ctx.accountId, action: 'draft_message', status: 'draft', payload: { path: ['win_back_offer_id'], string_contains: '-' } },
+        orderBy: { created_at: 'desc' },
+        take: 50,
+        select: { lead_id: true },
+      })
+      const ids = [...new Set(wb.map((r) => r.lead_id).filter((x): x is string => typeof x === 'string'))]
+      if (ids.length) {
+        const leads = await prisma.lead.findMany({ where: { account_id: ctx.accountId, id: { in: ids }, ...leadScope }, select: { id: true, title: true }, take: 50 })
+        for (const l of leads) winBackTitles.set(l.id, l.title)
+      }
+    }
     const visible = await prisma.lead.findMany({
       where: { account_id: ctx.accountId, ...(leadId ? { id: leadId } : {}), ...leadScope },
       select: { id: true, title: true },
       take: leadId ? 1 : 500,
       orderBy: { updated_at: 'desc' },
     })
-    const titles = new Map(visible.map((l) => [l.id, l.title]))
+    const titles = new Map([...winBackTitles, ...visible.map((l) => [l.id, l.title] as [string, string])])
     if (titles.size === 0) return NextResponse.json({ mode: settings.mode, items: [] })
 
     const rows = await prisma.leadAgentAction.findMany({
@@ -69,6 +85,8 @@ export async function GET(req: NextRequest) {
           template: typeof p.template === 'string' ? p.template : null,
           // Step 6c: written in the style of replies that won this many sales (only when it was).
           ...(typeof p.style_won === 'number' && Number.isFinite(p.style_won) && p.style_won > 0 ? { style_won: Math.floor(p.style_won) } : {}),
+          // Step 7a: a win-back message for a lost lead, and the reason it was lost for (only when it is one).
+          ...(typeof p.win_back_offer_id === 'string' ? { win_back: typeof p.win_back_reason === 'string' ? p.win_back_reason.slice(0, 60) : '' } : {}),
           created_at: r.created_at.toISOString(),
         }
       }),
