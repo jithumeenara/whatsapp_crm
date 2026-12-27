@@ -22,6 +22,7 @@ import {
   goingCold, leadPoints, pushHistory, readHistory, scoreWeekAgo, trendOf,
   type LeadPoints, type PointsInput,
 } from './lead-points'
+import { buildWinStats, LEARN_DAYS, learnedPoints, type ClosedRow, type WinStats } from './win-lift'
 
 export const REFRESH_LIMIT = 200
 /** A lead is scored again at most this often by the sweep. */
@@ -40,6 +41,8 @@ interface LeadScoreRow {
   lost_at: Date | null
   contact_id: string | null
   assigned_to: string | null
+  source?: string | null
+  ad_id?: string | null
   score_history: unknown
   /** When the sweep last scored it; null = never (first run on this lead). */
   score_at?: Date | null
@@ -90,7 +93,40 @@ async function overdueFor(accountId: string, leadIds: string[], now: Date): Prom
   return out
 }
 
-function inputOf(row: LeadScoreRow, ladder: string[], stage: StageFacts | undefined, overdue: number): PointsInput {
+/**
+ * Step 6a: this business's closed leads of the last LEARN_DAYS days, counted by source and ad. A lead counts as won
+ * when it was converted and not lost. Failing (an older server) means nothing is learned; the score still works.
+ */
+export async function loadWinStats(accountId: string, now: Date): Promise<WinStats | null> {
+  try {
+    const since = new Date(now.getTime() - LEARN_DAYS * 86_400_000).toISOString()
+    // Same won/lost rule as Reports (dashboard/performance): a closed lead is won when converted_at is set, else lost when lost_at is.
+    const closed = Prisma.sql`l.account_id = ${accountId}::uuid AND l.status = 'closed' AND l.is_hidden = false AND l.ai_suggested = false
+        AND (l.converted_at >= ${since}::timestamptz OR (l.converted_at IS NULL AND l.lost_at >= ${since}::timestamptz))`
+    const [rows, totals] = await Promise.all([
+      prisma.$queryRaw<Array<{ source: string | null; ad_id: string | null; ad_name: string | null; won: boolean; n: number }>>(Prisma.sql`
+        SELECT l.source, l.ad_id, max(ac.ad_name) AS ad_name, (l.converted_at IS NOT NULL) AS won, count(*)::int AS n
+        FROM leads l
+        LEFT JOIN ad_catalog ac ON ac.account_id = ${accountId}::uuid AND ac.ad_id = l.ad_id
+        WHERE ${closed}
+        GROUP BY l.source, l.ad_id, (l.converted_at IS NOT NULL)
+        ORDER BY n DESC
+        LIMIT 2000
+      `),
+      // The business average from all closed leads, so the group cap above never skews it.
+      prisma.$queryRaw<Array<{ won: number; closed: number }>>(Prisma.sql`
+        SELECT count(*) FILTER (WHERE l.converted_at IS NOT NULL)::int AS won, count(*)::int AS closed
+        FROM leads l WHERE ${closed}
+      `),
+    ])
+    return buildWinStats(rows as ClosedRow[], totals[0] ?? null)
+  } catch (err) {
+    console.warn('[lead-points] won/lost counts not loaded:', err instanceof Error ? err.message : err)
+    return null
+  }
+}
+
+function inputOf(row: LeadScoreRow, ladder: string[], stage: StageFacts | undefined, overdue: number, wins: WinStats | null = null): PointsInput {
   return {
     status: row.status,
     won: row.converted_at !== null,
@@ -103,12 +139,13 @@ function inputOf(row: LeadScoreRow, ladder: string[], stage: StageFacts | undefi
     lastCustomerAt: row.last_customer_at,
     overdueFollowUps: overdue,
     stage: stage ?? null,
+    learned: learnedPoints(wins, { source: row.source ?? null, adId: row.ad_id ?? null }),
   }
 }
 
 const SELECT_COLUMNS = Prisma.sql`
   id, title, status, score, lead_quality, call_outcome, ai_verdict, last_customer_at,
-  converted_at, lost_at, contact_id, assigned_to, score_history, score_at`
+  converted_at, lost_at, contact_id, assigned_to, source, ad_id, score_history, score_at`
 
 /** Leads that never carry a score. Used both when clearing and when reading, so a stale value is never shown or sorted. */
 const NOT_SCORED = Prisma.sql`status = 'closed' OR converted_at IS NOT NULL OR lost_at IS NOT NULL OR is_hidden = true OR ai_suggested = true`
@@ -151,21 +188,29 @@ export async function refreshAccountPoints(args: {
 
     const ladder = await scoreOptions(accountId)
     const contactIds = [...new Set(rows.map((r) => r.contact_id).filter((v): v is string => !!v))]
-    const [stages, overdue] = await Promise.all([stagesFor(accountId, contactIds, now), overdueFor(accountId, rows.map((r) => r.id), now)])
+    const [stages, overdue, wins] = await Promise.all([stagesFor(accountId, contactIds, now), overdueFor(accountId, rows.map((r) => r.id), now), loadWinStats(accountId, now)])
     const day = dayKey(now, tz)
 
     for (const row of rows) {
-      const pts = leadPoints(inputOf(row, ladder, row.contact_id ? stages.get(row.contact_id) : undefined, overdue.get(row.id) ?? 0), now)
+      const pts = leadPoints(inputOf(row, ladder, row.contact_id ? stages.get(row.contact_id) : undefined, overdue.get(row.id) ?? 0, wins), now)
       if (!pts) continue
       const history = pushHistory(readHistory(row.score_history), day, pts.points)
-      await prisma.$executeRaw(Prisma.sql`
-        UPDATE leads SET
-          score_points = ${pts.points}::int,
-          score_reasons = ${JSON.stringify(pts.reasons.slice(0, 20))}::jsonb,
-          score_at = ${now.toISOString()}::timestamptz,
-          score_history = ${JSON.stringify(history)}::jsonb
-        WHERE id = ${row.id}::uuid AND account_id = ${accountId}::uuid
-      `)
+      try {
+        await prisma.$executeRaw(Prisma.sql`
+          UPDATE leads SET
+            score_points = ${pts.points}::int,
+            score_reasons = ${JSON.stringify(pts.reasons.slice(0, 20))}::jsonb,
+            score_at = ${now.toISOString()}::timestamptz,
+            score_history = ${JSON.stringify(history)}::jsonb
+          WHERE id = ${row.id}::uuid AND account_id = ${accountId}::uuid
+        `)
+      } catch (err) {
+        // One lead that cannot be saved must not block the rest: it goes to the back of the queue.
+        // If even that fails (a missing column), the outer catch stops the run as before.
+        console.warn('[lead-points] score not saved for one lead:', err instanceof Error ? err.message : err)
+        await prisma.$executeRaw(Prisma.sql`UPDATE leads SET score_at = ${now.toISOString()}::timestamptz WHERE id = ${row.id}::uuid AND account_id = ${accountId}::uuid`)
+        continue
+      }
       result.scored++
       // Never on the first scoring of a lead: switching this on must not flood owners with every old silence.
       if (teamOpen && row.score_at && row.assigned_to && row.last_customer_at) {
@@ -258,7 +303,7 @@ export async function livePoints(accountId: string, leadId: string, now: Date, t
     where: { id: leadId, account_id: accountId },
     select: {
       id: true, title: true, status: true, score: true, lead_quality: true, call_outcome: true, ai_verdict: true,
-      last_customer_at: true, converted_at: true, lost_at: true, contact_id: true, assigned_to: true,
+      last_customer_at: true, converted_at: true, lost_at: true, contact_id: true, assigned_to: true, source: true, ad_id: true,
     },
   })
   if (!base) return null
@@ -272,12 +317,13 @@ export async function livePoints(accountId: string, leadId: string, now: Date, t
     // migration 242 not applied yet: no arrow
   }
   const row: LeadScoreRow = { ...base, score_history: history }
-  const [ladder, stages, overdue] = await Promise.all([
+  const [ladder, stages, overdue, wins] = await Promise.all([
     scoreOptions(accountId),
     base.contact_id ? stagesFor(accountId, [base.contact_id], now) : Promise.resolve(new Map<string, StageFacts>()),
     overdueFor(accountId, [leadId], now),
+    loadWinStats(accountId, now),
   ])
-  const pts = leadPoints(inputOf(row, ladder, base.contact_id ? stages.get(base.contact_id) : undefined, overdue.get(leadId) ?? 0), now)
+  const pts = leadPoints(inputOf(row, ladder, base.contact_id ? stages.get(base.contact_id) : undefined, overdue.get(leadId) ?? 0, wins), now)
   if (!pts) return null
   const weekAgo = scoreWeekAgo(readHistory(history), dayKey(now, tz))
   return {

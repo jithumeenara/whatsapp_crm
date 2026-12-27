@@ -20,12 +20,16 @@ const h = vi.hoisted(() => ({
   queried: [] as Prisma.Sql[],
   notify: [] as Record<string, unknown>[],
   failSelect: false,
+  failUpdateFor: '' as string,
 }))
 
 vi.mock('@/lib/db', () => ({
   prisma: {
     $executeRaw: (q: Prisma.Sql) => {
       h.executed.push(q)
+      if (h.failUpdateFor && q.sql.includes('score_history =') && q.values.includes(h.failUpdateFor)) {
+        return Promise.reject(new Error('invalid input syntax for type json'))
+      }
       return Promise.resolve(1)
     },
     $queryRaw: (q: Prisma.Sql) => {
@@ -70,6 +74,7 @@ describe('refreshAccountPoints', () => {
     h.queried = []
     h.notify = []
     h.failSelect = false
+    h.failUpdateFor = ''
   })
 
   it('every statement is scoped to this account; closed leads lose their score first', async () => {
@@ -136,6 +141,18 @@ describe('refreshAccountPoints', () => {
     h.rows = [lead({ last_customer_at: daysAgo(2) })]
     await refreshAccountPoints({ accountId: ACC, now: NOW, tz: 'Asia/Kolkata', teamOpen: true })
     expect(h.notify).toHaveLength(0)
+  })
+
+  it('one lead whose score cannot be saved goes to the back of the queue; the others are still scored', async () => {
+    h.rows = [lead({ id: 'l1' }), lead({ id: 'l2' })]
+    h.failUpdateFor = 'l1'
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const r = await refreshAccountPoints({ accountId: ACC, now: NOW, tz: 'Asia/Kolkata', teamOpen: true })
+    expect(r.scored).toBe(1)
+    expect(updates().some((q) => q.values.includes('l2'))).toBe(true)
+    const stamp = h.executed.find((q) => /SET score_at =/.test(q.sql) && q.values.includes('l1'))
+    expect(stamp?.values).toContain(ACC)
+    warn.mockRestore()
   })
 
   it('a server without migration 242: no throw, nothing scored', async () => {

@@ -12,7 +12,8 @@
  *   - lead quality, status and the last call outcome;
  *   - how long the CUSTOMER has been quiet (last_customer_at — our own
  *     activity does not make a lead warmer);
- *   - a follow-up that is overdue.
+ *   - a follow-up that is overdue;
+ *   - (step 6a) how often leads from the same source or ad won here, ±10.
  *
  * The weights live here and nowhere else, on purpose: no settings page.
  * A business steers the result through its "Hot lead rules", which the
@@ -54,6 +55,8 @@ export interface PointsInput {
   overdueFollowUps?: number
   /** The newest S5 chat reading for this customer, if any. */
   stage?: { stage: Stage; signals: readonly Signal[] } | null
+  /** Step 6a: what this business's own won and lost leads say about this lead's source or ad (win-lift.ts). */
+  learned?: PointsReason | null
 }
 
 /** Where a lead starts before anything else is counted. */
@@ -176,6 +179,9 @@ export function leadPoints(input: PointsInput, now: Date = new Date()): LeadPoin
       silence = rule.points
     }
   }
+
+  // Step 6a: learned from this business's own results, never more than ±10.
+  if (input.learned && Number.isFinite(input.learned.points)) add(Math.max(-10, Math.min(10, Math.round(input.learned.points))), input.learned.text)
 
   const overdue = input.overdueFollowUps ?? 0
   if (overdue > 0) add(-5, overdue === 1 ? 'A follow-up is overdue' : `${overdue} follow-ups are overdue`)
