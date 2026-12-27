@@ -38,12 +38,15 @@ const OPTIONS: Array<{ value: Mode; label: string; hint: string }> = [
 export function UnderstandSetting() {
   const [state, setState] = useState<State | null>(null);
   const [saving, setSaving] = useState(false);
+  const [failed, setFailed] = useState(false);
 
   const load = useCallback(async () => {
     try {
       setState((await (await apiFetch('/api/ai-config/understand', { cache: 'no-store' })).json()) as State);
+      setFailed(false);
     } catch (err) {
       console.error('[understand-setting] load failed:', err);
+      setFailed(true);
       toast.error(errorText(err, 'Could not load the "Read the message first" setting.'));
     }
   }, []);
@@ -69,7 +72,22 @@ export function UnderstandSetting() {
     }
   }
 
-  if (!state) return null;
+  // Not loaded: say so and offer to try again, so the card can be found
+  // without a reload (review 2026-12-27).
+  if (!state) {
+    if (!failed) return null;
+    return (
+      <div className="rounded-2xl bg-[#F7F8FC] p-3.5 ring-1 ring-slate-200/70">
+        <p className="text-[13px] font-medium text-slate-800">Read the message first (new)</p>
+        <p className="mt-0.5 text-[11.5px] text-slate-500">
+          This setting could not be loaded.{' '}
+          <button type="button" onClick={() => void load()} className="min-h-11 font-medium text-indigo-700 underline underline-offset-2">
+            Try again
+          </button>
+        </p>
+      </div>
+    );
+  }
   const value = state.mode;
 
   return (
