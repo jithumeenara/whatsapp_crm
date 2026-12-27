@@ -10,20 +10,24 @@ import { questionOf } from './store'
 
 const HOUR = 3_600_000
 
-export async function createOwnerFollowUp(accountId: string, row: Pick<DecisionRow, 'lead_id' | 'contact_id' | 'question'>, now: Date): Promise<boolean> {
+export async function createOwnerFollowUp(accountId: string, row: Pick<DecisionRow, 'lead_id' | 'contact_id' | 'question'> & { kind?: DecisionRow['kind'] }, now: Date): Promise<boolean> {
   if (!row.lead_id) return false
   const lead = await prisma.lead.findFirst({ where: { id: row.lead_id, account_id: accountId }, select: { id: true, user_id: true, assigned_to: true, contact_id: true } })
   if (!lead) return false
   const asked = questionOf(row).customer_question
+  // A lead left with its owner (step 5): the owner's job is simply to reply, soon.
+  const stuck = row.kind === 'stuck_lead'
   await prisma.followUp.create({
     data: {
       account_id: accountId,
       user_id: lead.assigned_to ?? lead.user_id,
       contact_id: lead.contact_id,
       lead_id: lead.id,
-      title: 'Answer the customer’s question (the AI could not)',
-      note: `The AI had no good answer${asked ? ` to: "${asked}"` : ''} and nobody replied to the question asked of the owner. No message was sent to the customer.`,
-      due_at: new Date(now.getTime() + HOUR),
+      title: stuck ? 'Reply to the customer: they are waiting' : 'Answer the customer’s question (the AI could not)',
+      note: stuck
+        ? 'The customer has been waiting for a reply. When the Lead AI agent asked, a manager chose to leave this lead with you. No message was sent to the customer.'
+        : `The AI had no good answer${asked ? ` to: "${asked}"` : ''} and nobody replied to the question asked of the owner. No message was sent to the customer.`,
+      due_at: new Date(now.getTime() + (stuck ? 15 * 60_000 : HOUR)),
       assigned_to: lead.assigned_to,
     },
   })

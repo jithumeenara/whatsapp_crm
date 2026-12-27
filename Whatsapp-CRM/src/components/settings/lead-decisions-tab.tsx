@@ -174,7 +174,7 @@ export function LeadDecisionsTab({ canEdit, agentOn }: { canEdit: boolean; agent
         </fieldset>
 
         {([
-          ['ask_assign_when_unsure', 'Ask who gets a lead when unsure', 'When nobody is online and on shift, or the chosen person is away. If nobody answers, the lead stays in the pool.'],
+          ['ask_assign_when_unsure', 'Ask who gets a lead when unsure', 'When nobody is online and on shift, or the chosen person is away. If nobody answers, the lead stays in the pool. Also when a good lead’s owner has left the customer waiting 4 hours or more: you can move it to someone else (at most 3 questions a day). If nobody answers, it stays with its owner.'],
           ['ask_unknown_answers', 'Ask me when the AI can’t answer a customer', 'When a customer is waiting with a question the Knowledge Base cannot answer. Your answer goes to the customer only after you press Send. Send + save to knowledge also adds it to the knowledge review list, where your team approves it first.'],
           ['handover_customer_message', 'Tell the customer who will help them', 'After a lead is handed to someone, the customer gets one short fixed message with that person’s first name, in their language, when the chat allows a message.'],
         ] as const).map(([key, label, hint]) => (

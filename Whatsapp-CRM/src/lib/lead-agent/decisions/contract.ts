@@ -5,7 +5,7 @@
  * payload format. Spec: docs/plans/lead-ai-advanced-plan.md §1b.
  */
 
-export type DecisionKind = 'make_lead' | 'assign' | 'unknown_answer'
+export type DecisionKind = 'make_lead' | 'assign' | 'unknown_answer' | 'stuck_lead'
 export type DecisionStatus = 'pending' | 'snoozed' | 'answered' | 'defaulted' | 'expired' | 'cancelled'
 export type DecisionLevel = 'owner' | 'supervisor'
 export type AnswerChannel = 'telegram' | 'whatsapp' | 'app'

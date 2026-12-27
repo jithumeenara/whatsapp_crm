@@ -9,7 +9,7 @@
 import { prisma } from '@/lib/db'
 import type { HandoverResult } from './handover'
 
-export async function reassignLead(args: { accountId: string; leadId: string; fromUserId: string; toUserId: string; decidedBy: string | null }): Promise<HandoverResult> {
+export async function reassignLead(args: { accountId: string; leadId: string; fromUserId: string; toUserId: string; decidedBy: string | null; why?: string }): Promise<HandoverResult> {
   const none = (note: string): HandoverResult => ({ assigned: false, name: '', customerMessaged: false, note })
   const { isAssignableMember } = await import('../routing')
   if (!(await isAssignableMember(args.accountId, args.toUserId))) return none('That person can no longer take leads.')
@@ -24,7 +24,7 @@ export async function reassignLead(args: { accountId: string; leadId: string; fr
   const { recordAssignment } = await import('@/lib/agents/assign')
   const eventId = await recordAssignment({
     accountId: args.accountId, recordType: 'lead', recordId: args.leadId, previousUserId: args.fromUserId, newUserId: args.toUserId,
-    actorUserId: args.decidedBy, source: 'lead_agent', method: 'decision', reason: `${name} was chosen after the owner was asked about a customer's question`,
+    actorUserId: args.decidedBy, source: 'lead_agent', method: 'decision', reason: args.why ?? `${name} was chosen after the owner was asked about a customer's question`,
   }).catch((err) => {
     console.error('[lead-decisions] could not record the move:', err instanceof Error ? err.message : err)
     return null

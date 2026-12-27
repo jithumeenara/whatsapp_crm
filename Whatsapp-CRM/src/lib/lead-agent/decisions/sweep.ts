@@ -81,10 +81,10 @@ export async function staleReason(accountId: string, rows: DecisionRow[]): Promi
       if (r.contact_id && hasLead.has(r.contact_id)) out.set(r.id, 'This chat already became a lead.')
       continue
     }
-    if (r.kind === 'unknown_answer' && r.conversation_id) {
+    if ((r.kind === 'unknown_answer' || r.kind === 'stuck_lead') && r.conversation_id) {
       // A person already wrote in that chat after the question was asked: it was answered there.
       const answered = await prisma.message.findFirst({
-        where: { conversation_id: r.conversation_id, sender_type: { in: ['agent', 'bot'] }, deleted_at: null, created_at: { gt: r.created_at } },
+        where: { conversation_id: r.conversation_id, sender_type: { in: ['agent', 'bot'] }, status: { not: 'failed' }, deleted_at: null, created_at: { gt: r.created_at } },
         select: { id: true },
       })
       if (answered) { out.set(r.id, 'The team already replied in that chat.'); continue }
@@ -93,6 +93,10 @@ export async function staleReason(accountId: string, rows: DecisionRow[]): Promi
     if (!l) out.set(r.id, 'The lead is gone.')
     else if (l.converted_at || l.lost_at || l.status === 'closed') out.set(r.id, 'The lead is already won or lost.')
     else if (r.kind === 'assign' && l.assigned_to) out.set(r.id, 'The lead already has an owner.')
+    else if (r.kind === 'stuck_lead') {
+      const was = (r.recommendation as { owner_id?: unknown } | null)?.owner_id
+      if (typeof was === 'string' && l.assigned_to !== was) out.set(r.id, 'The lead changed hands.')
+    }
   }
   return out
 }
@@ -101,6 +105,7 @@ const DEFAULT_TEXT: Record<string, string> = {
   make_lead: 'No answer — I did not make it a lead',
   assign: 'No answer — I left it in the pool',
   unknown_answer: 'No answer — I set a follow-up for the lead owner',
+  stuck_lead: 'No answer — I left it with its owner',
 }
 
 async function applyDefault(accountId: string, row: DecisionRow, now: Date): Promise<boolean> {
@@ -109,6 +114,7 @@ async function applyDefault(accountId: string, row: DecisionRow, now: Date): Pro
   try {
     if (row.kind === 'unknown_answer') await createOwnerFollowUp(accountId, row, now)
     else if (row.kind === 'assign') await leadNote(accountId, row, 'Left in the pool', 'Nobody answered when the Lead AI agent asked who should take this lead, so it stays in the pool.')
+    else if (row.kind === 'stuck_lead') await leadNote(accountId, row, 'Left with its owner', 'Nobody answered when the Lead AI agent asked whether to move this waiting lead, so it stays with its owner.')
   } catch (err) {
     console.error('[lead-decisions] default follow-up failed, will try again:', err instanceof Error ? err.message : err)
     // The default is not done until its follow-up exists: back to open, tried again next minute.

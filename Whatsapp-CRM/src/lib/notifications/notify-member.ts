@@ -53,6 +53,8 @@ export interface NotifyMemberInput {
   dedupeKey?: string
   /** Store it and push it, but send nothing on Telegram (the person already hears it there another way). */
   skipTelegram?: boolean
+  /** Store it (and Telegram, unless skipTelegram) but send no web push: the person already gets one another way. */
+  skipPush?: boolean
   now?: Date
 }
 
@@ -178,7 +180,7 @@ async function run(input: NotifyMemberInput): Promise<NotifyMemberResult> {
   }
 
   // 4. Push, under the same choices.
-  if (wanted) {
+  if (wanted && !input.skipPush) {
     // A push that fails (or throws before it returns a promise) must not undo an alert already stored and sent.
     try {
       await sendPushToUser(input.userId, {

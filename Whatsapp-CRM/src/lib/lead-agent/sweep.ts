@@ -25,6 +25,7 @@ import { capabilitiesOf, normalizeMode } from './modes'
 import { buildDeps, gatherFacts, LEAD_SELECT } from './deps'
 import { runLead } from './run'
 import { claimAction, getAgentSettings } from './store'
+import type { DecisionSettings } from './decisions/settings'
 import { refreshAccountPoints } from '@/lib/leads/lead-points-store'
 import { remindOverdueFollowUps } from '@/lib/leads/promise-reminders'
 import { scanCustomerPromises, scanStaffPromises } from '@/lib/leads/promise-words-store'
@@ -156,6 +157,11 @@ export async function sweepAccount(accountId: string, now: Date, started = Date.
     if (nudges > 0) await tellAdminsOnTelegram(accountId, now, `Lead AI agent: ${nudges} lead${nudges === 1 ? '' : 's'} need${nudges === 1 ? 's' : ''} attention. Open Leads in the CRM.`, 'tg_nudge', `${dayKey(now, tz)}-${Math.floor(minutesNowIn(tz, now) / 180)}`)
     actions += await dailyBrief(accountId, now, tz)
   }
+  // Step 5: a good lead left waiting by its owner: ask the business owner whether to move it (at most 3 a day).
+  // Part of "Ask who gets a lead when unsure", so that one switch turns both off.
+  if (capabilitiesOf(mode).writesInternally && teamOpen && settings.decisions?.enabled && settings.decisions.askAssignWhenUnsure && Date.now() - started <= RUN_BUDGET_MS) {
+    actions += await askAboutStuckLeads(accountId, now, tz, settings.decisions)
+  }
   return { leads: processed, actions }
 }
 
@@ -171,6 +177,55 @@ async function tellAdminsOnTelegram(accountId: string, now: Date, text: string, 
   if (!claimed) return
   const { sendTelegramAdminNotice } = await import('@/lib/ai/staff-telegram')
   await sendTelegramAdminNotice(accountId, text, now)
+}
+
+/** The workspace's own currency, for a deal saved without one. */
+async function accountCurrency(accountId: string): Promise<string> {
+  try {
+    const a = await prisma.account.findUnique({ where: { id: accountId }, select: { default_currency: true } })
+    return a?.default_currency || 'USD'
+  } catch (err) {
+    console.error('[lead-agent] could not read the workspace currency:', err instanceof Error ? err.message : err)
+    return 'USD'
+  }
+}
+
+/** Looked for stuck leads at most this often per workspace (in memory: a restart only means one early look). */
+const STUCK_SCAN_MS = 30 * 60_000
+/** Stuck leads looked at per check (the best first): enough to step past ones already decided this week. */
+const STUCK_LOOK_AT = 20
+const lastStuckScan = new Map<string, number>()
+
+async function askAboutStuckLeads(accountId: string, now: Date, tz: string, decisions: DecisionSettings): Promise<number> {
+  const last = lastStuckScan.get(accountId)
+  if (last !== undefined && now.getTime() - last < STUCK_SCAN_MS) return 0
+  lastStuckScan.set(accountId, now.getTime())
+  try {
+    const { loadAtRiskRows, pickAtRisk, stuckCandidates } = await import('./at-risk')
+    const { raiseStuckLead, MAX_STUCK_ASKS_PER_DAY } = await import('./decisions/raise')
+    const settings = await prisma.leadSettings.findUnique({ where: { account_id: accountId }, select: { sla_warn_hours: true } })
+    // Not cut to three first: a lead already decided this week is skipped ('open') and must not take a place.
+    const leads = stuckCandidates(pickAtRisk(await loadAtRiskRows(accountId, now), now, settings?.sla_warn_hours ?? 24, await accountCurrency(accountId))).slice(0, STUCK_LOOK_AT)
+    if (leads.length === 0) return 0
+    const owners = [...new Set(leads.map((l) => l.assignedTo).filter((x): x is string => !!x))]
+    const profiles = await prisma.profile.findMany({ where: { account_id: accountId, user_id: { in: owners } }, select: { user_id: true, full_name: true } })
+    const nameOf = new Map(profiles.map((p) => [p.user_id, (p.full_name ?? '').trim().split(/\s+/)[0] || 'its owner']))
+    let asked = 0
+    for (const l of leads) {
+      if (!l.assignedTo) continue
+      const r = await raiseStuckLead({
+        accountId, lead: { id: l.id, contact_id: l.contactId, source: l.source }, ownerId: l.assignedTo, ownerName: nameOf.get(l.assignedTo) ?? 'its owner',
+        customerName: l.name, waitingHours: l.waitingHours ?? 0, score: l.points, conversationId: l.conversationId,
+        dayKey: dayKey(now, tz), settings: decisions, now,
+      })
+      if (r === 'asked' || r === 'queued') asked++
+      if (r === 'capped' || asked >= MAX_STUCK_ASKS_PER_DAY) break
+    }
+    return asked
+  } catch (err) {
+    console.error('[lead-agent] stuck-lead check failed:', err instanceof Error ? err.message : err)
+    return 0
+  }
 }
 
 /** One short morning summary for owners, admins and supervisors. */
@@ -189,20 +244,36 @@ async function dailyBrief(accountId: string, now: Date, tz: string): Promise<num
     prisma.leadAgentAction.count({ where: { account_id: accountId, status: 'draft' } }),
     prisma.followUp.count({ where: { account_id: accountId, status: 'pending', due_at: { lt: new Date(now.getTime() + 12 * 3_600_000) } } }),
   ])
-  const lines = [
-    `Lead AI agent, morning summary:`,
+  const counts = [
     `${unassigned} lead${unassigned === 1 ? '' : 's'} without an owner`,
     `${cold} going cold`,
     `${dueToday} follow-up${dueToday === 1 ? '' : 's'} due today`,
     `${drafts} message draft${drafts === 1 ? '' : 's'} waiting for approval`,
   ]
+  // Step 5: the good leads slipping today and what their open deals are worth. A failure leaves the counts.
+  let risk: string[] = []
+  try {
+    const { atRiskLines, loadAtRiskRows, pickAtRisk } = await import('./at-risk')
+    risk = atRiskLines(pickAtRisk(await loadAtRiskRows(accountId, now), now, warn, await accountCurrency(accountId)))
+  } catch (err) {
+    console.error('[lead-agent] money-at-risk lines failed:', err instanceof Error ? err.message : err)
+  }
+  const lines = ['Lead AI agent, morning summary:', ...counts, ...(risk.length > 0 ? ['', ...risk] : [])]
   const text = lines.join('\n')
   const { sendPushToUser } = await import('@/lib/push')
   const people = await prisma.profile.findMany({
     where: { account_id: accountId, account_role: { in: ['owner', 'admin', 'supervisor'] } },
     select: { user_id: true },
   })
-  await Promise.all(people.map((p) => sendPushToUser(p.user_id, { title: 'Leads: morning summary', body: lines.slice(1).join(', ').slice(0, 180), tag: 'lead-agent-brief', data: { url: '/leads' } }).catch(() => {})))
+  await Promise.all(people.map((p) => sendPushToUser(p.user_id, { title: 'Leads: morning summary', body: [...(risk[0] ? [risk[0]] : []), ...counts].join(', ').slice(0, 180), tag: 'lead-agent-brief', data: { url: '/leads' } }).catch(() => {})))
+  // The bell too, so the summary is still there after the push is gone. Telegram and push are sent above.
+  const { notifyMember } = await import('@/lib/notifications/notify-member')
+  await Promise.all(people.map((p) => notifyMember({
+    accountId, userId: p.user_id, kind: 'reminder', title: 'Leads: morning summary',
+    body: [...(risk[0] ? [risk[0]] : []), ...counts, ...risk.slice(1).filter((v) => !v.startsWith('• '))].join(', '),
+    fields: risk.filter((v) => v.startsWith('• ')).map((v) => ({ label: 'Lead', value: v.slice(2) })),
+    link: '/leads', dedupeKey: `lead-brief:${day}`, skipTelegram: true, skipPush: true, now,
+  })))
   const { sendTelegramAdminNotice } = await import('@/lib/ai/staff-telegram')
   await sendTelegramAdminNotice(accountId, text, now)
   return 1

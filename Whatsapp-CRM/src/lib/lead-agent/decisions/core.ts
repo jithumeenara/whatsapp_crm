@@ -195,6 +195,12 @@ async function answerInner({ accountId, decisionId, option, actor, pendingVersio
     }
 
     case 'not_now': {
+      // "Leave with <owner>" only while it is still that person's lead: never a follow-up for someone who took it meanwhile.
+      if (row.kind === 'stuck_lead' && row.lead_id) {
+        const was = (row.recommendation as { owner_id?: unknown } | null)?.owner_id
+        const now_ = await prisma.lead.findFirst({ where: { id: row.lead_id, account_id: accountId }, select: { assigned_to: true } })
+        if (typeof was !== 'string' || now_?.assigned_to !== was) return fail('conflict', 'The lead changed hands since this was asked, so nothing was changed.')
+      }
       if (!(await claimAnswered(accountId, row.id, by, { option }, now))) return lostResult(accountId, row.id)
       const made = await createOwnerFollowUp(accountId, row, now).catch(() => false)
       return finish(row, actor, made ? 'Follow-up set for the lead owner' : 'Left for later', 'answered', made ? 'Okay. A follow-up was set for the lead owner. Nothing was sent to the customer.' : 'Okay. Nothing was sent to the customer.', { option })
@@ -232,11 +238,18 @@ async function pickAgent(row: DecisionRow, q: StoredQuestion, userId: string, ac
   if (!(await claimAnswered(accountId, row.id, { userId: actor.userId, via: actor.via }, { option: `agent:${userId}`, user_id: userId }, now))) return lostResult(accountId, row.id)
   let result
   try {
-    // A question about an answer (not a new lead) can be about a lead somebody already owns: that one is moved.
+    // A question about an answer, or about a lead stuck with its owner, is about a lead somebody already owns: that one is moved.
+    // A lead stuck with its owner moves only from the owner it was asked about (never handed over, never from someone
+    // who took it meanwhile): a conditional move on that person, so anything else changes nothing.
+    const askedOwner = row.kind === 'stuck_lead' ? (row.recommendation as { owner_id?: unknown } | null)?.owner_id : undefined
     const current = row.kind === 'unknown_answer'
       ? await prisma.lead.findFirst({ where: { id: row.lead_id, account_id: accountId }, select: { assigned_to: true } })
       : null
-    result = current?.assigned_to
+    result = row.kind === 'stuck_lead'
+      ? (typeof askedOwner === 'string'
+        ? await reassignLead({ accountId, leadId: row.lead_id, fromUserId: askedOwner, toUserId: userId, decidedBy: actor.userId, why: 'Moved after the customer was left waiting, when the owner was asked' })
+        : { assigned: false, name: '', customerMessaged: false, note: 'This question no longer knows whose lead it was, so nothing was changed.' })
+      : current?.assigned_to
       ? await reassignLead({ accountId, leadId: row.lead_id, fromUserId: current.assigned_to, toUserId: userId, decidedBy: actor.userId })
       : await handOverLead({ accountId, leadId: row.lead_id, toUserId: userId, decidedBy: actor.userId, tellCustomer: settings.handoverCustomerMessage, conversationId: row.conversation_id, now })
   } catch (err) {

@@ -111,6 +111,75 @@ export async function raiseAssign(args: {
   return row ? 'asked' : 'open'
 }
 
+/** "Move this lead?" questions per workspace in 24 hours: a nudge, never a flood. */
+export const MAX_STUCK_ASKS_PER_DAY = 3
+/** After a person answered about a lead, it is not asked about again for this long. */
+export const STUCK_ANSWER_HOLDS_MS = 7 * 24 * 3_600_000
+
+export type StuckAskResult = 'asked' | 'queued' | 'open' | 'capped' | 'skipped'
+
+/**
+ * Step 5: a good lead's owner has left the customer waiting for hours. Ask the owner whether to move it to someone
+ * else (never back to the same person, never to the pool), or leave it with its owner (a follow-up for them), or
+ * later. Nothing is sent to the customer by this question.
+ */
+export async function raiseStuckLead(args: {
+  accountId: string
+  lead: { id: string; contact_id: string | null; source: string }
+  ownerId: string
+  ownerName: string
+  customerName: string
+  waitingHours: number
+  score: number
+  conversationId: string | null
+  dayKey: string
+  settings: DecisionSettings
+  now: Date
+}): Promise<StuckAskResult> {
+  const { accountId, lead } = args
+  if (await findOpenFor(accountId, lead.id, 'stuck_lead')) return 'open'
+  // A person already said what to do with this lead this week: that stands (the no-answer default does not count).
+  const decided = await prisma.leadAgentDecision.count({
+    where: { account_id: accountId, lead_id: lead.id, kind: 'stuck_lead', status: 'answered', decided_via: { in: ['telegram', 'whatsapp', 'app'] }, decided_at: { gte: new Date(args.now.getTime() - STUCK_ANSWER_HOLDS_MS) } },
+  })
+  if (decided > 0) return 'open'
+  const recent = await prisma.leadAgentDecision.count({
+    where: { account_id: accountId, kind: 'stuck_lead', created_at: { gte: new Date(args.now.getTime() - 24 * 3_600_000) } },
+  })
+  if (recent >= MAX_STUCK_ASKS_PER_DAY) {
+    // Already asked about this one today (answered or not): that stands until tomorrow.
+    return (await prisma.leadAgentDecision.count({ where: { account_id: accountId, dedupe_key: `stuck:${lead.id}:${args.dayKey}` } })) > 0 ? 'open' : 'capped'
+  }
+  const rec = await recommendAssignees(accountId, lead.source, args.now, MAX_AGENT_OPTIONS + 1)
+  const ownerKey = `agent:${args.ownerId}`
+  const others = rec.options.filter((o) => o.key !== 'pool' && o.key !== ownerKey)
+  if (others.length === 0) return 'skipped'
+  const top = rec.ranked.find((r) => r.userId !== args.ownerId && r.available)
+  const owner = cleanLine(args.ownerName, 20) || 'the owner'
+  const question: StoredQuestion = {
+    headline: `${cleanLine(args.customerName, 40)} has waited ${args.waitingHours} h for ${owner}: move this lead?`,
+    fields: [
+      { label: 'Lead', value: cleanLine(args.customerName, 60) },
+      { label: 'With', value: owner },
+      { label: 'Waiting', value: `${args.waitingHours} h without a reply` },
+      { label: 'Score', value: String(Math.round(args.score)) },
+    ],
+    options: withSnooze([
+      ...others.slice(0, MAX_AGENT_OPTIONS).map((o) => ({ ...o, recommended: top ? o.key === `agent:${top.userId}` : false })),
+      // A button holds about 20 characters: a long name would be cut mid-word.
+      { key: 'not_now', label: `Leave with ${owner}`.length <= 20 ? `Leave with ${owner}` : 'Leave as it is' },
+    ]),
+  }
+  const { row, delivered } = await raiseDecisionCounted({
+    accountId, kind: 'stuck_lead', urgent: true, leadId: lead.id, conversationId: args.conversationId, contactId: lead.contact_id,
+    // owner_id: whose lead it was when asked, so the question closes itself if the lead changes hands.
+    question, recommendation: { ...(top ? { user_id: top.userId, why: top.why ?? null } : {}), owner_id: args.ownerId },
+    dedupeKey: `stuck:${lead.id}:${args.dayKey}`, settings: args.settings, now: args.now,
+  })
+  if (!row) return 'open'
+  return delivered > 0 ? 'asked' : 'queued'
+}
+
 /** A customer is waiting with a question the knowledge base cannot answer: ask the owner what to do. */
 export async function raiseUnknownAnswer(args: {
   accountId: string
