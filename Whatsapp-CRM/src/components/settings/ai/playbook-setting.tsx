@@ -287,21 +287,21 @@ export function PlaybookSetting() {
                   <div key={i} className="space-y-2 rounded-lg bg-white p-2.5 ring-1 ring-slate-200">
                     <div>
                       <label htmlFor={`${id}-fs-when-${i}`} className="block text-[11.5px] font-medium text-slate-700">When the customer…</label>
-                      <Input id={`${id}-fs-when-${i}`} maxLength={160} className="mt-1 text-[12.5px]" value={r.when} disabled={saving} onChange={(e) => setStep(i, 'when', e.target.value)} />
+                      <Textarea id={`${id}-fs-when-${i}`} name={`fs-when-${i}`} autoComplete="off" rows={2} maxLength={160} className="mt-1 text-[12.5px]" value={r.when} disabled={saving} onChange={(e) => setStep(i, 'when', e.target.value)} />
                     </div>
                     <div>
                       <label htmlFor={`${id}-fs-first-${i}`} className="block text-[11.5px] font-medium text-slate-700">Start with</label>
-                      <Input id={`${id}-fs-first-${i}`} maxLength={160} className="mt-1 text-[12.5px]" value={r.first} disabled={saving} onChange={(e) => setStep(i, 'first', e.target.value)} />
+                      <Textarea id={`${id}-fs-first-${i}`} name={`fs-first-${i}`} autoComplete="off" rows={2} maxLength={160} className="mt-1 text-[12.5px]" value={r.first} disabled={saving} onChange={(e) => setStep(i, 'first', e.target.value)} />
                     </div>
                     <div>
                       <label htmlFor={`${id}-fs-further-${i}`} className="block text-[11.5px] font-medium text-slate-700">Go further when (optional)</label>
-                      <Input id={`${id}-fs-further-${i}`} maxLength={160} className="mt-1 text-[12.5px]" value={r.further} disabled={saving} onChange={(e) => setStep(i, 'further', e.target.value)} />
+                      <Textarea id={`${id}-fs-further-${i}`} name={`fs-further-${i}`} autoComplete="off" rows={2} maxLength={160} className="mt-1 text-[12.5px]" value={r.further} disabled={saving} onChange={(e) => setStep(i, 'further', e.target.value)} />
                     </div>
                     <div>
                       <label htmlFor={`${id}-fs-urgent-${i}`} className="block text-[11.5px] font-medium text-slate-700">Urgent if (optional)</label>
-                      <Input id={`${id}-fs-urgent-${i}`} maxLength={160} className="mt-1 text-[12.5px]" value={r.urgent} disabled={saving} onChange={(e) => setStep(i, 'urgent', e.target.value)} />
+                      <Textarea id={`${id}-fs-urgent-${i}`} name={`fs-urgent-${i}`} autoComplete="off" rows={2} maxLength={160} className="mt-1 text-[12.5px]" value={r.urgent} disabled={saving} onChange={(e) => setStep(i, 'urgent', e.target.value)} />
                     </div>
-                    <Button size="sm" variant="ghost" disabled={saving}
+                    <Button size="sm" variant="ghost" disabled={saving} aria-label={`Remove situation ${i + 1}`}
                       onClick={() => setDraft((d) => (d ? { ...d, firstSteps: d.firstSteps.filter((_, j) => j !== i) } : d))}>
                       Remove
                     </Button>
