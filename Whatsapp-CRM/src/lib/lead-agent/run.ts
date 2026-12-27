@@ -305,7 +305,7 @@ export async function runLead(mode: AgentMode, facts: LeadFacts, d: RunDeps): Pr
       const a = await getAssessment()
       if (a === 'budget') return { skip: 'The monthly AI budget is used up.' }
       if (!a || !a.draft) return { skip: 'No safe message could be written for this lead.' }
-      return { payload: { text: a.draft, kind: 'text', language: a.language, ...chatRef } }
+      return { payload: { text: a.draft, kind: 'text', language: a.language, ...(a.styleWon ? { style_won: a.styleWon } : {}), ...chatRef } }
     }
     // Outside 24 hours only an approved template can go out, so that is the draft.
     const tpl = await d.followUpTemplate()

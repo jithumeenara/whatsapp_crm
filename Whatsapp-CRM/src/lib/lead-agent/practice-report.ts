@@ -167,7 +167,7 @@ export function summarise(rows: PracticeRows, now: Date, days = PRACTICE_DAYS): 
  * history); never a broadcast, a failed send or a
  * deleted message.
  */
-const STAFF_MESSAGE = Prisma.sql`m.sender_type = 'agent' AND ((m.sender_id IS NOT NULL AND m.bot_source IS NULL) OR m.bot_source IN ('native_app', 'phone_app', 'phone_app_history')) AND m.broadcast_id IS NULL AND m.status <> 'failed' AND m.deleted_at IS NULL`
+export const STAFF_MESSAGE = Prisma.sql`m.sender_type = 'agent' AND ((m.sender_id IS NOT NULL AND m.bot_source IS NULL) OR m.bot_source IN ('native_app', 'phone_app', 'phone_app_history')) AND m.broadcast_id IS NULL AND m.status <> 'failed' AND m.deleted_at IS NULL`
 
 export async function loadPracticeRows(accountId: string, now: Date, days = PRACTICE_DAYS): Promise<PracticeRows> {
   const since = new Date(now.getTime() - days * 24 * HOUR)

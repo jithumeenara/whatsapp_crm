@@ -67,6 +67,8 @@ export async function GET(req: NextRequest) {
           // 'template' = outside 24 hours: the approved template is sent as shown, and cannot be edited.
           kind: p.kind === 'template' ? 'template' : p.kind === 'text' ? 'text' : null,
           template: typeof p.template === 'string' ? p.template : null,
+          // Step 6c: written in the style of replies that won this many sales (only when it was).
+          ...(typeof p.style_won === 'number' && Number.isFinite(p.style_won) && p.style_won > 0 ? { style_won: Math.floor(p.style_won) } : {}),
           created_at: r.created_at.toISOString(),
         }
       }),

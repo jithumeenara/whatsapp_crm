@@ -25,6 +25,8 @@ export interface AgentItem {
   /** 'template' = outside 24 hours: the approved template is sent exactly as shown. */
   kind: string | null
   template: string | null
+  /** Step 6c: written in the style of replies that won this many sales here. */
+  style_won?: number | null
   created_at: string
 }
 
@@ -91,6 +93,7 @@ export function AgentItemRow({ item, onChanged, showLead }: { item: AgentItem; o
           ) : (
             <p className="whitespace-pre-wrap rounded-lg bg-slate-50 p-2 text-[13px] text-slate-700">{item.text}</p>
           )}
+          {!isTemplate && item.style_won ? <p className="mt-1 text-[11px] text-slate-500">Written in the style of replies that won {item.style_won} sales here.</p> : null}
           {item.held && <p className="mt-1 text-[11px] text-amber-600">Kept for your approval: {item.reason}</p>}
         </div>
       )}

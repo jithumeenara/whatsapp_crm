@@ -28,6 +28,7 @@ import { AGENT_CHANNELS, channelLabel, hasReplyWindow, NO_TEMPLATE_REASON, norma
 import { DOUBT_TEXT, leadRouting, routeDoubt, type AssignMethod } from './routing'
 import { chooseBestCloser } from './best-closer'
 import { followUpAt, holdUntil, hourText, loadTeamRotas, loadUsualHour, nextDate, teamOpenAt, type UsualHour } from './reply-hour'
+import { loadBestStyle, styleBlock, type BestStyle } from './best-style'
 import { customerClock, EVENING_HOUR, isNightFor, loadFestivalCheck, openTimeOnDay, pastFestivals, type CustomerClock, type FestivalCheck } from './customer-clock'
 import type { WorkingHours } from '@/lib/agents/working-hours'
 import type { AgentSettings } from './store'
@@ -245,6 +246,9 @@ export async function buildDeps(args: {
         .then((c) => customerClock(c?.phone, tz, now))
         .catch((err) => { console.warn('[lead-agent] customer clock not read:', err instanceof Error ? err.message : err); return null })
     : Promise.resolve(null))
+  // Step 6c: the style of replies that won sales here, read once per lead.
+  let styleMemo: Promise<BestStyle | null> | undefined
+  const bestStyle = () => (styleMemo ??= loadBestStyle({ accountId, channel, source: lead.source ?? null, now }))
   let festivalMemo: Promise<FestivalCheck> | undefined
   const festival = () => (festivalMemo ??= loadFestivalCheck(accountId))
   /** The team is in, and it is not night where the customer is. */
@@ -370,11 +374,12 @@ export async function buildDeps(args: {
         return null
       })
       const businessBlock = profilePromptBlock(profile)
+      const style = wantDraft ? await bestStyle() : null
       const started = Date.now()
       try {
         const res = await generateAiReplyWithFallback(
           { ...aiConfig, temperature: Math.min(aiConfig.temperature, 0.3), max_tokens: Math.min(aiConfig.max_tokens || 500, 500) },
-          assessSystemPrompt({ wantDraft, accuracyBlock: accuracyPromptBlock(rules), firstName: await firstName(), ...(businessBlock ? { businessBlock } : {}) }),
+          assessSystemPrompt({ wantDraft, accuracyBlock: accuracyPromptBlock(rules), firstName: await firstName(), ...(businessBlock ? { businessBlock } : {}), ...(style ? { styleBlock: styleBlock(style) } : {}) }),
           assessUserMessage({
             title: lead.title,
             fields: [`Source: ${lead.source}`, `Status: ${lead.status}`, `Current rating: ${lead.score}`, lead.notes ? `Notes: ${lead.notes.slice(0, 300)}` : ''].filter(Boolean),
@@ -385,7 +390,8 @@ export async function buildDeps(args: {
           accountId, provider: res.usedProvider, model: res.usedModel ?? 'unknown', feature: 'lead_agent',
           tokens: res.usage, latencyMs: Date.now() - started, conversationId: chat.conversationId,
         })
-        return parseAssessment(res.reply ?? '', rules, wantDraft)
+        const parsed = parseAssessment(res.reply ?? '', rules, wantDraft)
+        return parsed && parsed.draft && style ? { ...parsed, styleWon: style.won } : parsed
       } catch (err) {
         console.error('[lead-agent] AI call failed:', err instanceof Error ? err.message : err)
         if (alertsOn) {
