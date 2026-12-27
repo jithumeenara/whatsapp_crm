@@ -27,6 +27,8 @@ import { looksLikeQuestion } from './decisions/text'
 import { AGENT_CHANNELS, channelLabel, hasReplyWindow, NO_TEMPLATE_REASON, normalizeChannel, outsideWindowReason, TEMPLATE_WHATSAPP_ONLY_REASON, type AgentChannel } from './channels'
 import { DOUBT_TEXT, leadRouting, routeDoubt, type AssignMethod } from './routing'
 import { chooseBestCloser } from './best-closer'
+import { followUpAt, holdUntil, hourText, loadTeamRotas, loadUsualHour, teamOpenAt, type UsualHour } from './reply-hour'
+import type { WorkingHours } from '@/lib/agents/working-hours'
 import type { AgentSettings } from './store'
 import type { AgentAlertRequest, RunDeps, TemplateChoice } from './run'
 import type { LeadFacts } from './plan'
@@ -231,6 +233,15 @@ export async function buildDeps(args: {
   // When the customer last wrote in the chat we send on (older callers pass only lastCustomerAt).
   const customerAt = chat.sendLastCustomerAt !== undefined ? chat.sendLastCustomerAt : chat.lastCustomerAt
 
+  // Step 6e: the hour this customer usually writes, and the team's hours, loaded once per lead and only when needed.
+  let usualMemo: Promise<UsualHour | null> | undefined
+  const usual = () => (usualMemo ??= loadUsualHour(accountId, lead.contact_id ?? null, tz, now))
+  let rotasMemo: Promise<WorkingHours[]> | undefined
+  const openAt = async () => {
+    const rotas = await (rotasMemo ??= loadTeamRotas(accountId))
+    return (at: Date) => teamOpenAt(rotas, at, tz)
+  }
+
   /**
    * S8 (conversation-intelligence plan): the customer said no (S5 reading),
    * Meta's verdict on earlier sends to this number, and the templates
@@ -419,6 +430,13 @@ export async function buildDeps(args: {
       // Hot leads: in two hours. Others: tomorrow at 10:30 in the business's own zone.
       const inTwo = new Date(now.getTime() + 2 * HOUR)
       let dueAt: Date | null = lead.score === 'hot' ? inTwo : null
+      // Step 6e: tomorrow at the hour this customer usually writes, when the team is in then.
+      let usualNote = ''
+      if (!dueAt) {
+        const u = await usual()
+        const at = u ? followUpAt({ now, tz, hour: u.hour, openAt: await openAt() }) : null
+        if (u && at) { dueAt = at; usualNote = `They usually write ${hourText(u.hour)}.` }
+      }
       if (!dueAt) {
         const tomorrow = localDate(tz, new Date(now.getTime() + DAY))
         dueAt = tomorrow ? zonedInstant(tz, tomorrow, '10:30') : null
@@ -427,7 +445,7 @@ export async function buildDeps(args: {
       await prisma.followUp.create({
         data: {
           account_id: accountId, user_id: ownerId, contact_id: lead.contact_id, lead_id: lead.id,
-          title, note, due_at: dueAt, assigned_to: lead.assigned_to,
+          title, note: usualNote ? [note, usualNote].filter(Boolean).join(' ') : note, due_at: dueAt, assigned_to: lead.assigned_to,
         },
       })
       const dueText = new Intl.DateTimeFormat('en-IN', { timeZone: tz, weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }).format(dueAt)
@@ -530,13 +548,24 @@ export async function buildDeps(args: {
       }
     },
 
+    async customerHourHold(kind) {
+      const u = await usual()
+      if (!u) return null
+      // Only a text is bound by the 24-hour window; an approved template can go later.
+      const windowEndsAt = kind === 'text' && hasReplyWindow(channel) && customerAt ? new Date(customerAt.getTime() + DAY) : null
+      const until = holdUntil({ now, tz, hour: u.hour, windowEndsAt, openAt: await openAt() })
+      if (!until) return null
+      const time = new Intl.DateTimeFormat('en-IN', { timeZone: tz, hour: 'numeric', minute: '2-digit' }).format(until)
+      return { until, text: `Waiting until ${time}, when this customer usually writes.` }
+    },
+
     async heldDraft() {
       const row = await prisma.leadAgentAction.findFirst({
         where: { account_id: accountId, lead_id: lead.id, action: 'draft_message', status: 'draft', day_key: today },
         select: { id: true, payload: true },
       })
       const p = (row?.payload ?? {}) as Record<string, unknown>
-      if (!row || p.held !== 'outside_hours' || typeof p.text !== 'string') return null
+      if (!row || (p.held !== 'outside_hours' && p.held !== 'customer_hour') || typeof p.text !== 'string') return null
       return { id: row.id, payload: p }
     },
 
@@ -554,6 +583,14 @@ export async function buildDeps(args: {
         conversationId: chat.conversationId, customerQuestion: text, askedAt: lastCustomer.created_at, settings: decisionSettings, now,
       })
       return res === 'asked'
+    },
+
+    async holdDraft(id, reason, payload) {
+      const r = await prisma.leadAgentAction.updateMany({
+        where: { id, account_id: accountId, status: 'draft' },
+        data: { reason: reason.slice(0, 600), payload: payload as object },
+      })
+      return r.count > 0
     },
 
     async claimDraft(id) {

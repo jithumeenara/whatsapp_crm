@@ -24,6 +24,7 @@ import { teamHoursNow } from '@/lib/ai/team-hours'
 import { capabilitiesOf, normalizeMode } from './modes'
 import { buildDeps, gatherFacts, LEAD_SELECT } from './deps'
 import { runLead } from './run'
+import { checkStamp } from './reply-hour'
 import { claimAction, getAgentSettings } from './store'
 import type { DecisionSettings } from './decisions/settings'
 import { refreshAccountPoints } from '@/lib/leads/lead-points-store'
@@ -107,10 +108,12 @@ export async function sweepAccount(accountId: string, now: Date, started = Date.
   }
   for (const lead of leads) {
     if (Date.now() - started > RUN_BUDGET_MS) break
+    let recheckAt: Date | undefined
     try {
       const { facts, chat } = await gatherFacts(lead, accountId, now, tz)
       const deps = await buildDeps({ lead, settings, mode, now, tz, chat, teamOpen })
       const r = await runLead(mode, facts, deps)
+      recheckAt = r.recheckAt
       processed++
       actions += r.logged.length
       nudges += r.logged.filter((l) => l.action === 'nudge').length
@@ -118,7 +121,8 @@ export async function sweepAccount(accountId: string, now: Date, started = Date.
       console.error(`[lead-agent] lead ${lead.id} failed:`, err instanceof Error ? err.message : err)
     } finally {
       // Looked at, whatever came of it: it goes to the back of the queue. Raw SQL so updated_at stays put.
-      await markChecked(accountId, lead.id, now).catch((err) => console.error('[lead-agent] could not stamp the check:', err instanceof Error ? err.message : err))
+      // A draft waiting for the customer's hour is looked at again by then (step 6e).
+      await markChecked(accountId, lead.id, checkStamp(now, recheckAt, COOLDOWN_HOURS * 3_600_000)).catch((err) => console.error('[lead-agent] could not stamp the check:', err instanceof Error ? err.message : err))
     }
   }
 

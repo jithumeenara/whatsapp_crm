@@ -11,6 +11,7 @@
  * finds the claim taken and does nothing.
  */
 import { capabilitiesOf, type AgentMode } from './modes'
+import { EARLY_MINUTES } from './reply-hour'
 import { checkAutoSend, NO_EMAIL_REASON, type SendFacts } from './limits'
 import { nextBestAction, planSteps, type LeadFacts, type PlanStep } from './plan'
 import { NO_TEMPLATE_REASON, needsCustomerStart, type AgentChannel } from './channels'
@@ -60,8 +61,12 @@ export interface RunDeps {
   outwardOpen(): Promise<boolean>
   /** The follow-up template with the first name filled in — what a customer outside 24 hours would get. */
   followUpTemplate(): Promise<TemplateChoice>
-  /** Today's draft that Autopilot held only because the team was off, if any. */
+  /** Today's draft that Autopilot held only because the team was off, or for the customer's usual hour, if any. */
   heldDraft(): Promise<{ id: string; payload: Record<string, unknown> } | null>
+  /** Step 6e: Autopilot waits for the hour this customer usually writes, later today. null = send now. */
+  customerHourHold?(kind: 'text' | 'template'): Promise<{ until: Date; text: string } | null>
+  /** Marks a draft as held only while it is still a draft (a person may have approved it meanwhile). */
+  holdDraft?(id: string, reason: string, payload: Record<string, unknown>): Promise<boolean>
   /** draft -> approved, conditional. false = somebody else (staff Approve) already took it. */
   claimDraft(id: string): Promise<boolean>
   /**
@@ -100,6 +105,8 @@ export interface RunResult {
   logged: Array<{ action: string; status: LogStatus }>
   /** Suggest only: what Assist / Autopilot would have done, recorded and not done (practice_* rows). */
   practiced: Array<{ action: string; status: LogStatus }>
+  /** Step 6e: a draft waits for the customer's hour; the sweep looks at this lead again by then. */
+  recheckAt?: Date
 }
 
 export async function runLead(mode: AgentMode, facts: LeadFacts, d: RunDeps): Promise<RunResult> {
@@ -244,7 +251,7 @@ export async function runLead(mode: AgentMode, facts: LeadFacts, d: RunDeps): Pr
         if (!(await isOutwardOpen())) return
         const id = await d.claim({ action: 'draft_message', status: 'draft', reason: step.why, payload: chatRef })
         if (!id) {
-          // Already drafted today. Autopilot may still send a draft that was held only for the team's hours.
+          // Already drafted today. Autopilot may still send a draft held only for the team's hours or the customer's hour.
           if (!caps.sendsMessages) return
           const held = await d.heldDraft()
           if (held) await deliver(held.id, step.why, held.payload)
@@ -384,6 +391,17 @@ export async function runLead(mode: AgentMode, facts: LeadFacts, d: RunDeps): Pr
       await d.finish(draftId, 'draft', verdict.reason, { ...payload, held: verdict.code })
       await adviceFor(verdict.code, verdict.reason)
       return
+    }
+    // Step 6e: their usual hour is still to come today: wait for it (the next rounds send it then).
+    if (d.customerHourHold && d.holdDraft) {
+      const hold = await d.customerHourHold(kind).catch(() => null)
+      if (hold) {
+        // Conditional: a draft a person approved meanwhile is theirs; nothing more happens here.
+        if (await d.holdDraft(draftId, hold.text, { ...payload, held: 'customer_hour' })) {
+          out.recheckAt = new Date(hold.until.getTime() - EARLY_MINUTES * 60_000)
+        }
+        return
+      }
     }
     // Take the draft before anything leaves: a person clicking Approve at the same moment finds it taken.
     if (!(await d.claimDraft(draftId))) return

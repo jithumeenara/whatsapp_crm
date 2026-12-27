@@ -41,16 +41,18 @@ function Trend({ trend, weekAgo }: { trend: Score["trend"]; weekAgo: number | nu
 
 export function LeadScoreCard({ leadId, refreshKey }: { leadId: string; refreshKey?: unknown }) {
   const [score, setScore] = useState<Score | null>(null)
+  const [usualHour, setUsualHour] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   // Reloads when the lead or anything that moves the score changes; only the newest answer is used.
   useEffect(() => {
     let live = true
     apiFetch(`/api/leads/${encodeURIComponent(leadId)}/score`, { cache: "no-store" })
-      .then((res) => res.json() as Promise<{ score: Score | null }>)
+      .then((res) => res.json() as Promise<{ score: Score | null; usual_hour?: string | null }>)
       .then((body) => {
         if (!live) return
         setError(null)
         setScore(body?.score ?? null)
+        setUsualHour(typeof body?.usual_hour === "string" ? body.usual_hour : null)
       })
       .catch((err) => {
         console.error("[lead-score] load failed:", err)
@@ -84,6 +86,7 @@ export function LeadScoreCard({ leadId, refreshKey }: { leadId: string; refreshK
         </span>
         <Trend trend={score.trend} weekAgo={score.weekAgo} />
       </div>
+      {usualHour && <p className="mt-1.5 text-[12px] text-slate-500">{usualHour}, so that is a good time to reach them.</p>}
       {score.goingQuiet && (
         <p className="mt-2 rounded-lg bg-amber-50 px-2.5 py-1.5 text-[12px] text-amber-800" role="status">
           Going quiet: a good lead, but the customer has not written for {score.goingQuiet.quietDays} days. A short message now may bring them back.
