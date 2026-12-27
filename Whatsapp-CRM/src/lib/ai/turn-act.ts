@@ -17,6 +17,9 @@ import type { StoredPlan } from './turn-practice'
 /** Rules for the chosen action, and nothing about the other actions. */
 export function planPromptBlock(plan: StoredPlan): string {
   const lines = ['THIS REPLY (decided before you write; follow it):']
+  // SP Fort, 2026-12-23: "our team will contact you" mid-booking. Said, it
+  // still alerts the team (auto-reply promisedPerson); this says when not to.
+  const noPromise = '- Do not say a colleague or the team will contact them unless you cannot give what they asked for.'
   switch (plan.action) {
     case 'emergency':
       lines.push(
@@ -33,17 +36,20 @@ export function planPromptBlock(plan: StoredPlan): string {
           : '- Answer what they asked from the information you have. If it is not there, say so plainly; do not fill the gap.',
         '- At most one question, and only if you cannot answer without it.',
       )
+      if (plan.rule !== 'awaiting_person') lines.push(noPromise)
       break
     case 'answer_and_ask':
       lines.push(
         '- Answer what they asked from the information you have.',
         `- Then ask exactly one question: ${quoted(plan.ask)}.`,
+        noPromise,
       )
       break
     case 'offer_step':
       lines.push(
         '- Answer what they asked from the information you have.',
         `- Then offer this next step, once and briefly: ${quoted(plan.step)}.`,
+        noPromise,
       )
       break
     case 'offer_person':
