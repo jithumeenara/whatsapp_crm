@@ -231,7 +231,9 @@ export async function GET(req: NextRequest) {
         select: { id: true },
       })
       const capped = matching.length > SORT_CAP
-      scorePage = await pageByScore(ctx.accountId, matching.slice(0, SORT_CAP).map((m) => m.id), page * limit, limit)
+      scorePage = tab === 'new_pool'
+        ? await pageByScore(ctx.accountId, matching.slice(0, SORT_CAP).map((m) => m.id), page * limit, limit, true)
+        : await pageByScore(ctx.accountId, matching.slice(0, SORT_CAP).map((m) => m.id), page * limit, limit)
       scoreSort = scorePage === null ? 'unavailable' : capped ? 'capped' : 'on'
     }
 
@@ -245,10 +247,18 @@ export async function GET(req: NextRequest) {
             })
         : prisma.lead.findMany({
             where,
-            orderBy: { created_at: 'desc' },
+            // Step 7b: while Lead AI is on, a lead in the pool that may be fake goes to the bottom; everything else newest first.
+            orderBy: tab === 'new_pool' && scoresOn
+              ? [{ fake_flag: { flagged_at: { sort: 'asc', nulls: 'first' } } }, { created_at: 'desc' }]
+              : { created_at: 'desc' },
             skip: page * limit,
             take: limit,
             include,
+          }).catch((err) => {
+            // Code ahead of migration 248: the pool is listed newest first rather than failing.
+            if (!(tab === 'new_pool' && scoresOn)) throw err
+            console.error('[leads] fake-last order failed:', err instanceof Error ? err.message : err)
+            return prisma.lead.findMany({ where, orderBy: { created_at: 'desc' }, skip: page * limit, take: limit, include })
           }),
       prisma.lead.count({ where }),
     ])
@@ -293,10 +303,25 @@ export async function GET(req: NextRequest) {
       ? visibleLeads.map((l) => (earlier.has(l.id) ? { ...l, returning: earlier.get(l.id) } : l))
       : visibleLeads
 
-    const points = scoresOn ? await storedPoints(ctx.accountId, withReturning.map((l) => l.id)) : new Map<string, number>()
+    // Step 7b: "May be fake" and its reasons, for this page's leads, while Lead AI is on (its card holds "Not fake"). A failure only loses the badge.
+    let fakeMap = new Map<string, string[]>()
+    if (scoresOn && withReturning.length > 0) {
+      try {
+        const flags = await prisma.leadFakeFlag.findMany({
+          where: { account_id: ctx.accountId, lead_id: { in: withReturning.map((l) => l.id) }, flagged_at: { not: null } },
+          select: { lead_id: true, reasons: true },
+        })
+        fakeMap = new Map(flags.map((f) => [f.lead_id, f.reasons]))
+      } catch (err) {
+        console.error('[leads] fake flag lookup failed:', err instanceof Error ? err.message : err)
+      }
+    }
+    const withFake = fakeMap.size > 0 ? withReturning.map((l) => (fakeMap.has(l.id) ? { ...l, may_be_fake: fakeMap.get(l.id) } : l)) : withReturning
+
+    const points = scoresOn ? await storedPoints(ctx.accountId, withFake.map((l) => l.id)) : new Map<string, number>()
     const withPoints = points.size > 0
-      ? withReturning.map((l) => (points.has(l.id) ? { ...l, score_points: points.get(l.id) } : l))
-      : withReturning
+      ? withFake.map((l) => (points.has(l.id) ? { ...l, score_points: points.get(l.id) } : l))
+      : withFake
 
     // Past the cap, "Load more" can only reach the ordered leads, so the count says so.
     const shownTotal = scoreSort === 'capped' ? Math.min(total, SORT_CAP) : total

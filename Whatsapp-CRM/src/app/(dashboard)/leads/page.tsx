@@ -199,6 +199,20 @@ function ReturningChip({ lead }: { lead: Lead }) {
   )
 }
 
+/** Lead AI step 7b: the lead may be fake; the reasons are in the title and on the lead page. */
+function MayBeFakeChip({ lead }: { lead: Lead }) {
+  const reasons = lead.may_be_fake
+  if (!Array.isArray(reasons) || reasons.length === 0) return null
+  return (
+    <span
+      title={reasons.join(" ")}
+      className="inline-flex shrink-0 items-center rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10.5px] font-medium text-amber-800"
+    >
+      May be fake<span className="sr-only">: {reasons.join(" ")}</span>
+    </span>
+  )
+}
+
 function NotAnEnquiryChip({ lead }: { lead: Lead }) {
   if (lead.ai_verdict !== "not_enquiry") return null
   return (
@@ -814,6 +828,7 @@ function LeadTile({
           )}
           <PointsChip lead={lead} />
           <ReturningChip lead={lead} />
+          <MayBeFakeChip lead={lead} />
           <NotAnEnquiryChip lead={lead} />
         </div>
 
@@ -978,6 +993,7 @@ function LeadRow({
               the lead keeps its place in the pool and the agent
               decides; this only says where to start. */}
           <ReturningChip lead={lead} />
+          <MayBeFakeChip lead={lead} />
           <NotAnEnquiryChip lead={lead} />
           {isHidden && <EyeOff className="h-3.5 w-3.5 text-slate-400 shrink-0" aria-label="Hidden from agents" />}
         </div>

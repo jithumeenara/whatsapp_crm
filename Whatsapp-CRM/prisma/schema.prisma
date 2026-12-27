@@ -3349,6 +3349,8 @@ model Lead {
   tasks               Task[]
   deals               Deal[]
   lead_ad_submissions LeadAdSubmission[]
+  /// Lead AI step 7b (migration 248): "May be fake" with its reasons, or a person's "Not fake".
+  fake_flag           LeadFakeFlag?
   ai_judgements       AiJudgement[]
 
   @@map("leads")
@@ -4868,6 +4870,22 @@ model LeadAgentOffer {
 
   @@index([account_id, status, ends_at], map: "lead_agent_offers_account_status")
   @@map("lead_agent_offers")
+}
+
+/// Lead AI step 7b (migration 248): one row per lead that looked fake, or that a person cleared.
+model LeadFakeFlag {
+  lead_id    String    @id @db.Uuid
+  account_id String    @db.Uuid
+  reasons    String[]  @default([])
+  flagged_at DateTime? @db.Timestamptz(6)
+  cleared_by String?   @db.Uuid
+  cleared_at DateTime? @db.Timestamptz(6)
+  created_at DateTime  @default(now()) @db.Timestamptz(6)
+  updated_at DateTime  @default(now()) @updatedAt @db.Timestamptz(6)
+  lead       Lead      @relation(fields: [lead_id], references: [id], onDelete: Cascade)
+
+  @@index([account_id, flagged_at], map: "lead_fake_flags_account_flagged")
+  @@map("lead_fake_flags")
 }
 
 /// What a business tells an AI agent about itself (migration 217): layer 2 of

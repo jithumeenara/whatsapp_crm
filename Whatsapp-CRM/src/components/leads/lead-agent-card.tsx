@@ -134,16 +134,19 @@ export function LeadAgentCard({ leadId }: { leadId: string }) {
   const [mode, setMode] = useState<string>('off')
   const [items, setItems] = useState<AgentItem[]>([])
   const [error, setError] = useState<string | null>(null)
+  const [fake, setFake] = useState<string[] | null>(null)
+  const [clearing, setClearing] = useState(false)
   const loadSeq = useRef(0)
 
   const load = useCallback(async () => {
     const seq = ++loadSeq.current
     try {
       const res = await apiFetch(`/api/lead-agent/actions?lead_id=${encodeURIComponent(leadId)}`)
-      const j = (await res.json()) as { mode: string; items: AgentItem[] }
+      const j = (await res.json()) as { mode: string; items: AgentItem[]; fake?: unknown }
       if (seq !== loadSeq.current) return
       setMode(typeof j.mode === 'string' ? j.mode : 'off')
       setItems(Array.isArray(j.items) ? j.items : [])
+      setFake(Array.isArray(j.fake) ? j.fake.filter((r): r is string => typeof r === 'string') : null)
       setError(null)
     } catch (err) {
       if (seq !== loadSeq.current) return
@@ -157,6 +160,22 @@ export function LeadAgentCard({ leadId }: { leadId: string }) {
     return everyWhileVisible(() => void load(), 60_000)
   }, [load])
 
+  // Step 7b: a person says the lead is real; Lead AI works it again.
+  async function notFake() {
+    if (clearing) return
+    setClearing(true)
+    try {
+      await apiFetch(`/api/lead-agent/fake/${encodeURIComponent(leadId)}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'not_fake' }) })
+      toast.success('Marked as real. Lead AI will work this lead again.')
+      await load()
+    } catch (err) {
+      console.error('[lead-agent] not-fake failed', err)
+      toast.error(errorText(err, 'Could not save. Try again.'))
+    } finally {
+      setClearing(false)
+    }
+  }
+
   if (mode === 'off' && !error) return null
   const open = items.filter((i) => i.status === 'suggested' || i.status === 'draft')
   const done = items.filter((i) => i.status !== 'suggested' && i.status !== 'draft').slice(0, 5)
@@ -166,6 +185,16 @@ export function LeadAgentCard({ leadId }: { leadId: string }) {
         <Bot className="h-4 w-4 text-indigo-600" aria-hidden="true" /> Lead AI agent
       </h3>
       {error && <p role="alert" className="mt-1 text-[12px] text-rose-600">{error}</p>}
+      {fake && fake.length > 0 && (
+        <div className="mt-2 rounded-xl border border-amber-200 bg-amber-50 p-2.5">
+          <p className="text-[12px] font-semibold text-amber-800">May be fake</p>
+          <ul className="mt-1 list-disc space-y-0.5 pl-4 text-[11.5px] text-amber-800">{fake.map((r) => <li key={r} className="break-words">{r}</li>)}</ul>
+          <p className="mt-1 text-[11.5px] text-amber-700">Lead AI does not assign or follow up this lead until someone checks it.</p>
+          <button type="button" onClick={() => void notFake()} disabled={clearing} className="mt-2 inline-flex h-8 items-center gap-1.5 rounded-lg border border-amber-300 bg-white px-3 text-[12px] font-semibold text-amber-800 hover:bg-amber-100 disabled:opacity-60">
+            {clearing && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />} Not fake
+          </button>
+        </div>
+      )}
       {open.length === 0 && !error && <p className="mt-1 text-[12px] text-slate-500">Nothing needs doing on this lead right now.</p>}
       {open.length > 0 && <ul className="mt-2 space-y-2">{open.map((i) => <AgentItemRow key={i.id} item={i} onChanged={() => void load()} />)}</ul>}
       <div className="mt-2 empty:hidden"><OpenDecisions leadId={leadId} wrap={false} /></div>

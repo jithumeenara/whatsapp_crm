@@ -14,6 +14,7 @@ import { loadActivity } from '../activity'
 import { changeLabel, judgeChange } from '../change'
 import { pushFirstCall, pushIdle } from './agents'
 import { cleanPersonName } from '@/lib/auth/person-name'
+import { fakeLeadStats } from '../../fake-leads'
 
 const SPEED_LABEL: Record<SpeedBucket, string> = {
   min5: 'Within 5 minutes', hour1: '5 to 60 minutes', day1: '1 to 24 hours', later: 'After a day', none: 'Not answered yet',
@@ -22,7 +23,7 @@ const SPEED_LABEL: Record<SpeedBucket, string> = {
 export async function leadReport(c: ReportContext): Promise<ReportDoc> {
   const p = c.q.period
   const comparing = c.q.compare !== 'none'
-  const [s, prev, data, speed, act] = await Promise.all([
+  const [s, prev, data, speed, act, fake] = await Promise.all([
     buildSummary({ accountId: c.accountId, userId: c.userId, period: p, now: c.now, tz: c.tz }),
     comparing ? buildSummary({ accountId: c.accountId, userId: c.userId, period: previousAsMain(p), now: c.now, tz: c.tz }) : null,
     loadPresentation({ accountId: c.accountId, period: p, tz: c.tz, now: c.now, userId: c.userId, skipMeta: true }),
@@ -31,6 +32,7 @@ export async function leadReport(c: ReportContext): Promise<ReportDoc> {
       console.error('[reports] lead activity failed:', err instanceof Error ? err.message : err)
       return null
     }),
+    fakeLeadStats({ accountId: c.accountId, userId: c.userId, from: p.from, to: p.to }),
   ])
   const before = (v: number) => (comparing ? v : null)
   const conv = pct(s.wonInPeriod, s.cohort.total)
@@ -96,6 +98,26 @@ export async function leadReport(c: ReportContext): Promise<ReportDoc> {
       ]
     }),
   })
+
+  if (fake && fake.fake > 0) {
+    const fakeRows = (rows: typeof fake.bySource, asWords: boolean) => rows.filter((x) => x.fake > 0).map((x) => [
+      cell(asWords && x.label !== 'Unknown' ? words(x.label) : x.label),
+      cell(num(x.total), x.total),
+      cell(num(x.fake), x.fake),
+      cell(pctText(pct(x.fake, x.total)), pct(x.fake, x.total)),
+    ])
+    const cols = (first: string) => [{ label: first, align: 'left' as const, width: 2 }, { label: 'Leads', align: 'right' as const }, { label: 'May be fake', align: 'right' as const }, { label: 'Share', align: 'right' as const }]
+    blocks.push({
+      kind: 'table', id: 'fake-sources', title: 'Leads that may be fake, by source',
+      columns: cols('Source'),
+      rows: fakeRows(fake.bySource, true),
+      total: [cell('Total'), cell(num(fake.total), fake.total), cell(num(fake.fake), fake.fake), cell(pctText(pct(fake.fake, fake.total)), pct(fake.fake, fake.total))],
+    })
+    if (fake.byAd.length) {
+      blocks.push({ kind: 'table', id: 'fake-ads', title: 'Leads that may be fake, by ad', columns: cols('Ad'), rows: fakeRows(fake.byAd, false) })
+    }
+    blocks.push({ kind: 'text', id: 'fake-note', style: 'note', lines: ['Lead AI marks a lead when its number, name or email looks made up, or the same person sent many leads in a day. Leads a person marked Not fake are not counted.'] })
+  }
 
   if (data.categories.rows.length) {
     const days = data.period.days

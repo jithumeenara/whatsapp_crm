@@ -64,8 +64,19 @@ export async function GET(req: NextRequest) {
       take: leadId ? 30 : 100,
       select: { id: true, lead_id: true, action: true, status: true, reason: true, payload: true, created_at: true },
     })
+    // Step 7b: on one lead's card, "May be fake" and why (only when flagged). A failure only loses the note.
+    let fake: string[] | null = null
+    if (leadId && titles.has(leadId)) {
+      try {
+        const f = await prisma.leadFakeFlag.findFirst({ where: { lead_id: leadId, account_id: ctx.accountId, flagged_at: { not: null } }, select: { reasons: true } })
+        fake = f ? f.reasons : null
+      } catch (err) {
+        console.error('[lead-agent] fake flag read failed:', err instanceof Error ? err.message : err)
+      }
+    }
     return NextResponse.json({
       mode: settings.mode,
+      ...(fake ? { fake } : {}),
       items: rows.map((r) => {
         const p = (r.payload ?? {}) as Record<string, unknown>
         return {

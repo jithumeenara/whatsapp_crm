@@ -969,6 +969,8 @@ export interface Lead {
   /** From /api/leads: the contact's newest closed lead created before this
    *  one ("Returning" badge). Absent for a first lead. */
   returning?: { outcome: 'won' | 'lost' | 'closed'; closed_at: string } | null;
+  /** Lead AI step 7b: "May be fake" and why (only when flagged). */
+  may_be_fake?: string[] | null;
   /** In the customer's own words where it could quote them. */
   ai_reason?: string | null;
   ai_confidence?: string | null;

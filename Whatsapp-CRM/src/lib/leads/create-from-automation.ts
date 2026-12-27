@@ -139,15 +139,21 @@ export async function createLeadFromAutomation(args: {
 
   const contact = await prisma.contact.findFirst({
     where: { id: args.contactId, account_id: args.accountId },
-    select: { name: true, phone: true },
+    select: { name: true, phone: true, email: true },
   })
   if (!contact) return { created: false, detail: 'skipped — contact not found' }
+
+  // Lead AI step 7b: while Lead AI is on, a lead that may be fake is not handed to anyone.
+  // It waits in New Leads, flagged, for a person to look ("Not fake" on its card).
+  const fake = await fakeAtCreation(args.accountId, args.contactId, contact)
 
   // ── Who gets it ──────────────────────────────────────────────────
   const method = leadAssignMethod(config)
   let assignee: { userId: string; reason: string } | null = null
   let poolReason: string | null = null
-  if (method !== 'pool') {
+  if (fake.length) {
+    poolReason = `May be fake: ${fake.join(' ')}`
+  } else if (method !== 'pool') {
     const { chooseAssignee } = await import('@/lib/agents/assign')
     // The person already handling this customer's chat keeps them, if they
     // are here — a returning customer is not handed to a stranger.
@@ -192,6 +198,11 @@ export async function createLeadFromAutomation(args: {
     },
     select: { id: true },
   })
+
+  if (fake.length) {
+    const { recordFakeCheck } = await import('@/lib/lead-agent/fake-lead')
+    await recordFakeCheck(args.accountId, lead.id, fake, new Date())
+  }
 
   if (assignee) {
     await announceAutoAssignment({
@@ -364,5 +375,27 @@ async function askModel(args: {
       err instanceof Error ? err.message : err,
     )
     return 'error'
+  }
+}
+
+/**
+ * Why a new lead for this contact may be fake, only while Lead AI may act (Assist or Autopilot).
+ * In Suggest it only watches: the lead is routed as set, and the sweep flags it later.
+ * Never throws: a failure means none.
+ */
+async function fakeAtCreation(accountId: string, contactId: string, contact: { name: string | null; phone: string | null; email: string | null }): Promise<string[]> {
+  try {
+    const { getAgentSettings } = await import('@/lib/lead-agent/store')
+    const { capabilitiesOf, normalizeMode } = await import('@/lib/lead-agent/modes')
+    if (!capabilitiesOf(normalizeMode((await getAgentSettings(accountId)).mode)).writesInternally) return []
+    const { fakeReasons } = await import('@/lib/lead-agent/fake-lead')
+    // The same rule as the sweep: this lead plus the person's leads in the day before it.
+    const earlier = await prisma.lead.count({
+      where: { account_id: accountId, contact_id: contactId, person_id: null, is_hidden: false, ai_suggested: false, created_at: { gte: new Date(Date.now() - 86_400_000) } },
+    })
+    return fakeReasons({ phone: contact.phone, name: contact.name, email: contact.email, leadsToday: earlier + 1 })
+  } catch (err) {
+    console.error('[leads] fake check at creation failed:', err instanceof Error ? err.message : err)
+    return []
   }
 }

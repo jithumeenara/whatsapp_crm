@@ -47,6 +47,7 @@ import { zonedInstant } from '@/lib/agents/zoned-time'
 import type { AgentMode } from '@/lib/lead-agent/modes'
 import { capabilitiesOf } from '@/lib/lead-agent/modes'
 import { claimAction } from '@/lib/lead-agent/store'
+import { flaggedAmong } from '@/lib/lead-agent/fake-lead'
 import type { AiOutcome } from '@/lib/lead-agent/decisions/ai-calls'
 import type { TranscriptRow } from '@/lib/ai/lead-summary'
 import { cleanLine, maskPhones } from '@/lib/notifications/member-alerts'
@@ -180,6 +181,11 @@ async function scanPromises(side: Side, args: ScanArgs, deps: PromiseDeps): Prom
   try {
     if (!(await hasPromiseColumns())) return result
     candidates = await loadCandidates(side, accountId, now, action)
+    // Step 7b: Lead AI does not follow up a lead that may be fake. A team member's own promise still counts.
+    if (side.name === 'customer' && candidates.length) {
+      const fake = await flaggedAmong(accountId, candidates.map((m) => m.lead_id))
+      if (fake.size) candidates = candidates.filter((m) => !fake.has(m.lead_id))
+    }
   } catch (err) {
     console.error(`[promise-words] ${side.name} candidates not loaded:`, err instanceof Error ? err.message : err)
     return result

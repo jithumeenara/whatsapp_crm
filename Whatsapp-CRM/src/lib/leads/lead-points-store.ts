@@ -18,6 +18,7 @@ import { prisma } from '@/lib/db'
 import { readStoredStage, type Signal, type Stage } from '@/lib/ai/temperature'
 import { scoreOptions } from '@/lib/ai/temperature-store'
 import { dayKey } from '@/lib/audit/zoned'
+import { flaggedAmong } from '@/lib/lead-agent/fake-lead'
 import {
   goingCold, leadPoints, pushHistory, readHistory, scoreWeekAgo, trendOf,
   type LeadPoints, type PointsInput,
@@ -190,6 +191,8 @@ export async function refreshAccountPoints(args: {
     const contactIds = [...new Set(rows.map((r) => r.contact_id).filter((v): v is string => !!v))]
     const [stages, overdue, wins] = await Promise.all([stagesFor(accountId, contactIds, now), overdueFor(accountId, rows.map((r) => r.id), now), loadWinStats(accountId, now)])
     const day = dayKey(now, tz)
+    // Step 7b: no going-quiet alert on a lead that may be fake.
+    const fake = teamOpen ? await flaggedAmong(accountId, rows.map((r) => r.id)) : new Set<string>()
 
     for (const row of rows) {
       const pts = leadPoints(inputOf(row, ladder, row.contact_id ? stages.get(row.contact_id) : undefined, overdue.get(row.id) ?? 0, wins), now)
@@ -213,7 +216,7 @@ export async function refreshAccountPoints(args: {
       }
       result.scored++
       // Never on the first scoring of a lead: switching this on must not flood owners with every old silence.
-      if (teamOpen && row.score_at && row.assigned_to && row.last_customer_at) {
+      if (teamOpen && row.score_at && row.assigned_to && row.last_customer_at && !fake.has(row.id)) {
         if (await warnGoingCold(accountId, row, pts, now)) result.warned++
       }
     }
@@ -253,14 +256,17 @@ export const SORT_CAP = 5000
  * best score first; unscored ones last, newest first among equals.
  * Null when the score columns are missing (migration 242 not applied).
  */
-export async function pageByScore(accountId: string, ids: string[], offset: number, limit: number): Promise<string[] | null> {
+/** Step 7b: in the pool, a lead that may be fake goes after the rest. */
+const FAKE_LAST = Prisma.sql`EXISTS (SELECT 1 FROM lead_fake_flags f WHERE f.lead_id = leads.id AND f.account_id = leads.account_id AND f.flagged_at IS NOT NULL), `
+
+export async function pageByScore(accountId: string, ids: string[], offset: number, limit: number, fakeLast = false): Promise<string[] | null> {
   if (!ids.length) return []
   try {
     const rows = await prisma.$queryRaw<Array<{ id: string }>>(Prisma.sql`
       SELECT id FROM leads
       WHERE account_id = ${accountId}::uuid
         AND id IN (${Prisma.join(ids.map((id) => Prisma.sql`${id}::uuid`))})
-      ORDER BY (CASE WHEN ${NOT_SCORED} THEN NULL ELSE score_points END) DESC NULLS LAST, created_at DESC, id
+      ORDER BY ${fakeLast ? FAKE_LAST : Prisma.empty}(CASE WHEN ${NOT_SCORED} THEN NULL ELSE score_points END) DESC NULLS LAST, created_at DESC, id
       OFFSET ${Math.max(0, offset)} LIMIT ${Math.max(1, Math.min(limit, 100))}
     `)
     return rows.map((r) => r.id)

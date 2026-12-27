@@ -16,6 +16,7 @@
  */
 import { Prisma } from '@prisma/client'
 import { winBackRound } from './win-back'
+import { fakeReasons, flaggedAmong, loadFakeInput, recordFakeCheck } from './fake-lead'
 import { prisma } from '@/lib/db'
 import { withJobAudit } from '@/lib/audit/actors'
 import { businessTimezone } from '@/lib/ai/human-date'
@@ -111,6 +112,8 @@ export async function sweepAccount(accountId: string, now: Date, started = Date.
     if (Date.now() - started > RUN_BUDGET_MS) break
     let recheckAt: Date | undefined
     try {
+      // Step 7b: a lead that may be fake is not assigned or followed up. It waits for a person to look.
+      if (await mayBeFake(accountId, lead, now)) { processed++; continue }
       const { facts, chat } = await gatherFacts(lead, accountId, now, tz)
       const deps = await buildDeps({ lead, settings, mode, now, tz, chat, teamOpen })
       const r = await runLead(mode, facts, deps)
@@ -175,6 +178,19 @@ export async function sweepAccount(accountId: string, now: Date, started = Date.
   return { leads: processed, actions }
 }
 
+/** Step 7b: checks the lead and saves the outcome. true = flagged, so Lead AI leaves it alone. Never throws. */
+async function mayBeFake(accountId: string, lead: { id: string; contact_id: string | null }, now: Date): Promise<boolean> {
+  // No contact: no number, name or email to judge by.
+  if (!lead.contact_id) return false
+  try {
+    const input = await loadFakeInput(accountId, lead.id)
+    return await recordFakeCheck(accountId, lead.id, fakeReasons(input), now)
+  } catch (err) {
+    console.error(`[lead-agent] fake check failed for ${lead.id}:`, err instanceof Error ? err.message : err)
+    return false
+  }
+}
+
 async function markChecked(accountId: string, leadId: string, now: Date): Promise<void> {
   await prisma.$executeRaw(Prisma.sql`
     UPDATE leads SET lead_agent_checked_at = ${now.toISOString()}::timestamptz
@@ -217,12 +233,14 @@ async function askAboutStuckLeads(accountId: string, now: Date, tz: string, deci
     // Not cut to three first: a lead already decided this week is skipped ('open') and must not take a place.
     const leads = stuckCandidates(pickAtRisk(await loadAtRiskRows(accountId, now), now, settings?.sla_warn_hours ?? 24, await accountCurrency(accountId))).slice(0, STUCK_LOOK_AT)
     if (leads.length === 0) return 0
+    // Step 7b: no question about a lead that may be fake.
+    const fake = await flaggedAmong(accountId, leads.map((l) => l.id))
     const owners = [...new Set(leads.map((l) => l.assignedTo).filter((x): x is string => !!x))]
     const profiles = await prisma.profile.findMany({ where: { account_id: accountId, user_id: { in: owners } }, select: { user_id: true, full_name: true } })
     const nameOf = new Map(profiles.map((p) => [p.user_id, (p.full_name ?? '').trim().split(/\s+/)[0] || 'its owner']))
     let asked = 0
     for (const l of leads) {
-      if (!l.assignedTo) continue
+      if (!l.assignedTo || fake.has(l.id)) continue
       const r = await raiseStuckLead({
         accountId, lead: { id: l.id, contact_id: l.contactId, source: l.source }, ownerId: l.assignedTo, ownerName: nameOf.get(l.assignedTo) ?? 'its owner',
         customerName: l.name, waitingHours: l.waitingHours ?? 0, score: l.points, conversationId: l.conversationId,
