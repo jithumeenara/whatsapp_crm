@@ -54,6 +54,9 @@ export async function GET() {
 }
 
 const MAX_BODY = 30_000
+/** The column holds at most 20,000 characters (migration 236); quotes and
+ *  backslashes count twice when stored, so measure what is stored, with room. */
+const MAX_STORED = 18_000
 
 export async function PUT(req: Request) {
   try {
@@ -81,6 +84,10 @@ export async function PUT(req: Request) {
     const settings = { enabled: body.enabled, preset, playbook }
     if (settings.enabled && !effectivePlaybook(settings)) {
       return NextResponse.json({ error: 'Choose a kind of business first.' }, { status: 400 })
+    }
+
+    if (JSON.stringify(settings).length > MAX_STORED) {
+      return NextResponse.json({ error: 'The playbook is too long. Shorten some lines.' }, { status: 413 })
     }
 
     const exists = await prisma.aiConfig.findUnique({ where: { account_id: ctx.accountId }, select: { id: true } })

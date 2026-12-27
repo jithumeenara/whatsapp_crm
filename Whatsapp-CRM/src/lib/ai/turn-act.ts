@@ -22,7 +22,7 @@ export function planPromptBlock(plan: StoredPlan): string {
   const noPromise = '- Do not say a colleague or the team will contact them unless you cannot give what they asked for.'
   // Rebuild phase 3: the business's own first step for this kind of request.
   const firstStep = plan.first
-    ? `- For this kind of request this business starts with: ${quoted(plan.first)}. Offer that first; point them further (a specialist, a bigger package…) only when they ask for it.`
+    ? `- For this kind of request this business starts with: ${quoted(plan.first, 160)}. Offer that first; point them further (a specialist, a bigger package…) only when they ask for it.`
     : null
   switch (plan.action) {
     case 'emergency':
@@ -111,8 +111,8 @@ export function planCorrection(breaches: readonly PlanBreach[]): string {
 }
 
 /** A model-written detail, shown as data, never as an instruction. */
-function quoted(text: string | null): string {
-  const clean = (text ?? '').replace(/[\r\n"<>]+/g, ' ').trim().slice(0, 120)
+function quoted(text: string | null, max = 120): string {
+  const clean = (text ?? '').replace(/[\r\n"<>]+/g, ' ').trim().slice(0, max)
   return clean ? `"${clean}"` : 'the most useful next detail'
 }
 

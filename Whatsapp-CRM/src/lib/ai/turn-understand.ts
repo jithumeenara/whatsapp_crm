@@ -144,7 +144,8 @@ export const UNDERSTAND_INSTRUCTION = [
 export function buildUnderstandPrompt(input: Pick<UnderstandInput, 'history' | 'customerMessage' | 'tableNames' | 'situations' | 'further' | 'urgentAlso'>): string {
   const turns = input.history.slice(-UNDERSTAND_TURNS).map((t) => `${t.role === 'user' ? 'Customer' : 'Business'}: ${unfenced(t.text, 400)}`)
   const tables = input.tableNames.slice(0, MAX_TABLE_NAMES).map((n) => `"${unfenced(n, 60)}"`)
-  // The business's own words: data for the form, fenced like the chat text.
+  // The business's own words (only an admin writes them, never a customer):
+  // outside the <chat> fence, but cleaned the same way so they cannot touch it.
   const situations = (input.situations ?? []).slice(0, MAX_SITUATIONS).map((w, i) => {
     const further = unfenced(input.further?.[i] ?? '', 160)
     return `${i + 1}. ${unfenced(w, 160)}${further ? ` (go further when: ${further})` : ''}`

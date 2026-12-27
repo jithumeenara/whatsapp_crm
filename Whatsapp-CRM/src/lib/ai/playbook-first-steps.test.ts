@@ -114,3 +114,12 @@ describe('the reply follows it with "On"', () => {
     expect(readStoredPlan({ ...stored({}), first: 42 })?.first).toBeNull()
   })
 })
+
+describe('a long first step', () => {
+  it('reaches the reply prompt whole, up to the 160 a row keeps', () => {
+    const first = `${'A general consultation first '.repeat(5)}end`.slice(0, 160)
+    const block = planPromptBlock({ mode: 'act', understood: true, action: 'answer', rule: 'default', ask: null, step: null, intent: 'question', emotion: 'calm', red_flag: false, wants_person: false, tables: [], want: '', ms: 1, first })
+    expect(first.length).toBeGreaterThan(120)
+    expect(block).toContain(first.trim())
+  })
+})
