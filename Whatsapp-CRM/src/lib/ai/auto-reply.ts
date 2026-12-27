@@ -868,6 +868,11 @@ async function runAutoReply(args: AutoReplyArgs): Promise<AutoReplyOutcome> {
   const afterReply = async () => {
     if (promisedPerson) {
       void alertHandover({ accountId: args.accountId, conversationId: args.conversationId, reason: 'promised_contact', question: text })
+      // And a call back in somebody's list, so the promise is kept even
+      // when the alert reaches nobody (SP Fort, 2026-12-27).
+      void import('@/lib/agents/promise-follow-up')
+        .then((m) => m.keepContactPromise({ accountId: args.accountId, conversationId: args.conversationId, customerMessage: text }))
+        .catch((err) => console.error('[auto-reply] promise follow-up failed:', err instanceof Error ? err.message : err))
     }
     // What is now known about this chat, in the background (memory
     // "observe"/"act" only; does nothing when off).

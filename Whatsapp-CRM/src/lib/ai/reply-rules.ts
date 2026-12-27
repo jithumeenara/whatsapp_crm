@@ -11,12 +11,27 @@ import { localDate, localWeekday } from '@/lib/agents/zoned-time'
 /** "Today is Friday, 2026-12-19…" in the business's own zone. A model has no
  *  clock: without this it cannot turn "tomorrow at nine" into anything, nor
  *  tell an upcoming date from a past one. Empty if the zone is unusable. */
-export function businessNowBlock(timezone: string): string {
-  const today = localDate(timezone)
-  const weekday = localWeekday(timezone)
-  return today && weekday
-    ? `Today is ${weekday}, ${today}. The business operates in the ${timezone} time zone — every date and time you are told, or that you record, is in that zone.`
-    : ''
+export function businessNowBlock(timezone: string, now: Date = new Date()): string {
+  const today = localDate(timezone, now)
+  const weekday = localWeekday(timezone, now)
+  const time = localTime(timezone, now)
+  if (!today || !weekday) return ''
+  const day = `Today is ${weekday}, ${today}. The business operates in the ${timezone} time zone — every date and time you are told, or that you record, is in that zone.`
+  // Without the time a slot that ended this morning still reads as "today"
+  // (live test 2026-12-27: a Sunday OP offered three hours after it closed).
+  // Last line on purpose: it changes every minute (cache order, WEBb).
+  return time
+    ? `${day}\nIt is ${time} there now. A time slot earlier today has already passed: never offer it for today — say it is over for today and give the next day it runs.`
+    : day
+}
+
+/** "4:02 PM" in the business zone, or null for an unusable zone. */
+function localTime(timezone: string, now: Date): string | null {
+  try {
+    return new Intl.DateTimeFormat('en-US', { timeZone: timezone, hour: 'numeric', minute: '2-digit', hour12: true }).format(now)
+  } catch {
+    return null
+  }
 }
 
 /** Being described is not being scheduled: only dated, future items are
@@ -64,4 +79,6 @@ export const UNASKED_PROMISE_RULE = [
   'PROMISING A PERSON:',
   '- Say that a colleague will contact, call or reply to the customer only when they asked to speak to a person, when the material in this prompt does not answer what they asked, or when another instruction in this prompt tells you to.',
   '- If your reply already answers their question, do not add that line. End with the answer, or one short offer of more detail.',
+  // Owner, 2026-12-27: "the team will contact you" with no time asked.
+  '- When you do say a colleague will contact them (not in an emergency), end with one short question: when is a good time to call them? When they name a time, write it down with schedule_callback.',
 ].join('\n')

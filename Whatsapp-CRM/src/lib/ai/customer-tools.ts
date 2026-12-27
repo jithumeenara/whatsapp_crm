@@ -756,6 +756,13 @@ const TOOLS: Record<string, CustomerToolImpl> = {
           tool: 'schedule_callback', op: 'create', target: { type: 'follow_up', id: followUp.id },
           fields: ['due_at', 'title'], extra: lead?.id ? { lead_id: lead.id } : undefined,
         })
+        // The time they named replaces the "a colleague will contact you" placeholder.
+        if (ctx.contactId) {
+          const contactId = ctx.contactId
+          await import('@/lib/agents/promise-follow-up')
+            .then((m) => m.closePromiseFollowUps(ctx.accountId, contactId))
+            .catch((err) => console.error('[schedule_callback] placeholder not closed:', err instanceof Error ? err.message : err))
+        }
       } catch (err) {
         console.error('[schedule_callback] could not save:', err instanceof Error ? err.message : err)
         return {

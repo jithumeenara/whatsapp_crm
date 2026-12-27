@@ -126,6 +126,10 @@ export async function askForCallbackTime(args: {
       },
       select: { id: true },
     })
+    // That row now keeps any "a colleague will contact you" promise.
+    await import('./promise-follow-up')
+      .then((m) => m.closePromiseFollowUps(args.accountId, conversation.contact_id))
+      .catch((err) => console.error('[callback] placeholder not closed:', err instanceof Error ? err.message : err))
 
     // ── The buttons name the row they belong to ─────────────────────
     //
@@ -166,7 +170,7 @@ export async function askForCallbackTime(args: {
  * Falls back to whichever single rota is set when only one person has
  * one, which is the common case in a small team.
  */
-async function loadAccountHours(accountId: string) {
+export async function loadAccountHours(accountId: string) {
   // Not filtered in SQL: a JSON column cannot be compared to null in a
   // Prisma filter without special values, and a team is a handful of
   // rows anyway. The parser is the thing that decides what counts as a

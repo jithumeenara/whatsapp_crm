@@ -2235,6 +2235,9 @@ async function advanceFromNodeKey(
               if (!promisesPerson(reply)) return;
               const { alertHandover } = await import("@/lib/ai/handover-alert-send");
               await alertHandover({ accountId: run.account_id, conversationId, reason: "promised_contact", question: lastUserMessage });
+              // A call back in somebody's list too (promise-follow-up.ts).
+              const { keepContactPromise } = await import("@/lib/agents/promise-follow-up");
+              await keepContactPromise({ accountId: run.account_id, conversationId, customerMessage: lastUserMessage ?? "" });
             })
             .catch((err) => console.error("[ai_reply] alert failed:", err instanceof Error ? err.message : err));
         }

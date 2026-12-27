@@ -13,6 +13,7 @@
  */
 
 import type { StoredPlan } from './turn-practice'
+import { promisesPerson } from './promise-person'
 
 /** Rules for the chosen action, and nothing about the other actions. */
 export function planPromptBlock(plan: StoredPlan): string {
@@ -108,7 +109,7 @@ export function planNeedsPerson(plan: StoredPlan): boolean {
   return plan.action === 'emergency' || plan.rule === 'wants_person'
 }
 
-export type PlanBreach = 'question_on_close' | 'too_many_questions' | 'no_fit_question' | 'repeat_apology' | 'mentions_test'
+export type PlanBreach = 'question_on_close' | 'too_many_questions' | 'no_fit_question' | 'repeat_apology' | 'mentions_test' | 'repeat_question' | 'no_time_question'
 
 /** "Sorry" in the languages customers write; one per chat is enough. */
 const APOLOGY = /\b(sorry|apologi[sz]e|apologies|kshamikkanam|kshamikanam|maaf|maafi)\b|ക്ഷമിക്കണം|ക്ഷമിക്കുക|ക്ഷമ ചോദിക്കുന്നു|ക്ഷമാപണം/iu
@@ -130,7 +131,62 @@ export function planBreaches(reply: string, plan: StoredPlan, earlierReplies: re
   if (plan.action === 'check_fit' && q === 0) return ['no_fit_question']
   if (TEST_TALK.test(reply)) return ['mentions_test']
   if (plan.action !== 'emergency' && apologises(reply) && earlierReplies.some(apologises)) return ['repeat_apology']
+  // Not on goodbye: a question there is its own breach (question_on_close).
+  if (plan.action !== 'emergency' && plan.action !== 'close' && promisesPerson(reply) && !NAMES_TIME.test(reply) && !TIME_ASK.test(lastQuestion(reply) ?? '')) return ['no_time_question']
+  if (plan.action !== 'emergency' && asksAgain(reply, earlierReplies.slice(-2))) return ['repeat_question']
   return []
+}
+
+/** A promised call names its time already: "at 10:30 am", "10 മണിക്ക്". */
+const NAMES_TIME = /\b\d{1,2}(?::\d{2})?\s*(?:(?:am|pm)\b|a\.m\.|p\.m\.|mani)|\d{1,2}(?::\d{2})?\s*മണി/iu
+/** A question about when (owner, 2026-12-27: a promise must ask when suits them). */
+const TIME_ASK = /\b(when|what time|which time|good time|convenient)|എപ്പോ|സമയ|സൗകര്യ|ഫ്രീ|eppo|samay|sowkary|soukary/iu
+
+/** The question a reply ends on, or null. */
+function lastQuestion(text: string): string | null {
+  const qs = text
+    .replace(/\bhttps?:\/\/\S+/gi, ' ')
+    .split(/(?<=[.!?؟।\n])\s*/)
+    .filter((s) => s.includes('?') || s.includes('؟'))
+  return qs.length ? qs[qs.length - 1] : null
+}
+
+/** Words that make a question a question, not what it is about (review
+ *  2026-12-27: "which date would you like…" matched "which doctor would you like…"). */
+const FILLER = new Set(['what', 'which', 'when', 'where', 'who', 'whom', 'how', 'would', 'could', 'can', 'will', 'shall', 'should', 'you', 'your', 'like', 'the', 'is', 'are', 'was', 'do', 'does', 'did', 'for', 'with', 'of', 'in', 'on', 'at', 'me', 'my', 'we', 'our', 'us', 'please', 'want', 'need', 'be', 'it', 'this', 'that', 'there', 'any', 'some', 'and', 'or', 'to', 'an', 'a', 'i', 'have', 'has', 'get', 'tell', 'let', 'know', 'any'])
+
+/** Word stems that survive Malayalam endings ("ചെയ്യണോ" / "ചെയ്യണമെന്നുണ്ടോ"):
+ *  the first three letters of each word of three or more letters, filler dropped. */
+function stems(text: string): Set<string> {
+  const out = new Set<string>()
+  for (const w of text.toLowerCase().split(/[^\p{L}\p{M}]+/u)) {
+    const letters = [...w]
+    if (letters.length >= 3 && !FILLER.has(w.replace(/['’]s$/, ''))) out.add(letters.slice(0, 3).join(''))
+  }
+  return out
+}
+
+/**
+ * The reply ends on the question one of the last replies already asked
+ * (SP Fort, 2026-12-27: the same booking offer three replies running while
+ * the customer asked about other things). Most of the shorter question's
+ * content stems in the other one counts as the same question; one
+ * differing detail (date vs doctor, name vs age) does not.
+ */
+function asksAgain(reply: string, lastReplies: readonly string[]): boolean {
+  const q = lastQuestion(reply)
+  if (!q) return false
+  const a = stems(q)
+  if (a.size < 2) return false
+  return lastReplies.some((earlier) => {
+    const e = lastQuestion(earlier)
+    if (!e) return false
+    const b = stems(e)
+    if (b.size < 2) return false
+    let shared = 0
+    for (const x of a) if (b.has(x)) shared++
+    return shared / Math.min(a.size, b.size) >= 0.75
+  })
 }
 
 /** A rewrite (for an invented claim) adds no breach the reply did not have. */
@@ -160,6 +216,8 @@ export function planCorrection(breaches: readonly PlanBreach[]): string {
     no_fit_question: 'Do not go ahead yet. Rewrite your reply as one gentle question: is what they ask for meant for what they told you earlier, or for something else?',
     repeat_apology: 'You already apologised earlier in this chat. Rewrite your reply without an apology.',
     mentions_test: 'Do not remark that the customer is testing you. Rewrite your reply without it.',
+    no_time_question: 'You told them a colleague will contact them. End your reply with one short question: when is a good time to call them? Ask no other question.',
+    repeat_question: 'You already asked that question in your last reply and they moved on. Rewrite your reply: answer what they asked now and do not ask that question again.',
   }
   return `CORRECTION:\n${breaches.map((b) => `- ${fix[b]}`).join('\n')}`
 }
