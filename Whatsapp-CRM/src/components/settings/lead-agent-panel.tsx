@@ -19,6 +19,7 @@ import { TrainAgentSection } from '@/components/ai-agents/train-agent-section'
 import { AgentAlertsBlock } from '@/components/ai-agents/agent-alerts-block'
 import { LeadDecisionsTab } from './lead-decisions-tab'
 import { LeadAgentPractice } from './lead-agent-practice'
+import { LeadAgentLearned } from './lead-agent-learned'
 import { LeadAgentOffers } from './lead-agent-offers'
 import { MODE_COPY, RECOMMENDED_MODE, MAX_DAILY_CAP, type AgentMode } from '@/lib/lead-agent/modes'
 
@@ -177,6 +178,7 @@ export function LeadAgentPanel() {
                 <TabsTrigger value="decisions" className="px-3">Decisions when stuck</TabsTrigger>
                 <TabsTrigger value="winback" className="px-3">Win back</TabsTrigger>
                 <TabsTrigger value="practice" className="px-3">Practice report</TabsTrigger>
+                {canEdit && <TabsTrigger value="learned" className="px-3">What I learned</TabsTrigger>}
               </TabsList>
             </div>
 
@@ -317,6 +319,13 @@ export function LeadAgentPanel() {
             <TabsContent value="practice" className="pt-3">
               <LeadAgentPractice mode={data.mode} canEdit={canEdit} />
             </TabsContent>
+
+            {/* Step 7e. Not kept mounted: read when the tab is opened. Owners and admins only (it names staff). */}
+            {canEdit && (
+              <TabsContent value="learned" className="pt-3">
+                <LeadAgentLearned canEdit={canEdit} />
+              </TabsContent>
+            )}
           </Tabs>
         </div>
       </div>

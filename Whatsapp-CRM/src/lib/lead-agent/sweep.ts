@@ -169,6 +169,11 @@ export async function sweepAccount(accountId: string, now: Date, started = Date.
   if (capabilitiesOf(mode).writesInternally && teamOpen) {
     if (nudges > 0) await tellAdminsOnTelegram(accountId, now, `Lead AI agent: ${nudges} lead${nudges === 1 ? '' : 's'} need${nudges === 1 ? 's' : ''} attention. Open Leads in the CRM.`, 'tg_nudge', `${dayKey(now, tz)}-${Math.floor(minutesNowIn(tz, now) / 180)}`)
     actions += await dailyBrief(accountId, now, tz)
+    // Step 7e: on Monday, last week's "what I learned" report to owners and admins (once a week).
+    if (minutesNowIn(tz, now) >= BRIEF_FROM_MINUTE && Date.now() - started <= RUN_BUDGET_MS) {
+      const { weeklyLearned } = await import('./weekly-learned')
+      actions += await weeklyLearned(accountId, now, tz)
+    }
   }
   // Step 5: a good lead left waiting by its owner: ask the business owner whether to move it (at most 3 a day).
   // Part of "Ask who gets a lead when unsure", so that one switch turns both off.
