@@ -52,6 +52,7 @@ import { engineSendVoiceNote } from "@/lib/flows/meta-send";
 import { hasUnspeakableDetail } from "@/lib/ai/tts";
 import { retryOnce, splitForVoice, voiceSpokenLimit } from "@/lib/ai/voice-split";
 import { buildReplyMeta, recordReplyMeta } from "@/lib/ai/reply-sources";
+import type { ReplyActs } from "@/lib/ai/reply-acts-meta";
 import { historyTurns, type HistoryTurn } from "@/lib/ai/history";
 import { checkSafetyGuard } from "@/lib/ai/safety-guard";
 import { recordAiUsage } from "@/lib/ai/usage";
@@ -2108,8 +2109,21 @@ async function advanceFromNodeKey(
           plan: turn.plan,
           claims: turn.claims,
         }).catch(() => null);
+        // What the sent reply did, read once after it went (reply-acts.ts).
+        let actsRun: Promise<ReplyActs | null> | null = null;
+        const replyActs = () =>
+          (actsRun ??= import("@/lib/ai/reply-acts")
+            .then((m) => m.readReplyActs({ accountId: run.account_id, apiKey: geminiApiKey, reply }))
+            .catch(() => null));
+        // The meta first, as soon as it is ready; the acts merged in after it.
         const explain = (providerMessageId: string | undefined) =>
-          void recordReplyMeta({ conversationId: run.conversation_id!, providerMessageId, meta: replyMeta });
+          void recordReplyMeta({ conversationId: run.conversation_id!, providerMessageId, meta: replyMeta })
+            .then(async () => {
+              const acts = await replyActs();
+              const { storeReplyActs } = await import("@/lib/ai/reply-acts");
+              await storeReplyActs({ conversationId: run.conversation_id!, providerMessageId, acts });
+            })
+            .catch(() => {});
 
         // Answer a voice note with a voice note.
         //
@@ -2232,7 +2246,8 @@ async function advanceFromNodeKey(
           const conversationId = run.conversation_id;
           void import("@/lib/ai/promise-person")
             .then(async ({ promisesPerson }) => {
-              if (!promisesPerson(reply)) return;
+              // Words, or the read of the sent reply (reply-acts.ts).
+              if (!promisesPerson(reply) && !(await replyActs())?.promises) return;
               const { alertHandover } = await import("@/lib/ai/handover-alert-send");
               await alertHandover({ accountId: run.account_id, conversationId, reason: "promised_contact", question: lastUserMessage });
               // A call back in somebody's list too (promise-follow-up.ts).

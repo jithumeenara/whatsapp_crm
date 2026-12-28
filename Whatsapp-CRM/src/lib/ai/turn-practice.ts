@@ -34,6 +34,8 @@ export interface StoredPlan {
   step: string | null
   /** The playbook's first step this reply starts from (rebuild phase 3), when one matched. */
   first?: string | null
+  /** One of the last two replies offered the next step, as read after it was sent (reply-acts.ts). */
+  offeredBefore?: boolean
   intent: Intent | null
   emotion: Emotion | null
   red_flag: boolean
@@ -50,7 +52,7 @@ export async function startPractice(args: {
   geminiApiKey: () => string | null
   /** A live chat (auto-reply or a chatbot step), not a draft, test or eval. */
   live: boolean
-  history: ReadonlyArray<{ role: 'user' | 'model'; text: string; checkedFit?: boolean }>
+  history: ReadonlyArray<{ role: 'user' | 'model'; text: string; checkedFit?: boolean; byAssistant?: boolean; offered?: boolean }>
   customerMessage: string
   awaitingHuman: boolean
   nextStep: NextStep | null
@@ -93,6 +95,7 @@ export async function startPractice(args: {
       ask: plan.ask,
       step: plan.step,
       ...(plan.first ? { first: plan.first } : {}),
+      ...(args.history.filter((t) => t.byAssistant).slice(-2).some((t) => t.offered) ? { offeredBefore: true } : {}),
       intent: u?.intent ?? null,
       emotion: u?.emotion ?? null,
       red_flag: u?.redFlag ?? false,

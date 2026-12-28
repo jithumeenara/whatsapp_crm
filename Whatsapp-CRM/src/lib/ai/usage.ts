@@ -57,6 +57,8 @@ export type UsageFeature =
   /// material before sending (claim-check.ts). Its own line, like
   /// 'understand': it runs on every reply when switched on.
   | 'claim_check'
+  /// Reading what a sent reply did (reply-acts.ts): offered, promised.
+  | 'reply_acts'
   /// Grading a run of the evaluation suite. Tracked separately from
   /// 'test' so a suite run's cost is visible as its own line rather
   /// than blurred into the Test AI screen's usage.

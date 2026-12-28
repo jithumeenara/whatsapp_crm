@@ -21,7 +21,8 @@ export function planPromptBlock(plan: StoredPlan, earlierReplies: readonly strin
   // SP Fort, Jikku, 2026-12-27: a booking offer at the end of every reply.
   // Said before writing, not blocked after: only the model sees whether they
   // just said yes, and then the next step of it must go on (review).
-  const offered = offeredRecently(earlierReplies)
+  // Read after each reply was sent (reply-acts.ts), or by words for older ones.
+  const offered = plan.offeredBefore === true || offeredRecently(earlierReplies)
   const noReoffer = '- One of your last replies already offered the next step (booking, order, visit, enrolment…). Do not offer it again unless they have just said yes or asked for it; if they did, carry on with it.'
   // SP Fort, 2026-12-23: "our team will contact you" mid-booking. Said, it
   // still alerts the team (auto-reply promisedPerson); this says when not to.

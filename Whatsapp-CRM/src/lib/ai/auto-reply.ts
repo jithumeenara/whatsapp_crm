@@ -42,7 +42,8 @@ import { speak } from './speech'
 import { hasUnspeakableDetail } from './tts'
 import { retryOnce, splitForVoice, voiceSpokenLimit } from './voice-split'
 import { showTypingOnChannel } from './channel-typing'
-import { getProviderKeys } from './providers/registry'
+import { geminiCredentials, getProviderKeys } from './providers/registry'
+import type { ReplyActs } from './reply-acts-meta'
 import { alertHandover } from './handover-alert-send'
 import { promisesPerson } from './promise-person'
 import { CLARIFY_SOURCE, makeClarifyingQuestion, shouldAskToClarify } from './clarify'
@@ -835,8 +836,23 @@ async function runAutoReply(args: AutoReplyArgs): Promise<AutoReplyOutcome> {
     plan: turn.plan,
     claims: turn.claims,
   }).catch(() => null)
+  // What the sent reply did (offered the next step, promised someone will
+  // be in touch), read once and never waited on by the customer
+  // (reply-acts.ts; SP Fort 2026-12-28, word lists missed both).
+  let actsRun: Promise<ReplyActs | null> | null = null
+  const replyActs = () =>
+    (actsRun ??= import('./reply-acts')
+      .then((m) => m.readReplyActs({ accountId: args.accountId, apiKey: geminiCredentials(aiConfig).apiKey, reply }))
+      .catch(() => null))
+  // The meta first, as soon as it is ready; the acts merged in after it.
   const explain = (providerMessageId: string | undefined) =>
     void recordReplyMeta({ conversationId: args.conversationId, providerMessageId, meta: replyMeta })
+      .then(async () => {
+        const acts = await replyActs()
+        const { storeReplyActs } = await import('./reply-acts')
+        await storeReplyActs({ conversationId: args.conversationId, providerMessageId, acts })
+      })
+      .catch(() => {})
 
   // The assistant handed this conversation to one of the business's own
   // chatbots, and that bot has already sent its first message. Sending
@@ -864,16 +880,20 @@ async function runAutoReply(args: AutoReplyArgs): Promise<AutoReplyOutcome> {
     turn.decision.notifyHuman && asksFirstOn(args.channel) && conversation?.status !== 'pending' && (await handoverSettingsFor(args.accountId)).ask_first
   // The reply tells the customer a colleague will be in touch, without a
   // handover: the team still hears of it (once per exchange).
-  const promisedPerson = !turn.decision.notifyHuman && promisesPerson(reply)
+  const askedForPerson = Boolean(turn.decision.notifyHuman)
+  const promisedPerson = !askedForPerson && promisesPerson(reply)
+  const keepPromise = () => {
+    void alertHandover({ accountId: args.accountId, conversationId: args.conversationId, reason: 'promised_contact', question: text })
+    // And a call back in somebody's list, so the promise is kept even
+    // when the alert reaches nobody (SP Fort, 2026-12-27).
+    void import('@/lib/agents/promise-follow-up')
+      .then((m) => m.keepContactPromise({ accountId: args.accountId, conversationId: args.conversationId, customerMessage: text }))
+      .catch((err) => console.error('[auto-reply] promise follow-up failed:', err instanceof Error ? err.message : err))
+  }
   const afterReply = async () => {
-    if (promisedPerson) {
-      void alertHandover({ accountId: args.accountId, conversationId: args.conversationId, reason: 'promised_contact', question: text })
-      // And a call back in somebody's list, so the promise is kept even
-      // when the alert reaches nobody (SP Fort, 2026-12-27).
-      void import('@/lib/agents/promise-follow-up')
-        .then((m) => m.keepContactPromise({ accountId: args.accountId, conversationId: args.conversationId, customerMessage: text }))
-        .catch((err) => console.error('[auto-reply] promise follow-up failed:', err instanceof Error ? err.message : err))
-    }
+    if (promisedPerson) keepPromise()
+    // Words missed it, the read of the reply did not (reply-acts.ts).
+    else if (!askedForPerson) void replyActs().then((a) => { if (a?.promises) keepPromise() })
     // What is now known about this chat, in the background (memory
     // "observe"/"act" only; does nothing when off).
     void import('./conversation-memory-update')

@@ -15,6 +15,8 @@
 
 import { normalizeMalayalam } from './term-bridge'
 
+import { actsFromMeta } from './reply-acts-meta'
+
 export interface HistoryTurn {
   role: 'user' | 'model'
   text: string
@@ -22,6 +24,8 @@ export interface HistoryTurn {
   byAssistant?: boolean
   /** This reply asked the "does it fit what you said?" check, with On (turn-decide.ts). */
   checkedFit?: boolean
+  /** This reply offered the next step, as read after it was sent (reply-acts.ts). */
+  offered?: boolean
 }
 
 export interface HistoryRow {
@@ -135,7 +139,8 @@ export function historyTurns(rows: readonly HistoryRow[]): HistoryTurn[] {
     if (row.sender_type === 'agent') text = `${TEAM_MEMBER_MARKER} ${text}`
     const plan = byAssistant ? (row.ai_meta as { plan?: { mode?: unknown; action?: unknown } } | null)?.plan : undefined
     const checkedFit = plan?.mode === 'act' && plan.action === 'check_fit'
-    out.push({ role: row.sender_type === 'customer' ? 'user' : 'model', text, ...(byAssistant ? { byAssistant: true } : {}), ...(checkedFit ? { checkedFit: true } : {}) })
+    const offered = byAssistant && actsFromMeta(row.ai_meta)?.offers === true
+    out.push({ role: row.sender_type === 'customer' ? 'user' : 'model', text, ...(byAssistant ? { byAssistant: true } : {}), ...(checkedFit ? { checkedFit: true } : {}), ...(offered ? { offered: true } : {}) })
   }
   return out
 }
