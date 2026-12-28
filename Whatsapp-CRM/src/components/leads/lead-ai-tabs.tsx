@@ -76,7 +76,7 @@ export function LeadAiTabs({ sections }: { sections: Section[] }) {
       >
         <div
           data-lead-ai-bar
-          className="-mx-1 overflow-x-auto overflow-y-hidden px-1 pb-1"
+          className="scroll-styled -mx-1 overflow-x-auto overflow-y-hidden px-1 pb-1"
         >
           <TabsList variant="line" className="h-10 w-max">
             {sections.map((s) => (
