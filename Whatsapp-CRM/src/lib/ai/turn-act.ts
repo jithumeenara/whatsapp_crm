@@ -144,9 +144,11 @@ const TIME_ASK = /\b(when|what time|which time|good time|best time|suitable time
 function lastQuestion(text: string): string | null {
   const qs = text
     .replace(/\bhttps?:\/\/\S+/gi, ' ')
-    .split(/(?<=[.!?؟।\n])\s*/)
+    // "Dr. Anil" is one name, not the end of a question (review).
+    .replace(/\b(Dr|Mr|Mrs|Ms|Prof|Smt|Sri)\.\s/gi, '$1 ')
+    .split(/(?<=[.!?؟।])\s+|\n/)
     .filter((s) => s.includes('?') || s.includes('؟'))
-  return qs.length ? qs[qs.length - 1] : null
+  return qs.length ? qs[qs.length - 1].trim() : null
 }
 
 /** Words that make a question a question, not what it is about (review
@@ -192,8 +194,16 @@ const OFFER_WORD = /\b(?:book|booking|appointment|reserve|reservation|enrol|enro
 /** Asked as "do you want it?", not as a step of it ("which date…?"). */
 const WANT_FORM = /\b(?:would you like|do you want|shall i|should i|can i help|want me to|interested in|like me to)\b|ണമെന്നുണ്ടോ|ണോ\?|താല്പര്യമുണ്ടോ|താൽപ്പര്യമുണ്ടോ|താൽപര്യമുണ്ടോ|സഹായിക്കേണ്ടതുണ്ടോ|സഹായിക്കട്ടെ|സഹായിക്കണോ|ചെയ്യട്ടെ|ആഗ്രഹിക്കുന്നുണ്ടോ|\bsahay|\bcheyyatte\b|\bvenno\b/iu
 const WH_WORD = /\b(?:which|what|when|where|who|whom|how)\b|ഏത|എന്ത|എപ്പോ|എവിടെ|ആര[ുെ]|എത്ര|എങ്ങനെ|പേര|വയസ്സ/iu
+/** Ends by asking whether they want it, whatever comes before (live test
+ *  2026-12-28: "ഇവരിൽ ആരെയാണ് കാണേണ്ടത്, …ബുക്ക് ചെയ്യണമെന്നുണ്ടോ?",
+ *  "…ബുക്ക് ചെയ്യണോ സാർ/മാഡം?"). */
+// Not a bare "ണോ": "…നാളെ ആണോ?" (is it tomorrow?) is a step, not an offer (review).
+// An emoji, WhatsApp bold or "??" may follow the mark.
+const ENDS_ASKING_WANT = /(?:ണമെന്നുണ്ടോ|വേണോ|ചെയ്യണോ|ട്ടെ|താല്പര്യമുണ്ടോ|താൽപ്പര്യമുണ്ടോ|താൽപര്യമുണ്ടോ|ആവശ്യമുണ്ടോ)(?:\s|സാർ|സർ|മാഡം|\/)*\?+[\s*_~\p{Extended_Pictographic}]*$/u
+const OFFERS_TO_DO_IT = /\b(?:shall i|should i|would you like me to|do you want me to|want me to)\s+(?:book|reserve|register|enrol|enroll|arrange|place|schedule|confirm)\b/i
 function offers(question: string | null): boolean {
-  return !!question && OFFER_WORD.test(question) && WANT_FORM.test(question) && !WH_WORD.test(question)
+  if (!question || !OFFER_WORD.test(question)) return false
+  return (WANT_FORM.test(question) && !WH_WORD.test(question)) || ENDS_ASKING_WANT.test(question) || OFFERS_TO_DO_IT.test(question)
 }
 
 /**

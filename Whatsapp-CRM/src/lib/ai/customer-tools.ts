@@ -34,6 +34,7 @@
  * it was told, and a person decides what it means.
  */
 
+import { callbackOutsideHours, outsideHoursNote } from '@/lib/agents/callback-hours'
 import {
   SchemaType,
   type FunctionDeclaration,
@@ -189,6 +190,8 @@ async function callbackTime(ctx: CustomerToolContext, args: ToolArgs): Promise<{
   if (!at) return { note: 'That date and time could not be read. Ask the customer to say the day and hour plainly; nothing was changed.' }
   if (at.getTime() <= Date.now()) return { note: 'That time has already passed. Check what day the customer meant; nothing was changed.' }
   if (at.getTime() - Date.now() > 365 * 86_400_000) return { note: 'That is more than a year away. Ask the customer to confirm the date; nothing was changed.' }
+  const closed = await callbackOutsideHours(ctx.accountId, at, timezone)
+  if (closed) return { note: outsideHoursNote(closed) }
   const label = new Intl.DateTimeFormat('en-GB', {
     timeZone: timezone, weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
   }).format(at)
@@ -631,6 +634,10 @@ const TOOLS: Record<string, CustomerToolImpl> = {
           note: 'That is more than a year away, which is unlikely to be what was meant. Ask the customer to confirm the date.',
         }
       }
+
+      // Only when somebody can ring then (owner, 2026-12-28): members' hours.
+      const closed = await callbackOutsideHours(ctx.accountId, at, timezone)
+      if (closed) return { scheduled: false, note: outsideHoursNote(closed) }
 
       const stated = typeof args.note === 'string' ? args.note.trim().slice(0, 300) : ''
 

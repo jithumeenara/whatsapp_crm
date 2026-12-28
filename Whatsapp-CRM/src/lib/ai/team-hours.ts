@@ -44,6 +44,9 @@ export async function teamHoursNow(accountId: string, now: Date = new Date()): P
   return teamHoursFrom(profiles.map((p) => p.working_hours), now)
 }
 
+// Call-back times outside these hours: src/lib/agents/callback-hours.ts.
+export { outsideTeamHours } from '@/lib/agents/callback-hours'
+
 /** What the assistant is told about the team's hours, for its prompt. */
 export function teamHoursPromptBlock(team: TeamHours): string {
   if (!team.hours) return ''
@@ -51,6 +54,8 @@ export function teamHoursPromptBlock(team: TeamHours): string {
     return [
       'TEAM AVAILABILITY:',
       `- The team is at work now (working hours: ${team.hours}). If the customer is passed to a person, someone can reply here soon.`,
+      // Owner, 2026-12-28: "when shall we call?" asked with no hours.
+      '- When you ask when to call them, ask for a time inside these working hours (say them briefly). When they name one, record it with schedule_callback; if it is outside, say so and ask for one inside them.',
     ].join('\n')
   }
   return [
