@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server"
 import { requireRoleOrApiKey, toErrorResponse } from "@/lib/auth/account"
+import { staffSetConsent } from "@/lib/broadcasts/opt-out"
 import { prisma } from "@/lib/db"
 import { normalizePhone } from "@/lib/whatsapp/phone-utils"
 import { checkEmail, checkPhone, isPlaceholderPhone } from "@/lib/contacts/validate"
@@ -345,16 +346,49 @@ export async function PATCH(
     if (data.opt_in_status && !["unknown", "opted_in", "opted_out"].includes(data.opt_in_status)) {
       return NextResponse.json({ error: "Invalid opt_in_status" }, { status: 400 })
     }
+    // Step 7c: consent goes through its own path, so the history says who changed it.
+    // Only from the status the person saw: a STOP that arrived while the page was open is
+    // never undone by a save. Once known, it never goes back to "unknown".
+    let consent: "opted_in" | "opted_out" | null = null
+    const consentFrom = contact.opt_in_status ?? "unknown"
+    if ("opt_in_status" in data) {
+      const next = data.opt_in_status
+      delete data.opt_in_status
+      const seen = typeof body.opt_in_status_from === "string" ? body.opt_in_status_from : null
+      if (next && next !== consentFrom) {
+        if (seen !== null && seen !== consentFrom) {
+          return NextResponse.json({ error: "This person's consent changed while you were editing (they may have replied STOP). Close and open the contact to see it." }, { status: 409 })
+        }
+        // An old page (before 7c) or an integration that did not say what it saw: it may be
+        // sending a status read before the customer replied STOP. Undoing a STOP needs proof.
+        if (seen === null && consentFrom === "opted_out" && next === "opted_in") {
+          return NextResponse.json({ error: "This person stopped offers. Close and open the contact, then choose Opted in only if they agreed again." }, { status: 409 })
+        }
+        if (next === "unknown") {
+          return NextResponse.json({ error: "Consent cannot go back to Unknown. Choose Opted in only if the person agreed again." }, { status: 400 })
+        }
+        consent = next as "opted_in" | "opted_out"
+      }
+    }
 
+    let consentChanged = false
     try {
+      // Consent first: if a STOP/START landed meanwhile, nothing is saved and the person is told.
+      const viaKey = "apiKeyId" in ctx && Boolean((ctx as { apiKeyId?: string | null }).apiKeyId)
+      consentChanged = consent
+        ? await staffSetConsent({ accountId: ctx.accountId, contactId: id, status: consent, from: consentFrom, userId: ctx.userId, source: viaKey ? "api" : "staff" })
+        : false
+      if (consent && !consentChanged) {
+        return NextResponse.json({ error: "This person's consent changed while you were editing (they may have replied STOP). Close and open the contact to see it." }, { status: 409 })
+      }
       const updated = await prisma.contact.update({ where: { id }, data: { ...data, ...details } })
       // Personal fields (name, phone, email, address…): names only, never
       // the values; opt-in status keeps its before/after.
       const change = contactAuditChange(
         contact as unknown as Record<string, unknown>,
-        { ...data, ...details },
+        { ...data, ...details, ...(consentChanged ? { opt_in_status: consent } : {}) },
         // Derived from phone; the phone change already says it.
-        [...Object.keys(data), ...Object.keys(details)].filter((k) => k !== "phone_normalized"),
+        [...Object.keys(data), ...Object.keys(details), ...(consentChanged ? ["opt_in_status"] : [])].filter((k) => k !== "phone_normalized"),
       )
       await audit(auditCtx(req, ctx), {
         action: "record.updated",
@@ -365,6 +399,12 @@ export async function PATCH(
       return NextResponse.json({ contact: updated })
     } catch (err) {
       if (isUniqueViolation(err)) {
+        if (consentChanged) {
+          // The consent change already went through: record it and say so, so nobody thinks it did not.
+          const change = contactAuditChange(contact as unknown as Record<string, unknown>, { opt_in_status: consent }, ["opt_in_status"])
+          await audit(auditCtx(req, ctx), { action: "record.updated", target: { type: "contact", id, label: null }, changes: change.changes, meta: change.fields.length ? { fields: change.fields } : null })
+          return NextResponse.json({ error: "Consent was saved. The other changes were not: another contact already has this phone number." }, { status: 409 })
+        }
         return NextResponse.json({ error: "Another contact already has this phone number." }, { status: 409 })
       }
       throw err

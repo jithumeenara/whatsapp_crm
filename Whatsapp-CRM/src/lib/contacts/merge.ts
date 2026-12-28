@@ -35,6 +35,9 @@ export class MergeError extends Error {
 export async function mergeContacts(args: {
   accountId: string
   userId: string
+  /** Who the consent history names for a carried-over "stop". Left out: userId. null: nobody
+   *  (an automatic merge - userId there is only a stand-in, not the person who did it). */
+  consentBy?: string | null
   survivorId: string
   mergedId: string
   fieldChoices?: Partial<Record<(typeof CHOOSABLE)[number], FieldChoice>>
@@ -169,6 +172,12 @@ export async function mergeContacts(args: {
     })
     return counts
   }, { timeout: 30_000 })
+
+  // Step 7c: the kept contact's consent history says it took the other record's "stop", and who merged.
+  if (mergedFields.opt_in_status === 'opted_out') {
+    const { logConsent } = await import('@/lib/broadcasts/opt-out')
+    await logConsent(args.accountId, survivor.id, 'opted_out', 'merge', new Date(), args.consentBy === undefined ? args.userId : (args.consentBy ?? undefined))
+  }
 
   const updated = await prisma.contact.findUnique({ where: { id: survivor.id } })
   return { survivor: updated, moved }

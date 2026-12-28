@@ -266,7 +266,7 @@ export async function consumeBridgeCode(accountId: string, waContactId: string, 
       return 'conflict'
     }
     const { mergeContacts } = await import('@/lib/contacts/merge')
-    await mergeContacts({ accountId, userId, survivorId: wa.id, mergedId: ig.id })
+    await mergeContacts({ accountId, userId, consentBy: null, survivorId: wa.id, mergedId: ig.id })
     await note(wa.id, `Linked with ${label}${ig.name ? ` (${ig.name})` : ''} by code.`)
     await markLinked(wa.id)
     return 'linked'

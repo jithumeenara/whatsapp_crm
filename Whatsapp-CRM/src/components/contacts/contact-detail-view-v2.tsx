@@ -16,6 +16,7 @@ import { checkEmail, checkPhone, isPlaceholderPhone, isPlatformIdPhone } from "@
 import { readableTextColor } from "@/lib/readable-color"
 import { SamePersonHint } from "@/components/contacts/same-person-hint"
 import dynamic from "next/dynamic"
+import { ConsentHistory } from "@/components/contacts/consent-history"
 
 // Admins only (the component checks, the API enforces); loaded on demand.
 const RecordHistoryButton = dynamic(() => import("@/components/audit/record-history").then((m) => m.RecordHistoryButton))
@@ -110,6 +111,7 @@ export function ContactDetailViewV2({ open, onOpenChange, contactId, onUpdated }
   const [age, setAge] = useState("")
   const [address, setAddress] = useState("")
   const [optInStatus, setOptInStatus] = useState("")
+  const [consentKey, setConsentKey] = useState(0)
   const [saving, setSaving] = useState(false)
 
   // Tags
@@ -232,7 +234,10 @@ export function ContactDetailViewV2({ open, onOpenChange, contactId, onUpdated }
           gender: gender || null,
           age: age.trim(),
           address,
-          opt_in_status: optInStatus || null,
+          // Step 7c: only a real change, with the status this page saw (a STOP that came in meanwhile wins).
+          ...(optInStatus && optInStatus !== (contact?.opt_in_status ?? "unknown")
+            ? { opt_in_status: optInStatus, opt_in_status_from: contact?.opt_in_status ?? "unknown" }
+            : {}),
         }),
       })
       if (!res.ok) {
@@ -242,6 +247,8 @@ export function ContactDetailViewV2({ open, onOpenChange, contactId, onUpdated }
       }
       const j = await res.json()
       setContact(j.contact)
+      if (typeof j.contact?.opt_in_status === "string") setOptInStatus(j.contact.opt_in_status)
+      setConsentKey((k) => k + 1)
       toast.success("Contact saved")
       onUpdated()
     } finally { setSaving(false) }
@@ -500,7 +507,7 @@ export function ContactDetailViewV2({ open, onOpenChange, contactId, onUpdated }
                     <label className="block text-[11px] font-semibold text-slate-500 uppercase tracking-wide mb-1">Consent</label>
                     <select value={optInStatus} onChange={(e) => setOptInStatus(e.target.value)}
                       className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-[13px] text-slate-800 focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100 focus:bg-white outline-none appearance-none">
-                      <option value="unknown">Unknown</option>
+                      {(contact?.opt_in_status ?? "unknown") === "unknown" && <option value="unknown">Unknown</option>}
                       <option value="opted_in">Opted in</option>
                       <option value="opted_out">Opted out</option>
                     </select>
@@ -510,6 +517,7 @@ export function ContactDetailViewV2({ open, onOpenChange, contactId, onUpdated }
                         {contact.opt_in_at ? ` on ${format(new Date(contact.opt_in_at), "d MMM yyyy")}` : ""}
                       </p>
                     )}
+                    {contactId && <ConsentHistory contactId={contactId} refreshKey={consentKey} />}
                   </div>
                   <button
                     type="button"

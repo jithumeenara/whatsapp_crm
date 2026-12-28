@@ -35,6 +35,7 @@ export async function POST(req: NextRequest) {
       const result = await mergeContacts({
         accountId: ctx.accountId,
         userId: ctx.userId,
+        consentBy: "apiKeyId" in ctx && (ctx as { apiKeyId?: string | null }).apiKeyId ? null : undefined,
         survivorId: body.survivor_id,
         mergedId: body.merged_id,
         fieldChoices: choices,

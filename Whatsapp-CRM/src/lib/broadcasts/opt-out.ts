@@ -12,7 +12,7 @@
 import { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/db'
 
-export type OptOutSource = 'meta_stop_button' | 'stop_keyword' | 'manual'
+export type OptOutSource = 'meta_stop_button' | 'stop_keyword' | 'manual' | 'staff' | 'merge' | 'api'
 
 /** Returns true when the contact's state actually changed. */
 export async function setMarketingConsent(args: {
@@ -40,17 +40,56 @@ export async function setMarketingConsent(args: {
 }
 
 /**
+ * A team member sets a contact's consent by hand on the contact page (step 7c),
+ * or an integration does through an API key ('api', no person's name).
+ * Only agreeing or stopping: once known, consent never goes back to "unknown".
+ * Conditional on the status the person saw (`from`), so a STOP that arrived
+ * while the page was open is never undone by a save; twice is once.
+ * Returns true when the contact's state actually changed.
+ */
+export async function staffSetConsent(args: {
+  accountId: string
+  contactId: string
+  status: 'opted_in' | 'opted_out'
+  from: string
+  userId: string | null
+  source?: 'staff' | 'api'
+  at?: Date
+}): Promise<boolean> {
+  const at = args.at ?? new Date()
+  const source = args.source ?? 'staff'
+  const data =
+    args.status === 'opted_out'
+      ? { opt_in_status: 'opted_out', opted_out_at: at, opt_in_source: source }
+      : { opt_in_status: 'opted_in', opt_in_at: at, opted_out_at: null, opt_in_source: source }
+  try {
+    // A unique-id update with extra conditions: no row matches (P2025) when the status moved on.
+    await prisma.contact.update({ where: { id: args.contactId, account_id: args.accountId, opt_in_status: args.from }, data, select: { id: true } })
+  } catch (err) {
+    if ((err as { code?: string })?.code === 'P2025') return false
+    throw err
+  }
+  await logConsent(args.accountId, args.contactId, args.status, source, at, source === 'api' ? null : args.userId)
+  return true
+}
+
+/**
  * Consent history (S8, migration 240): the contact row keeps only the
  * latest, so each change is also appended here — DPDP asks a business to
- * show when and how a person agreed or withdrew. A server without the
- * table still changes the consent; only the history is missing.
+ * show when and how a person agreed or withdrew. Who changed it (step 7c,
+ * migration 250) when a team member did. A server without the table still
+ * changes the consent; only the history is missing.
  */
-async function logConsent(accountId: string, contactId: string, status: 'opted_in' | 'opted_out', source: string, at: Date): Promise<void> {
+export async function logConsent(accountId: string, contactId: string, status: 'opted_in' | 'opted_out', source: OptOutSource, at: Date, changedBy?: string | null): Promise<void> {
   try {
     await prisma.$executeRaw(
-      Prisma.sql`INSERT INTO contact_consent_events (account_id, contact_id, phone, status, source, at)
-                 SELECT ${accountId}::uuid, c.id, left(c.phone, 32), ${status}, ${source}, ${at}
-                   FROM contacts c WHERE c.id = ${contactId}::uuid AND c.account_id = ${accountId}::uuid`,
+      changedBy
+        ? Prisma.sql`INSERT INTO contact_consent_events (account_id, contact_id, phone, status, source, at, changed_by)
+                   SELECT ${accountId}::uuid, c.id, left(c.phone, 32), ${status}, ${source}, ${at}, ${changedBy}::uuid
+                     FROM contacts c WHERE c.id = ${contactId}::uuid AND c.account_id = ${accountId}::uuid`
+        : Prisma.sql`INSERT INTO contact_consent_events (account_id, contact_id, phone, status, source, at)
+                   SELECT ${accountId}::uuid, c.id, left(c.phone, 32), ${status}, ${source}, ${at}
+                     FROM contacts c WHERE c.id = ${contactId}::uuid AND c.account_id = ${accountId}::uuid`,
     )
   } catch (err) {
     console.error('[consent] history not written:', err instanceof Error ? err.message : err)

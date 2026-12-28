@@ -29,7 +29,7 @@ export async function POST(req: NextRequest) {
     const failed: Array<{ id: string; error: string }> = []
     for (const id of mergedIds) {
       try {
-        await mergeContacts({ accountId: ctx.accountId, userId: ctx.userId, survivorId, mergedId: id })
+        await mergeContacts({ accountId: ctx.accountId, userId: ctx.userId, consentBy: "apiKeyId" in ctx && (ctx as { apiKeyId?: string | null }).apiKeyId ? null : undefined, survivorId, mergedId: id })
         merged++
         mergedOk.push(id)
       } catch (err) {

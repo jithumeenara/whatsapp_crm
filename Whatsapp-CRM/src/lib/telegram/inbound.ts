@@ -115,7 +115,7 @@ async function ensureThread(bot: LiveBot, user: TelegramUser, businessConnection
 async function joinTo(bot: LiveBot, telegramContactId: string, keepId: string): Promise<boolean> {
   if (telegramContactId === keepId) return true
   try {
-    await mergeContacts({ accountId: bot.accountId, userId: bot.userId, survivorId: keepId, mergedId: telegramContactId })
+    await mergeContacts({ accountId: bot.accountId, userId: bot.userId, consentBy: null, survivorId: keepId, mergedId: telegramContactId })
     return true
   } catch (err) {
     console.warn('[telegram] could not join contacts:', err instanceof Error ? err.message : err)
