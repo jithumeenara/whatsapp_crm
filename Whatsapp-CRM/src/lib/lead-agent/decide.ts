@@ -14,6 +14,7 @@ import { chatBelongsToSomeoneElse } from './scope'
 import { channelLabel, needsCustomerStart, normalizeChannel } from './channels'
 import { NO_EMAIL_REASON } from './limits'
 import { OFFER_ENDED_REASON } from './win-back'
+import { MAX_PAYMENT_AMOUNT, sendPaymentRequest, validPaymentAmount } from '@/lib/payments/send-request'
 
 const OFFER_ENDED_TEXT = 'This offer has ended, so the message was not sent.'
 
@@ -179,6 +180,85 @@ export async function approveDraft(accountId: string, actionId: string, who: Who
     console.error('[lead-agent] sent, but the record could not be updated:', err instanceof Error ? err.message : err)
   }
   return { sent: true }
+}
+
+/**
+ * Step 7d-2: staff send the payment link the agent suggested. The amount shown may be changed (checked here, never
+ * trusted from the page); it goes only to the chat the card was made for, which must be this lead's customer's
+ * WhatsApp chat. Claimed first, so a double click sends one link; a draft again if nothing went out.
+ */
+export async function approvePayment(
+  accountId: string, actionId: string, who: Who, editedAmount?: number | null,
+): Promise<{ sent: true; referenceId: string; paymentId: string; gateway: string; amount: number; edited: boolean }> {
+  const { action, lead } = await loadForAction(accountId, actionId, who)
+  if (action.action !== 'payment_link') throw new DecideError('That is not a payment link.', 400)
+  const payload = (action.payload ?? {}) as { amount?: unknown; description?: unknown; channel?: unknown; conversation_id?: unknown }
+  const amount = editedAmount === undefined || editedAmount === null ? payload.amount : editedAmount
+  if (!validPaymentAmount(amount)) {
+    throw new DecideError(`Enter an amount above zero, with at most two decimals (up to ₹${MAX_PAYMENT_AMOUNT.toLocaleString('en-IN')}).`, 400)
+  }
+  const edited = amount !== payload.amount
+  const description = typeof payload.description === 'string' && payload.description.trim() ? payload.description.trim().slice(0, 80) : 'Payment'
+  const conversationId = typeof payload.conversation_id === 'string' ? payload.conversation_id : null
+  if (normalizeChannel(typeof payload.channel === 'string' ? payload.channel : null) !== 'whatsapp' || !conversationId) {
+    throw new DecideError('A payment link can be sent only in a WhatsApp chat. Reject this one.', 409)
+  }
+  const contactId = lead.contact_id
+  if (!contactId) throw new DecideError('This lead has no contact, so a payment link cannot be sent. Reject it.', 409)
+
+  const claim = await prisma.leadAgentAction.updateMany({
+    where: { id: action.id, account_id: accountId, status: 'draft' },
+    data: { status: 'approved', decided_by: who.userId, decided_at: new Date() },
+  })
+  if (claim.count === 0) throw new DecideError('Somebody already decided on this payment link.', 409)
+  // Nothing went out: a card again, with its own reason (the error is shown to the person who pressed Send).
+  const revert = () =>
+    prisma.leadAgentAction.updateMany({ where: { id: action.id, account_id: accountId, status: 'approved' }, data: { status: 'draft', decided_by: null, decided_at: null } })
+
+  let sent: { referenceId: string; paymentId: string; gateway: string }
+  let deps: Awaited<ReturnType<typeof context>>['deps']
+  try {
+    // The chat must still be this lead's customer's, in this account.
+    const conversation = await prisma.conversation.findFirst({
+      // An agent sends payment requests only in a chat assigned to them, the same rule as the Inbox.
+      where: { id: conversationId, account_id: accountId, contact_id: contactId, ...(canViewAllLeads(who.role) ? {} : { assigned_agent_id: who.userId }) },
+      select: { id: true, contact: { select: { id: true, phone: true, name: true } } },
+    })
+    if (!conversation?.contact) throw new DecideError('The chat this payment link was made for is no longer there. Reject it.', 409)
+    const c = await context(accountId, lead, who.userId, { conversationId, channel: 'whatsapp' })
+    deps = c.deps
+    if (c.chat.conversationId !== conversationId) throw new DecideError('The chat this payment link was made for is no longer there. Reject it.', 409)
+    const facts = await deps.sendFacts('text')
+    if (facts.optInStatus === 'opted_out') throw new DecideError('This person asked to stop messages, so nothing can be sent.', 409)
+    if (facts.doNotDisturb) throw new DecideError('This person is marked do-not-disturb, so nothing can be sent.', 409)
+    if (!facts.windowOpen) throw new DecideError('The customer last wrote over 24 hours ago, so a payment link can no longer be sent. Send it when they write again.', 409)
+    // Somebody already sent a payment request in this chat since the card was made: not a second one.
+    const earlier = await prisma.whatsAppPayment.findFirst({
+      where: { account_id: accountId, conversation_id: conversationId, created_at: { gt: action.created_at }, status: { not: 'failed' } },
+      select: { id: true },
+    })
+    if (earlier) throw new DecideError('A payment request was already sent in this chat after this card was made. Reject this one.', 409)
+    const r = await sendPaymentRequest({ accountId, userId: who.userId, conversationId, contact: conversation.contact, amount, description })
+    if (!r.ok) throw new DecideError(r.error, r.status)
+    sent = r
+  } catch (err) {
+    await revert().catch(() => {})
+    if (err instanceof DecideError) throw err
+    console.error('[lead-agent] payment link failed:', err instanceof Error ? err.message : err)
+    throw new DecideError('The payment link could not be sent. It is still waiting; try again in a minute.', 502)
+  }
+
+  // It went out: never a draft again from here, or a second Approve would send a second link.
+  try {
+    await prisma.leadAgentAction.updateMany({
+      where: { id: action.id, account_id: accountId },
+      data: { status: 'sent', payload: { ...(payload as object), amount, edited_amount: edited, reference_id: sent.referenceId, payment_id: sent.paymentId, gateway: sent.gateway, by_human: true } },
+    })
+    await deps.timeline(`Payment link sent: ₹${amount.toFixed(2)}`, `For ${description}. Approved by a team member${edited ? ', who changed the amount' : ''}.`)
+  } catch (err) {
+    console.error('[lead-agent] payment link sent, but the record could not be updated:', err instanceof Error ? err.message : err)
+  }
+  return { sent: true, ...sent, amount, edited }
 }
 
 /** Suggest's rehearsal rows (step 4): a record for the Practice report, never a to-do. */

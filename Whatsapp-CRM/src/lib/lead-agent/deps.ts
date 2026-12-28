@@ -21,6 +21,7 @@ import { loadProfile } from '@/lib/ai-agents/profile-store'
 import { profilePromptBlock } from '@/lib/ai-agents/profile'
 import { assessSystemPrompt, assessUserMessage, parseAssessment, type Assessment } from './assess'
 import { pickSpread, zoneName } from './booking'
+import { amountFromCatalog, amountFromKnowledge, catalogNamesItem, itemWords } from './payment-amount'
 import { claimAction, finishAction } from './store'
 import { capabilitiesOf } from './modes'
 import { followUpGuardFacts } from './limits'
@@ -358,6 +359,13 @@ export async function buildDeps(args: {
   let bookingOnce: Promise<boolean> | undefined
   const bookingOn = () =>
     (bookingOnce ??= import('@/lib/google/calendar').then((m) => m.calendarBookingEnabled(accountId)).catch(() => false))
+  // Step 7d-2: a payment link goes only on WhatsApp, through the gateway of this chat's own number. Read once; a failure counts as off.
+  let paymentOnce: Promise<boolean> | undefined
+  const paymentOn = () =>
+    (paymentOnce ??=
+      channel !== 'whatsapp' || !chat.conversationId
+        ? Promise.resolve(false)
+        : import('@/lib/payments/send-request').then(async (m) => (await m.paymentGatewayFor(accountId, chat.conversationId!)) !== null).catch(() => false))
 
   return {
     channel,
@@ -372,6 +380,43 @@ export async function buildDeps(args: {
         data: { status: 'skipped', reason: 'Replaced by a newer reply with free times.' },
       })
     },
+    paymentOn: () => paymentOn(),
+    async paymentAmount(item) {
+      if (!(await paymentOn())) return null
+      const words = itemWords(item)
+      if (words.length === 0) return null
+      // The catalog first: a product's own price. In stock, INR, exactly one match. Searched by name, so no limit hides a second match.
+      const CATALOG_LIMIT = 500
+      const products = await prisma.product.findMany({
+        where: { account_id: accountId, AND: words.map((w) => ({ name: { contains: w, mode: 'insensitive' as const } })) },
+        select: { name: true, price: true, currency: true, availability: true },
+        take: CATALOG_LIMIT + 1,
+      })
+      if (products.length > CATALOG_LIMIT) return null
+      const fromCatalog = amountFromCatalog(item, products)
+      if (fromCatalog) return fromCatalog
+      // The catalog has it but is not sure (two of that name, no price, out of stock): no amount from anywhere else.
+      if (catalogNamesItem(item, products)) return null
+      // Then what the customer AI may say: customer-audience, still valid, never staff-only or people data.
+      const aiConfig = await prisma.aiConfig.findUnique({ where: { account_id: accountId }, select: { id: true } })
+      if (!aiConfig) return null
+      const { loadKnowledge } = await import('@/lib/ai/knowledge-store')
+      const k = await loadKnowledge(aiConfig.id, 'customer')
+      return amountFromKnowledge(item, k.documents ?? [], k.qaPairs ?? [])
+    },
+    async paymentCardMade(customerKey) {
+      const row = await prisma.leadAgentAction.findFirst({
+        where: { account_id: accountId, lead_id: lead.id, action: 'payment_link', dedupe_key: { endsWith: `:payment:${customerKey}`.slice(0, 81) } },
+        select: { id: true },
+      })
+      return row !== null
+    },
+    async closeOldPaymentCards() {
+      await prisma.leadAgentAction.updateMany({
+        where: { account_id: accountId, lead_id: lead.id, action: 'payment_link', status: 'draft' },
+        data: { status: 'skipped', reason: 'Replaced by a newer payment link.' },
+      })
+    },
     async bookingSlots() {
       if (!(await bookingOn())) return []
       const { freeSlots } = await import('@/lib/google/calendar')
@@ -381,7 +426,7 @@ export async function buildDeps(args: {
     },
     finish: (id, status, reason, payload) => finishAction(accountId, id, status, reason, payload),
 
-    async assess(wantDraft, askBooking): Promise<Assessment | 'budget' | null> {
+    async assess(wantDraft, askBooking, askPayment): Promise<Assessment | 'budget' | null> {
       const budget = await aiBudgetState(accountId, now)
       if (budget.over) return 'budget'
       const aiConfig = await prisma.aiConfig.findUnique({ where: { account_id: accountId } })
@@ -398,11 +443,13 @@ export async function buildDeps(args: {
       const style = wantDraft ? await bestStyle() : null
       // Step 7d-1: only a business that books through its calendar is asked whether the customer wants to book.
       const booking = wantDraft && askBooking === true ? await bookingOn() : false
+      // Step 7d-2: and only a chat whose number takes payments whether the customer wants to pay.
+      const payment = wantDraft && askPayment === true ? await paymentOn() : false
       const started = Date.now()
       try {
         const res = await generateAiReplyWithFallback(
           { ...aiConfig, temperature: Math.min(aiConfig.temperature, 0.3), max_tokens: Math.min(aiConfig.max_tokens || 500, 500) },
-          assessSystemPrompt({ wantDraft, accuracyBlock: accuracyPromptBlock(rules), firstName: await firstName(), booking, ...(businessBlock ? { businessBlock } : {}), ...(style ? { styleBlock: styleBlock(style) } : {}) }),
+          assessSystemPrompt({ wantDraft, accuracyBlock: accuracyPromptBlock(rules), firstName: await firstName(), booking, payment, ...(businessBlock ? { businessBlock } : {}), ...(style ? { styleBlock: styleBlock(style) } : {}) }),
           assessUserMessage({
             title: lead.title,
             fields: [`Source: ${lead.source}`, `Status: ${lead.status}`, `Current rating: ${lead.score}`, lead.notes ? `Notes: ${lead.notes.slice(0, 300)}` : ''].filter(Boolean),
@@ -413,7 +460,7 @@ export async function buildDeps(args: {
           accountId, provider: res.usedProvider, model: res.usedModel ?? 'unknown', feature: 'lead_agent',
           tokens: res.usage, latencyMs: Date.now() - started, conversationId: chat.conversationId,
         })
-        const parsed = parseAssessment(res.reply ?? '', rules, wantDraft)
+        const parsed = parseAssessment(res.reply ?? '', rules, wantDraft, { payment })
         return parsed && parsed.draft && style ? { ...parsed, styleWon: style.won } : parsed
       } catch (err) {
         console.error('[lead-agent] AI call failed:', err instanceof Error ? err.message : err)

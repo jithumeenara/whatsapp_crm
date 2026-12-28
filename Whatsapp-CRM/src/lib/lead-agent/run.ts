@@ -17,6 +17,10 @@ import { nextBestAction, planSteps, type LeadFacts, type PlanStep } from './plan
 import { NO_TEMPLATE_REASON, needsCustomerStart, type AgentChannel } from './channels'
 import type { Assessment, Score } from './assess'
 import { BOOKING_CHECK_ACTION, BOOKING_REPLY_WHY, MAX_SLOTS, withSlots, type OfferedSlot } from './booking'
+import type { AmountFound } from './payment-amount'
+
+/** Step 7d-2: why a payment-link card was made. */
+export const PAYMENT_CARD_WHY = 'The customer asked to pay and is waiting for a reply. The amount was found in your own price list; check it before sending.'
 
 export type LogStatus = 'suggested' | 'done' | 'draft' | 'approved' | 'rejected' | 'sent' | 'skipped'
 
@@ -46,7 +50,7 @@ export interface RunDeps {
   claim(a: { action: string; status: LogStatus; reason: string; payload?: Record<string, unknown>; dedupe?: string }): Promise<string | null>
   finish(id: string, status: LogStatus, reason?: string, payload?: Record<string, unknown>): Promise<void>
   /** One AI call (cached by the caller for the run). 'budget' = spend limit reached. */
-  assess(wantDraft: boolean, booking?: boolean): Promise<Assessment | 'budget' | null>
+  assess(wantDraft: boolean, booking?: boolean, payment?: boolean): Promise<Assessment | 'budget' | null>
   // internal writes — never called in suggest mode
   /** null = could not assign. userId null = the workspace's setting is to leave new leads in the pool; `reason` says so. */
   assign(): Promise<{ userId: string; name: string; reason: string } | { userId: null; reason: string } | null>
@@ -78,6 +82,14 @@ export interface RunDeps {
   closeOldBookingReplies?(): Promise<void>
   /** Step 7d-1: up to three free times from that calendar, already labelled ([] = nothing free). */
   bookingSlots?(): Promise<OfferedSlot[]>
+  /** Step 7d-2: this chat is on WhatsApp and its number has a payment gateway connected. */
+  paymentOn?(): Promise<boolean>
+  /** Step 7d-2: the amount for what the customer wants to pay for, from the catalog or customer-safe knowledge; null = not certain. */
+  paymentAmount?(item: string): Promise<AmountFound | null>
+  /** Step 7d-2: older payment cards of this lead still waiting for approval are closed (a newer one replaces them). */
+  closeOldPaymentCards?(): Promise<void>
+  /** Step 7d-2: a payment card was already made for this customer message (on any day). */
+  paymentCardMade?(customerKey: string): Promise<boolean>
   /**
    * A customer is waiting for a person (the 'waiting' nudge just went out). Lets "ask the owner when stuck" ask what to do
    * when the customer's question is one the knowledge base cannot answer. true = it asked, so the plain "customer is waiting"
@@ -158,9 +170,9 @@ export async function runLead(mode: AgentMode, facts: LeadFacts, d: RunDeps): Pr
   const getAssessment = async () => {
     if (assessment === undefined) {
       // No message can be written (no email address, chat not started, customer said no): none is asked of the model.
-      const wantDraft = (hasDraftStep || bookingAsk) && (await isOutwardOpen()) && (await getBase()).windowOpen && !draftStop(await getBase())
-      // Step 7d-1: the booking instruction is for the booking reply only, never the 24-hour follow-up.
-      assessment = bookingAsk ? await d.assess(wantDraft, true) : await d.assess(wantDraft)
+      const wantDraft = (hasDraftStep || bookingAsk || paymentAsk) && (await isOutwardOpen()) && (await getBase()).windowOpen && !draftStop(await getBase())
+      // Step 7d-1 / 7d-2: the booking and payment instructions are for the waiting customer's reply only, never the 24-hour follow-up.
+      assessment = paymentAsk ? await d.assess(wantDraft, bookingAsk, true) : bookingAsk ? await d.assess(wantDraft, true) : await d.assess(wantDraft)
       // Suggest alerts nobody: the budget note is for the modes that would have acted.
       if (assessment === 'budget' && caps.writesInternally) {
         await tell({
@@ -177,14 +189,21 @@ export async function runLead(mode: AgentMode, facts: LeadFacts, d: RunDeps): Pr
   // Step 7d-1: a customer waiting for a person, inside the window, in working hours, at a business that
   // books through its calendar, is read once per customer message for "wants to book" (the marker is
   // claimed first, so a sweep every few minutes does not ask the AI again). Assist / Autopilot only.
+  // Step 7d-2: the same single read also asks "wants to pay", when this chat's number takes payments.
   let bookingAsk = false
+  let paymentAsk = false
   const customerKey = d.lastCustomerKey?.() ?? ''
-  if (caps.writesInternally && d.bookingOn && steps.some((s) => s.kind === 'nudge' && s.topic === 'waiting')) {
+  if (caps.writesInternally && (d.bookingOn || d.paymentOn) && steps.some((s) => s.kind === 'nudge' && s.topic === 'waiting')) {
     try {
       const b = await getBase()
       // A customer who asked to stop messages: a reply could not be approved anyway (decide.ts).
-      if ((await isOutwardOpen()) && b.windowOpen && b.optInStatus !== 'opted_out' && !draftStop(b) && (await d.bookingOn())) {
-        bookingAsk = (await d.claim({ action: BOOKING_CHECK_ACTION, status: 'done', reason: BOOKING_REPLY_WHY, dedupe: customerKey })) !== null
+      if ((await isOutwardOpen()) && b.windowOpen && b.optInStatus !== 'opted_out' && !draftStop(b)) {
+        const booking = d.bookingOn ? await d.bookingOn() : false
+        const payment = d.paymentOn ? await d.paymentOn().catch(() => false) : false
+        if ((booking || payment) && (await d.claim({ action: BOOKING_CHECK_ACTION, status: 'done', reason: BOOKING_REPLY_WHY, dedupe: customerKey })) !== null) {
+          bookingAsk = booking
+          paymentAsk = payment
+        }
       }
     } catch (err) {
       console.error('[lead-agent] booking check failed:', err instanceof Error ? err.message : err)
@@ -209,7 +228,33 @@ export async function runLead(mode: AgentMode, facts: LeadFacts, d: RunDeps): Pr
     await doStep(step)
   }
   if (bookingAsk) await bookingReply()
+  if (paymentAsk) await paymentCard()
   return out
+
+  /** Step 7d-2: a payment link for staff to check and send. Never sent by the agent; the amount is never the model's. */
+  async function paymentCard(): Promise<void> {
+    const a = await getAssessment()
+    if (!a || a === 'budget' || a.wants !== 'payment' || !a.item) return
+    let found: AmountFound | null = null
+    try {
+      found = (await d.paymentAmount?.(a.item)) ?? null
+    } catch (err) {
+      console.error('[lead-agent] could not look up the amount:', err instanceof Error ? err.message : err)
+    }
+    // Not certain of the amount: no card at all.
+    if (!found) return
+    // The same customer message read again after midnight: the card made (or rejected) for it stands.
+    if (customerKey && (await d.paymentCardMade?.(customerKey))) return
+    await d.closeOldPaymentCards?.()
+    const id = await d.claim({ action: 'payment_link', status: 'draft', reason: PAYMENT_CARD_WHY, payload: chatRef, dedupe: `payment:${customerKey}` })
+    if (!id) return
+    await d.finish(id, 'draft', PAYMENT_CARD_WHY, {
+      // A catalog product's own name; otherwise the item, every word of which was found on the price line.
+      amount: found.amount, currency: 'INR', description: (found.source === 'catalog' ? found.label : a.item).slice(0, 80),
+      source: { type: found.source, label: found.label, ...(found.line ? { line: found.line } : {}) }, language: a.language, ...chatRef,
+    })
+    log('payment_link', 'draft')
+  }
 
   /** Step 7d-1: the reply with free times. Never sent by the agent; staff approve it. */
   async function bookingReply(): Promise<void> {

@@ -24,8 +24,11 @@ export interface Assessment {
   draft: string | null
   /** Step 6c: the draft followed the style of replies that won this many sales here. */
   styleWon?: number
-  /** Step 7d-1: the customer asked to visit / book (free times are added by code, never by the model). */
-  wants?: 'booking'
+  /** Step 7d-1: the customer asked to visit / book (free times are added by code, never by the model).
+   *  Step 7d-2: or to pay — `item` says for what; the amount is found by code, never by the model. */
+  wants?: 'booking' | 'payment'
+  /** Step 7d-2: what the customer wants to pay for, in a few words from the chat. Only with wants 'payment'. */
+  item?: string
 }
 
 export const MAX_DRAFT = 400
@@ -40,23 +43,31 @@ export function assessSystemPrompt(args: {
   styleBlock?: string
   /** Step 7d-1: the business books through Google Calendar, so the model says when the customer wants to book. */
   booking?: boolean
+  /** Step 7d-2: a payment gateway is connected for this chat's number, so the model says when the customer wants to pay. */
+  payment?: boolean
 }): string {
   const booking = Boolean(args.booking && args.wantDraft)
+  const payment = Boolean(args.payment && args.wantDraft)
+  const asks = booking || payment
+  const wantsOptions = [booking ? 'booking' : '', payment ? 'payment' : '', 'none'].filter(Boolean).join('|')
   return [
     'You are a sharp, warm sales coordinator at a business, reading one customer chat to help your team.',
-    booking
-      ? 'Reply with ONE JSON object and nothing else: {"score":"hot|warm|cold","reason":"...","language":"...","draft":"...","wants":"booking|none"}'
+    asks
+      ? `Reply with ONE JSON object and nothing else: {"score":"hot|warm|cold","reason":"...","language":"...","draft":"...","wants":"${wantsOptions}"${payment ? ',"item":"..."' : ''}}`
       : 'Reply with ONE JSON object and nothing else: {"score":"hot|warm|cold","reason":"...","language":"...","draft":"..."}',
     'score: hot = ready to act soon or asked for price/visit/booking; warm = interested, needs a nudge; cold = vague, silent or unlikely.',
     'reason: one or two plain sentences for a colleague, quoting what the customer actually asked. No jargon.',
     'language: the language the customer writes in (Malayalam, Manglish, English, Hindi, ...).',
-    booking
+    asks
       ? `draft: a short reply to the customer's last message (at most 2 sentences) in THAT language and script, like a thoughtful person would write. ${args.firstName ? `Address them as ${args.firstName}.` : ''} Acknowledge what they asked. No emojis spam, no "Dear valued customer", no robotic phrases. NEVER write a price, fee, amount, date or time, and never promise a discount or availability.`
       : args.wantDraft
       ? `draft: a short follow-up message to the customer (at most 2 sentences) in THAT language and script, like a thoughtful person would write. ${args.firstName ? `Address them as ${args.firstName}.` : ''} Refer to what they actually asked. No emojis spam, no "Dear valued customer", no robotic phrases. NEVER write a price, fee, amount, date or time, and never promise a discount or availability.`
       : 'draft: always an empty string.',
     booking
       ? 'wants: "booking" only when the customer asked to visit, meet, book an appointment, consult or see a demo, or agreed to come; otherwise "none". When it is "booking", the draft offers to fix a time to meet without naming any day or time: the free times are added under it by the system.'
+      : '',
+    payment
+      ? 'wants: "payment" only when the customer clearly asked how to pay, asked for a payment link or the account details, or said they want to pay now. item: what they want to pay for, in a few words taken from the chat (the course, service or product and the kind of fee), else "". Never write the amount anywhere: the system finds it in the business\'s own price list.'
       : '',
     args.wantDraft ? args.styleBlock ?? '' : '',
     args.accuracyBlock,
@@ -83,7 +94,7 @@ export function checkDraft(text: string, rules: AccuracyRules): string | null {
   return t
 }
 
-export function parseAssessment(raw: string, rules: AccuracyRules, wantDraft: boolean): Assessment | null {
+export function parseAssessment(raw: string, rules: AccuracyRules, wantDraft: boolean, allow?: { payment?: boolean }): Assessment | null {
   const m = /\{[\s\S]*\}/.exec(raw ?? '')
   if (!m) return null
   let o: Record<string, unknown>
@@ -97,5 +108,11 @@ export function parseAssessment(raw: string, rules: AccuracyRules, wantDraft: bo
   if (!score || !reason) return null
   const language = typeof o.language === 'string' && o.language.trim() ? o.language.trim().slice(0, 40) : 'English'
   const draft = wantDraft && typeof o.draft === 'string' ? checkDraft(o.draft, rules) : null
-  return { score, reason, language, draft, ...(wantDraft && o.wants === 'booking' ? { wants: 'booking' as const } : {}) }
+  // Step 7d-2: "payment" counts only when it was asked for, and only with what it is for.
+  const item = typeof o.item === 'string' ? o.item.replace(/\s+/g, ' ').trim().slice(0, 80) : ''
+  const wants =
+    wantDraft && o.wants === 'booking' ? { wants: 'booking' as const }
+    : wantDraft && allow?.payment === true && o.wants === 'payment' && item ? { wants: 'payment' as const, item }
+    : {}
+  return { score, reason, language, draft, ...wants }
 }

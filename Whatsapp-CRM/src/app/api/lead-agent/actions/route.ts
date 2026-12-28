@@ -15,7 +15,18 @@ import { agentLeadScope } from '@/lib/lead-agent/scope'
  * supervisors and above see all. Returns nothing while the agent is off.
  */
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-const VISIBLE_ACTIONS = ['qualify', 'assign', 'follow_up', 'nudge', 'draft_message', 'send_message', 'next_action']
+const VISIBLE_ACTIONS = ['qualify', 'assign', 'follow_up', 'nudge', 'draft_message', 'send_message', 'next_action', 'payment_link']
+
+function paymentView(p: Record<string, unknown>) {
+  const src = (p.source ?? {}) as { type?: unknown; label?: unknown; line?: unknown }
+  return {
+    amount: typeof p.amount === 'number' && Number.isFinite(p.amount) && p.amount > 0 ? p.amount : null,
+    description: typeof p.description === 'string' ? p.description.slice(0, 80) : '',
+    source: src.type === 'catalog' || src.type === 'knowledge' ? src.type : null,
+    source_label: typeof src.label === 'string' ? src.label.slice(0, 120) : '',
+    source_line: typeof src.line === 'string' ? src.line.slice(0, 160) : '',
+  }
+}
 
 export async function GET(req: NextRequest) {
   try {
@@ -58,7 +69,7 @@ export async function GET(req: NextRequest) {
         account_id: ctx.accountId,
         lead_id: { in: [...titles.keys()] },
         action: { in: VISIBLE_ACTIONS },
-        ...(leadId ? {} : { status: 'draft', action: 'draft_message' }),
+        ...(leadId ? {} : { status: 'draft', action: { in: ['draft_message', 'payment_link'] } }),
       },
       orderBy: { created_at: 'desc' },
       take: leadId ? 30 : 100,
@@ -101,6 +112,8 @@ export async function GET(req: NextRequest) {
           ...(p.booking_reply === true ? { booking_reply: true } : {}),
           // Step 7a: a win-back message for a lost lead, and the reason it was lost for (only when it is one).
           ...(typeof p.win_back_offer_id === 'string' ? { win_back: typeof p.win_back_reason === 'string' ? p.win_back_reason.slice(0, 60) : '' } : {}),
+          // Step 7d-2: a payment link to check: the amount, what for, and where the amount came from.
+          ...(r.action === 'payment_link' ? { payment: paymentView(p) } : {}),
           created_at: r.created_at.toISOString(),
         }
       }),

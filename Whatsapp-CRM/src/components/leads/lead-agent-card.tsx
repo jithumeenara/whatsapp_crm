@@ -6,7 +6,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
-import { Bot, Check, Loader2, X } from 'lucide-react'
+import { Bot, Check, IndianRupee, Loader2, X } from 'lucide-react'
 import { apiFetch, errorText } from '@/lib/api-fetch'
 import { everyWhileVisible } from '@/lib/visible-interval'
 import { OpenDecisions } from './open-decisions'
@@ -33,6 +33,8 @@ export interface AgentItem {
   booking_times?: boolean
   /** Step 7d-1: a reply to a customer waiting to book (always needs a person's approval). */
   booking_reply?: boolean
+  /** Step 7d-2: a payment link to check and send; the amount came from the catalog or the knowledge base. */
+  payment?: { amount: number | null; description: string; source: 'catalog' | 'knowledge' | null; source_label: string; source_line?: string }
   created_at: string
 }
 
@@ -49,12 +51,97 @@ const ACTION_TEXT: Record<string, string> = {
 
 /** A past item's label. Step 7a: a win-back says what became of it, not "Message drafted". */
 function doneLabel(i: AgentItem): string {
+  if (i.action === 'payment_link') return i.status === 'sent' ? 'Payment link sent' : i.status === 'approved' ? 'Payment link: sending was not confirmed, check the chat before sending another' : i.status === 'rejected' ? 'Payment link rejected' : 'Payment link not sent'
   if (typeof i.win_back === 'string') return i.status === 'sent' ? 'Win-back sent' : i.status === 'rejected' ? 'Win-back rejected' : 'Win-back not sent'
   return ACTION_TEXT[i.action] ?? i.action
 }
 
 /** One proposal with its buttons. Used on the lead page and in the drafts list. */
+const rupees = (n: number) => `₹${n.toLocaleString('en-IN', { minimumFractionDigits: n % 1 ? 2 : 0, maximumFractionDigits: 2 })}`
+
+/** Step 7d-2: a payment link the agent suggested. Staff check the amount (and may change it) before it is sent. */
+function PaymentItemRow({ item, onChanged, showLead }: { item: AgentItem; onChanged: () => void; showLead?: boolean }) {
+  const p = item.payment
+  const [busy, setBusy] = useState(false)
+  const [editing, setEditing] = useState(false)
+  const [amount, setAmount] = useState(p?.amount != null ? String(p.amount) : '')
+  const isDraft = item.status === 'draft'
+  const cleaned = amount.replace(/[,\s]/g, '')
+  const typed = Number(cleaned)
+  // The same rule as the server: above zero, two decimals at most, up to ₹1 crore.
+  const amountOk = /^\d+(\.\d{1,2})?$/.test(cleaned) && typed > 0 && typed <= 10_000_000
+
+  async function decide(decision: 'approve' | 'reject') {
+    if (busy) return
+    setBusy(true)
+    try {
+      await apiFetch(`/api/lead-agent/actions/${item.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(decision === 'approve' ? { decision, kind: 'payment', ...(editing ? { amount: typed } : {}) } : { decision }),
+      })
+      toast.success(decision === 'approve' ? 'Payment link sent.' : 'Dismissed.')
+      onChanged()
+    } catch (err) {
+      console.error('[lead-agent] payment decision failed', err)
+      toast.error(errorText(err, 'That did not work. Check the chat before trying again.'))
+      onChanged()
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <li className="rounded-xl border border-slate-200 p-3">
+      {showLead && item.lead_title && <p className="mb-1 truncate text-[12px] font-semibold text-slate-700">{item.lead_title}</p>}
+      <p className="text-[12px] font-semibold text-slate-800">{isDraft ? 'Send a payment link' : doneLabel(item)}</p>
+      <p className="mt-0.5 text-[12px] leading-relaxed text-slate-500">Why: {item.reason}</p>
+      {isDraft && (
+        <div className="mt-2 rounded-lg bg-slate-50 p-2">
+          {editing ? (
+            <label className="block text-[12px] font-medium text-slate-700">
+              Amount (₹)
+              <input
+                type="text" inputMode="decimal" autoComplete="off" value={amount} onChange={(e) => setAmount(e.target.value)} maxLength={12}
+                aria-invalid={!amountOk} aria-describedby={amountOk ? undefined : `pay-err-${item.id}`}
+                className="mt-1 block h-9 w-full rounded-lg border border-slate-200 bg-white px-2 text-[13px] tabular-nums text-slate-700 focus:border-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/30"
+              />
+              {!amountOk && <span id={`pay-err-${item.id}`} className="mt-1 block text-[11px] text-red-600">Enter an amount above zero, up to ₹1,00,00,000, with at most two decimals.</span>}
+            </label>
+          ) : (
+            <p className="flex items-center gap-1 text-[14px] font-semibold tabular-nums text-slate-800">
+              <IndianRupee className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span className="min-w-0 break-words">{p?.amount != null ? rupees(p.amount).slice(1) : '—'}</span>
+            </p>
+          )}
+          {p?.description ? <p className="mt-1 break-words text-[12px] text-slate-600">For: {p.description}</p> : null}
+          <p className="mt-1 break-words text-[11px] text-slate-500">
+            Amount from {p?.source === 'catalog' ? 'your catalog' : 'your knowledge base'}{p?.source_label ? `: “${p.source_label}”` : ''}. Check it before sending.
+          </p>
+          {p?.source_line ? <p className="mt-1 break-words rounded bg-white px-1.5 py-1 text-[11px] text-slate-600">Read from: {p.source_line}</p> : null}
+        </div>
+      )}
+      {isDraft && (
+        <div className="mt-2 flex flex-wrap gap-2">
+          <button type="button" disabled={busy || (editing ? !amountOk : p?.amount == null)} onClick={() => void decide('approve')} className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-primary px-3 text-[12px] font-semibold text-white hover:bg-primary/90 disabled:opacity-60">
+            {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <Check className="h-3.5 w-3.5" aria-hidden="true" />} Send payment link
+          </button>
+          {!editing && <button type="button" disabled={busy} onClick={() => setEditing(true)} className="h-8 rounded-lg border border-slate-200 px-3 text-[12px] font-semibold text-slate-600 hover:bg-slate-50">Change amount</button>}
+          <button type="button" disabled={busy} onClick={() => void decide('reject')} className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 px-3 text-[12px] font-semibold text-slate-600 hover:bg-slate-50">
+            <X className="h-3.5 w-3.5" aria-hidden="true" /> Reject
+          </button>
+        </div>
+      )}
+    </li>
+  )
+}
+
 export function AgentItemRow({ item, onChanged, showLead }: { item: AgentItem; onChanged: () => void; showLead?: boolean }) {
+  if (item.action === 'payment_link') return <PaymentItemRow item={item} onChanged={onChanged} showLead={showLead} />
+  return <MessageItemRow item={item} onChanged={onChanged} showLead={showLead} />
+}
+
+function MessageItemRow({ item, onChanged, showLead }: { item: AgentItem; onChanged: () => void; showLead?: boolean }) {
   const [busy, setBusy] = useState(false)
   const [editing, setEditing] = useState(false)
   const [text, setText] = useState(item.text ?? '')
