@@ -20,6 +20,7 @@ import { AgentAlertsBlock } from '@/components/ai-agents/agent-alerts-block'
 import { LeadDecisionsTab } from './lead-decisions-tab'
 import { LeadAgentPractice } from './lead-agent-practice'
 import { LeadAgentLearned } from './lead-agent-learned'
+import { LeadDecisionsReport } from './lead-decisions-report'
 import { LeadAgentOffers } from './lead-agent-offers'
 import { MODE_COPY, RECOMMENDED_MODE, MAX_DAILY_CAP, type AgentMode } from '@/lib/lead-agent/modes'
 
@@ -308,6 +309,8 @@ export function LeadAgentPanel() {
 
             <TabsContent value="decisions" keepMounted className="pt-3">
               <LeadDecisionsTab canEdit={canEdit} agentOn={on} />
+              {/* Names who answered: owners and admins only. */}
+              {canEdit && <LeadDecisionsReport />}
             </TabsContent>
 
             {/* Not kept mounted: the offers are read when the tab is opened. */}
