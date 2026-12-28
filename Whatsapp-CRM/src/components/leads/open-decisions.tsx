@@ -10,7 +10,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
-import { Check, HelpCircle, Loader2, Send } from 'lucide-react'
+import { Check, ChevronDown, HelpCircle, Loader2, Send } from 'lucide-react'
 import { ApiError, apiFetch, errorText } from '@/lib/api-fetch'
 import { everyWhileVisible } from '@/lib/visible-interval'
 
@@ -36,6 +36,8 @@ const isSnooze = (k: string) => k === 'snooze_30' || k === 'snooze_60'
 export function OpenDecisions({ leadId, title = 'Questions for you', wrap = true }: { leadId?: string; title?: string; wrap?: boolean }) {
   const [items, setItems] = useState<DecisionItem[]>([])
   const [error, setError] = useState<string | null>(null)
+  // Closed at first (owner, 2026-12-27): the list can be long; the header shows how many.
+  const [open, setOpen] = useState(false)
   const loadSeq = useRef(0)
 
   const load = useCallback(async () => {
@@ -70,13 +72,33 @@ export function OpenDecisions({ leadId, title = 'Questions for you', wrap = true
     </>
   )
   if (!wrap) return body
+  const id = `open-decisions-${leadId ?? 'all'}`
+  const urgent = items.filter((d) => d.urgent).length
   return (
-    <section aria-labelledby={`open-decisions-${leadId ?? 'all'}`} className="rounded-2xl border border-amber-200 bg-amber-50/40 p-3">
-      <h3 id={`open-decisions-${leadId ?? 'all'}`} className="mb-2 flex items-center gap-1.5 text-[13px] font-semibold text-slate-800">
-        <HelpCircle className="h-3.5 w-3.5 text-amber-600" aria-hidden="true" />
-        {title} ({items.length})
+    <section aria-labelledby={id} className="rounded-2xl border border-amber-200 bg-amber-50/40 p-3">
+      <h3 id={id} className="text-[13px] font-semibold text-slate-800">
+        <button
+          type="button" aria-expanded={open} aria-controls={`${id}-list`} onClick={() => setOpen((v) => !v)}
+          className="flex min-h-[36px] w-full items-center gap-1.5 rounded-lg text-left hover:text-amber-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30"
+        >
+          <HelpCircle className="h-3.5 w-3.5 shrink-0 text-amber-600" aria-hidden="true" />
+          <span className="min-w-0 flex-1">
+            {title} ({items.length})
+            {urgent > 0 && <span className="ml-1.5 rounded-full bg-rose-100 px-1.5 py-0.5 text-[11px] font-semibold text-rose-700">{urgent} urgent</span>}
+          </span>
+          <span className="shrink-0 text-[12px] font-semibold text-amber-700">{open ? 'Hide' : 'Show'}</span>
+          <ChevronDown className={`h-4 w-4 shrink-0 text-amber-700 transition-transform duration-200 ${open ? 'rotate-180' : ''}`} aria-hidden="true" />
+        </button>
       </h3>
-      {body}
+      {error && <p role="alert" className="mt-1 text-[12px] text-rose-600">{error}</p>}
+      {/* Height animates from 0 to the list's own size; closed rows are inert, so Tab skips their buttons. */}
+      <div id={`${id}-list`} inert={!open} className={`grid transition-[grid-template-rows] duration-200 ease-out ${open ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'}`}>
+        <div className="min-h-0 overflow-hidden">
+          <ul className="space-y-2 pt-2">
+            {items.map((d) => <DecisionRow key={d.id} item={d} onChanged={() => void load()} />)}
+          </ul>
+        </div>
+      </div>
     </section>
   )
 }

@@ -1148,9 +1148,10 @@ export async function runCustomerTurn(args: {
   const ready = understandMode === 'act' ? await practiceWithin(practice, UNDERSTAND_TIMEOUT_MS + 500) : null
   const turnPlan: StoredPlan | null = ready?.understood ? ready : null
 
+  const earlierReplies = history.filter((t) => t.role === 'model' && (t as HistoryTurn).byAssistant).map((t) => t.text)
   const assembly = await buildCustomerSystemPrompt({
     aiConfig: args.aiConfig,
-    turnRules: turnPlan ? planPromptBlock(turnPlan) : null,
+    turnRules: turnPlan ? planPromptBlock(turnPlan, earlierReplies) : null,
     accountId: args.accountId,
     contactId: args.contactId,
     customerMessage: args.customerMessage,
@@ -1372,8 +1373,7 @@ export async function runCustomerTurn(args: {
   // is written once more; the second is kept only if it keeps the plan and
   // passes every other check.
   // The assistant's own earlier replies: one apology per chat (turn-act.ts).
-  // Only the assistant's: a colleague's or a chatbot flow's "sorry" is theirs.
-  const earlierReplies = history.filter((t) => t.role === 'model' && (t as HistoryTurn).byAssistant).map((t) => t.text)
+  // Only the assistant's: a colleague's or a chatbot flow's "sorry" is theirs (earlierReplies, above).
   // Not after a booking, a save or a call-back was made this turn: the
   // rewrite has no tools and could hide it behind a question.
   const planFound = turnPlan && reply && !generated.handedToChatbot && groundingCaught.length === 0 && !changedSomething(generated.toolsUsed) ? planBreaches(reply, turnPlan, earlierReplies) : []

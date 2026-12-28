@@ -105,7 +105,7 @@ describe('wiring (customer-pipeline.ts)', () => {
     expect(src).toMatch(/if \(plan && turnPlan\) plan\.mode = 'act'/)
   })
   it('the plan replaces the next-step block, in this message\'s part', () => {
-    expect(src).toMatch(/turnRules: turnPlan \? planPromptBlock\(turnPlan\) : null/)
+    expect(src).toMatch(/turnRules: turnPlan \? planPromptBlock\(turnPlan, earlierReplies\) : null/)
     expect(src).toMatch(/args\.turnRules \? args\.turnRules : args\.nextStep/)
   })
   it('a reply against the plan is written once more', () => {

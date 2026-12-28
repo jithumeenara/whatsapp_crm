@@ -37,7 +37,13 @@ function sentencesOf(text: string): string[] {
   const masked = text
     .replace(/\b(Dr|Mr|Mrs|Ms|Prof|Sr|Jr|St|No|Mt|Smt|Sri)\./gi, `$1${HIDDEN}`)
     .replace(/\b([A-Z])\./g, `$1${HIDDEN}`)
-  return (masked.match(/[^.!?।]+[.!?।]+(?=\s|$)|[^.!?।]+$/g) ?? [])
+    .replace(/\b(e\.g|i\.e)\./gi, `$1${HIDDEN}`)
+  // A mark ends a sentence only when a space follows it: the dot inside
+  // "ഒ.പി" (OP) or "3.5" is part of the word (SP Fort, 2026-12-27: the old
+  // pattern dropped everything before it, so the note said "പി…"). A plain
+  // split drops nothing and stays linear (review).
+  return masked
+    .split(/(?<=[.!?।])\s+/)
     .map((s) => s.replaceAll(HIDDEN, '.').trim())
     .filter(Boolean)
 }

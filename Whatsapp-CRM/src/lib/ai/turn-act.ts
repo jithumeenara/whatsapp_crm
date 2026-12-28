@@ -13,11 +13,16 @@
  */
 
 import type { StoredPlan } from './turn-practice'
-import { promisesPerson } from './promise-person'
+import { promisesCall } from './promise-person'
 
 /** Rules for the chosen action, and nothing about the other actions. */
-export function planPromptBlock(plan: StoredPlan): string {
+export function planPromptBlock(plan: StoredPlan, earlierReplies: readonly string[] = []): string {
   const lines = ['THIS REPLY (decided before you write; follow it):']
+  // SP Fort, Jikku, 2026-12-27: a booking offer at the end of every reply.
+  // Said before writing, not blocked after: only the model sees whether they
+  // just said yes, and then the next step of it must go on (review).
+  const offered = offeredRecently(earlierReplies)
+  const noReoffer = '- One of your last replies already offered the next step (booking, order, visit, enrolment…). Do not offer it again unless they have just said yes or asked for it; if they did, carry on with it.'
   // SP Fort, 2026-12-23: "our team will contact you" mid-booking. Said, it
   // still alerts the team (auto-reply promisedPerson); this says when not to.
   const noPromise = '- Do not say a colleague or the team will contact them unless you cannot give what they asked for.'
@@ -59,7 +64,7 @@ export function planPromptBlock(plan: StoredPlan): string {
     case 'offer_step':
       lines.push(
         '- Answer what they asked from the information you have.',
-        `- Then offer this next step, once and briefly: ${quoted(plan.step)}.`,
+        offered ? noReoffer : `- Then offer this next step, once and briefly: ${quoted(plan.step)}.`,
         noPromise,
       )
       if (firstStep) lines.push(firstStep)
@@ -97,6 +102,7 @@ export function planPromptBlock(plan: StoredPlan): string {
       )
       break
   }
+  if (offered && (plan.action === 'answer' || plan.action === 'answer_and_ask')) lines.push(noReoffer)
   // SP Fort, 2026-12-27: apology after apology, and "you were testing us".
   if (plan.action !== 'emergency') lines.push('- Apologise at most once in the whole chat, and never remark that they are testing you.')
   return lines.join('\n')
@@ -132,7 +138,7 @@ export function planBreaches(reply: string, plan: StoredPlan, earlierReplies: re
 /** A promised call names its time already: "at 10:30 am", "10 മണിക്ക്". */
 const NAMES_TIME = /\b\d{1,2}(?::\d{2})?\s*(?:(?:am|pm)\b|a\.m\.|p\.m\.|mani)|\d{1,2}(?::\d{2})?\s*മണി/iu
 /** A question about when (owner, 2026-12-27: a promise must ask when suits them). */
-const TIME_ASK = /\b(when|what time|which time|good time|convenient)|എപ്പോ|സമയ|സൗകര്യ|ഫ്രീ|eppo|samay|sowkary|soukary/iu
+const TIME_ASK = /\b(when|what time|which time|good time|best time|suitable time|convenient)|എപ്പോ|സമയ|സൗകര്യ|ഫ്രീ|eppo|samay|sowkary|soukary/iu
 
 /** The question a reply ends on, or null. */
 function lastQuestion(text: string): string | null {
@@ -181,6 +187,25 @@ function asksAgain(reply: string, lastReplies: readonly string[]): boolean {
   })
 }
 
+/** The next step a business offers: book, enrol, order, visit… (any industry). */
+const OFFER_WORD = /\b(?:book|booking|appointment|reserve|reservation|enrol|enroll|enrolment|register|registration|admission|order|visit|demo|test\s+drive)\b|ബുക്ക|ബുക്കി|അപ്പോയി|രജിസ്റ്റ|അഡ്മിഷ|ഓർഡ|സന്ദർശ/iu
+/** Asked as "do you want it?", not as a step of it ("which date…?"). */
+const WANT_FORM = /\b(?:would you like|do you want|shall i|should i|can i help|want me to|interested in|like me to)\b|ണമെന്നുണ്ടോ|ണോ\?|താല്പര്യമുണ്ടോ|താൽപ്പര്യമുണ്ടോ|താൽപര്യമുണ്ടോ|സഹായിക്കേണ്ടതുണ്ടോ|സഹായിക്കട്ടെ|സഹായിക്കണോ|ചെയ്യട്ടെ|ആഗ്രഹിക്കുന്നുണ്ടോ|\bsahay|\bcheyyatte\b|\bvenno\b/iu
+const WH_WORD = /\b(?:which|what|when|where|who|whom|how)\b|ഏത|എന്ത|എപ്പോ|എവിടെ|ആര[ുെ]|എത്ര|എങ്ങനെ|പേര|വയസ്സ/iu
+function offers(question: string | null): boolean {
+  return !!question && OFFER_WORD.test(question) && WANT_FORM.test(question) && !WH_WORD.test(question)
+}
+
+/**
+ * One of the last two replies ended by offering the next step, in any words
+ * (SP Fort, Jikku, 2026-12-27: "ബുക്ക് ചെയ്യണമെന്നുണ്ടോ?", then
+ * "ബുക്കിംഗുമായി ബന്ധപ്പെട്ട് സഹായിക്കേണ്ടതുണ്ടോ?", then "ബുക്കിംഗുമായി
+ * മുന്നോട്ട് പോകാൻ താല്പര്യമുണ്ടോ?" while the customer asked other things).
+ */
+export function offeredRecently(earlierReplies: readonly string[]): boolean {
+  return earlierReplies.slice(-2).some((e) => offers(lastQuestion(e)))
+}
+
 /** Every breach, not only the first (planBreaches stops at the first). */
 function allBreaches(reply: string, plan: StoredPlan, earlierReplies: readonly string[]): Set<PlanBreach> {
   const q = questionCount(reply)
@@ -190,7 +215,7 @@ function allBreaches(reply: string, plan: StoredPlan, earlierReplies: readonly s
   if (plan.action === 'check_fit' && q === 0) out.add('no_fit_question')
   if (TEST_TALK.test(reply)) out.add('mentions_test')
   if (plan.action !== 'emergency' && apologises(reply) && earlierReplies.some(apologises)) out.add('repeat_apology')
-  if (plan.action !== 'emergency' && plan.action !== 'close' && promisesPerson(reply) && !NAMES_TIME.test(reply) && !TIME_ASK.test(lastQuestion(reply) ?? '')) out.add('no_time_question')
+  if (plan.action !== 'emergency' && plan.action !== 'close' && promisesCall(reply) && !NAMES_TIME.test(reply) && !TIME_ASK.test(lastQuestion(reply) ?? '')) out.add('no_time_question')
   if (plan.action !== 'emergency' && asksAgain(reply, earlierReplies.slice(-2))) out.add('repeat_question')
   return out
 }
