@@ -60,6 +60,7 @@ import { markdownToWhatsApp } from '@/lib/whatsapp/markdown-to-whatsapp'
 import { geminiCredentials, getProviderKeys } from './providers/registry'
 import { PRACTICE_GRACE_MS, practiceWithin, startPractice, type StoredPlan } from './turn-practice'
 import { betterRewrite, changedSomething, noNewBreach, planBreaches, planCorrection, planNeedsPerson, planPromptBlock } from './turn-act'
+import { dropSentence, readUnaskedOffer, recentTurns, REOFFER_ACTIONS, REOFFER_CORRECTION } from './reply-acts'
 import { understandSettingsFor } from './turn-plan-store'
 import { checkClaims, claimCorrection, claimsGone, type StoredClaims } from './claim-check'
 import { claimCheckSettingsFor } from './claim-check-store'
@@ -1402,6 +1403,35 @@ export async function runCustomerTurn(args: {
     timings.generation += Date.now() - planStartedAt
   }
 
+  // SP Fort live 2026-12-28: an earlier reply already offered the next step
+  // (reply-acts.ts) and this one was told not to — and four replies in a row
+  // still did. Checked before sending, and that one sentence taken out in
+  // code (no rewrite: nothing else changes). Not while they are asking for
+  // something to be done (the plan read sees the whole chat: a booking under
+  // way keeps its questions), nor after a tool ran, nor on image or form
+  // turns, whose next step is the point; only for plain answers, never an
+  // emergency ("come to Emergency now" is no offer to drop) (review 2026-12-28).
+  let reofferSentence: string | null = null
+  if (
+    turnPlan?.offeredBefore && turnPlan.intent !== 'wants_action' && REOFFER_ACTIONS.has(turnPlan.action) && reply &&
+    !generated.handedToChatbot && groundingCaught.length === 0 && (generated.toolsUsed?.length ?? 0) === 0 &&
+    !args.formSubmission && !args.image && Boolean(args.conversationId) && !args.noSideEffects
+  ) {
+    const reofferStartedAt = Date.now()
+    try {
+      const draft: string = reply
+      const sentence = await readUnaskedOffer({ accountId: args.accountId, apiKey: geminiCredentials(args.aiConfig).apiKey, reply: draft, customerMessage: args.customerMessage, before: recentTurns(history, args.customerMessage) })
+      const left = sentence ? dropSentence(draft, sentence) : null
+      if (left && sentence) {
+        reply = left
+        reofferSentence = sentence
+      }
+    } catch (err) {
+      console.error('[customer-pipeline] re-offer check failed:', err instanceof Error ? err.message : err)
+    }
+    timings.checks += Date.now() - reofferStartedAt
+  }
+
   // Statements about the business that are not in its information (SP
   // Fort, 2026-12-23: "packaged mineral water", "registered donors";
   // claim-check.ts). Practice keeps what was found beside the reply; On
@@ -1428,7 +1458,10 @@ export async function runCustomerTurn(args: {
       if (claimMode === 'act' && found.sentences.length > 0 && !found.partial && groundingCaught.length === 0 && !changedSomething(generated.toolsUsed)) {
         const againStartedAt = Date.now()
         try {
-          const second = await regenerateReply(claimCorrection(found.sentences))
+          // The repeated offer taken out above stays out of this rewrite too.
+          const written = await regenerateReply(reofferSentence ? `${claimCorrection(found.sentences)}\n${REOFFER_CORRECTION}` : claimCorrection(found.sentences))
+          // Told not to, it may still write it again: the same sentence goes.
+          const second = reofferSentence ? (dropSentence(written, reofferSentence) ?? written) : written
           const secondCheck = second.trim() ? checkReply(second) : null
           if (
             second.trim() &&
