@@ -3,6 +3,7 @@
  * message draft, or apply a suggestion. Every decision is claimed with a
  * conditional update first, so a double click (or two people) acts once.
  */
+import { SLOT_MARGIN_MINUTES, SLOTS_PASSED_TEXT, slotTooSoon } from './booking'
 import { prisma } from '@/lib/db'
 import { businessTimezone } from '@/lib/ai/human-date'
 import { canViewAllLeads, type AccountRole } from '@/lib/auth/roles'
@@ -69,6 +70,8 @@ export async function approveDraft(accountId: string, actionId: string, who: Who
     text = typeof editedText === 'string' ? editedText.trim() : shown
   }
   if (!text) throw new DecideError('The message is empty.', 400)
+  // Step 7d-1: offered times about to pass are not sent as they are; an edited message is the person's own.
+  if (!isTemplate && text === shown && slotTooSoon(action.payload, SLOT_MARGIN_MINUTES)) throw new DecideError(SLOTS_PASSED_TEXT, 409)
   if (text.length > MAX_APPROVED_TEXT) throw new DecideError(`The message is too long (limit ${MAX_APPROVED_TEXT} characters).`, 400)
   const offerId = (action.payload as { win_back_offer_id?: unknown } | null)?.win_back_offer_id
   // Claim before sending: the second click finds nothing to claim.
@@ -124,6 +127,10 @@ export async function approveDraft(accountId: string, actionId: string, who: Who
     // STOP means stop — inside the 24-hour window too.
     if (facts.optInStatus === 'opted_out') throw new DecideError('This person asked to stop messages, so nothing can be sent.', 409)
     if (facts.doNotDisturb) throw new DecideError('This person is marked do-not-disturb, so nothing can be sent.', 409)
+    // Step 7d-1: a booking reply answers a waiting customer. Once somebody has answered, the unchanged reply is not sent too.
+    if ((action.payload as { booking_reply?: unknown } | null)?.booking_reply === true && text === shown && facts.lastSender !== 'customer') {
+      throw new DecideError('Someone has already replied to the customer since this was written. Reject it, or edit it and send it if it is still needed.', 409)
+    }
     if (isTemplate && channel !== 'whatsapp') {
       throw new DecideError(`Templates exist only on WhatsApp, and this chat is on ${channelLabel(channel)}. Reject this draft.`, 409)
     }

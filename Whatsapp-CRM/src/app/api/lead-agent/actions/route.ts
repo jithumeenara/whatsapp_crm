@@ -96,6 +96,9 @@ export async function GET(req: NextRequest) {
           template: typeof p.template === 'string' ? p.template : null,
           // Step 6c: written in the style of replies that won this many sales (only when it was).
           ...(typeof p.style_won === 'number' && Number.isFinite(p.style_won) && p.style_won > 0 ? { style_won: Math.floor(p.style_won) } : {}),
+          // Step 7d-1: the draft lists free times from the business's calendar.
+          ...(Array.isArray(p.booking_slots) && p.booking_slots.length > 0 ? { booking_times: true } : {}),
+          ...(p.booking_reply === true ? { booking_reply: true } : {}),
           // Step 7a: a win-back message for a lost lead, and the reason it was lost for (only when it is one).
           ...(typeof p.win_back_offer_id === 'string' ? { win_back: typeof p.win_back_reason === 'string' ? p.win_back_reason.slice(0, 60) : '' } : {}),
           created_at: r.created_at.toISOString(),

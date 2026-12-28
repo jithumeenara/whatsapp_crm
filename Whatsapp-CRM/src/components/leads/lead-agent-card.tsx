@@ -29,6 +29,10 @@ export interface AgentItem {
   style_won?: number | null
   /** Step 7a: a win-back for a lost lead; the reason it was lost for (may be empty). */
   win_back?: string | null
+  /** Step 7d-1: the message lists free times from the business's Google Calendar. */
+  booking_times?: boolean
+  /** Step 7d-1: a reply to a customer waiting to book (always needs a person's approval). */
+  booking_reply?: boolean
   created_at: string
 }
 
@@ -83,7 +87,7 @@ export function AgentItemRow({ item, onChanged, showLead }: { item: AgentItem; o
     <li className="rounded-xl border border-slate-200 p-3">
       {showLead && item.lead_title && <p className="mb-1 truncate text-[12px] font-semibold text-slate-700">{item.lead_title}</p>}
       <p className="text-[12px] font-semibold text-slate-800">
-        {item.action === 'next_action' ? STEP_TEXT[item.step ?? ''] ?? 'Next step' : item.action === 'qualify' && item.score ? `Rate this lead ${item.score}` : ACTION_TEXT[item.action] ?? item.action}
+        {item.action === 'next_action' ? STEP_TEXT[item.step ?? ''] ?? 'Next step' : item.action === 'qualify' && item.score ? `Rate this lead ${item.score}` : item.booking_reply && isDraft ? 'Reply with free times' : ACTION_TEXT[item.action] ?? item.action}
       </p>
       <p className="mt-0.5 text-[12px] leading-relaxed text-slate-500">Why: {item.reason}</p>
       {isDraft && (
@@ -102,6 +106,7 @@ export function AgentItemRow({ item, onChanged, showLead }: { item: AgentItem; o
             <p className="whitespace-pre-wrap rounded-lg bg-slate-50 p-2 text-[13px] text-slate-700">{item.text}</p>
           )}
           {typeof item.win_back === 'string' ? <p className="mt-1 text-[11px] text-slate-500">Win-back offer for a lost lead{item.win_back ? ` (lost for: ${item.win_back})` : ''}.</p> : null}
+          {item.booking_times ? <p className="mt-1 text-[11px] text-slate-500">The times are free slots from your Google Calendar. When the customer picks one, book it in the calendar (the AI assistant does this if it is answering the chat).</p> : null}
           {!isTemplate && item.style_won ? <p className="mt-1 text-[11px] text-slate-500">Written in the style of replies that won {item.style_won} sales here.</p> : null}
           {item.held && <p className="mt-1 text-[11px] text-amber-600">Kept for your approval: {item.reason}</p>}
         </div>

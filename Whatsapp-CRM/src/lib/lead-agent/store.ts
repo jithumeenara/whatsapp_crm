@@ -55,6 +55,8 @@ export async function claimAction(a: {
   reason: string
   payload?: Record<string, unknown>
   dayKey: string
+  /** Step 7d-1: an extra part of the dedupe key (one per customer message instead of one per day). */
+  dedupe?: string
 }): Promise<string | null> {
   try {
     const row = await prisma.leadAgentAction.create({
@@ -66,7 +68,7 @@ export async function claimAction(a: {
         reason: a.reason.slice(0, 600),
         payload: (a.payload ?? {}) as object,
         day_key: a.dayKey,
-        dedupe_key: dedupeKeyFor(a.leadId, a.action, a.dayKey),
+        dedupe_key: dedupeKeyFor(a.leadId, a.action, a.dayKey) + (a.dedupe ? `:${a.dedupe.slice(0, 80)}` : ''),
       },
       select: { id: true },
     })

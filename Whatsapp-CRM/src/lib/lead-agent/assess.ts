@@ -24,6 +24,8 @@ export interface Assessment {
   draft: string | null
   /** Step 6c: the draft followed the style of replies that won this many sales here. */
   styleWon?: number
+  /** Step 7d-1: the customer asked to visit / book (free times are added by code, never by the model). */
+  wants?: 'booking'
 }
 
 export const MAX_DRAFT = 400
@@ -36,16 +38,26 @@ export function assessSystemPrompt(args: {
   businessBlock?: string
   /** Step 6c: replies that won sales here (best-style.ts), style only. */
   styleBlock?: string
+  /** Step 7d-1: the business books through Google Calendar, so the model says when the customer wants to book. */
+  booking?: boolean
 }): string {
+  const booking = Boolean(args.booking && args.wantDraft)
   return [
     'You are a sharp, warm sales coordinator at a business, reading one customer chat to help your team.',
-    'Reply with ONE JSON object and nothing else: {"score":"hot|warm|cold","reason":"...","language":"...","draft":"..."}',
+    booking
+      ? 'Reply with ONE JSON object and nothing else: {"score":"hot|warm|cold","reason":"...","language":"...","draft":"...","wants":"booking|none"}'
+      : 'Reply with ONE JSON object and nothing else: {"score":"hot|warm|cold","reason":"...","language":"...","draft":"..."}',
     'score: hot = ready to act soon or asked for price/visit/booking; warm = interested, needs a nudge; cold = vague, silent or unlikely.',
     'reason: one or two plain sentences for a colleague, quoting what the customer actually asked. No jargon.',
     'language: the language the customer writes in (Malayalam, Manglish, English, Hindi, ...).',
-    args.wantDraft
+    booking
+      ? `draft: a short reply to the customer's last message (at most 2 sentences) in THAT language and script, like a thoughtful person would write. ${args.firstName ? `Address them as ${args.firstName}.` : ''} Acknowledge what they asked. No emojis spam, no "Dear valued customer", no robotic phrases. NEVER write a price, fee, amount, date or time, and never promise a discount or availability.`
+      : args.wantDraft
       ? `draft: a short follow-up message to the customer (at most 2 sentences) in THAT language and script, like a thoughtful person would write. ${args.firstName ? `Address them as ${args.firstName}.` : ''} Refer to what they actually asked. No emojis spam, no "Dear valued customer", no robotic phrases. NEVER write a price, fee, amount, date or time, and never promise a discount or availability.`
       : 'draft: always an empty string.',
+    booking
+      ? 'wants: "booking" only when the customer asked to visit, meet, book an appointment, consult or see a demo, or agreed to come; otherwise "none". When it is "booking", the draft offers to fix a time to meet without naming any day or time: the free times are added under it by the system.'
+      : '',
     args.wantDraft ? args.styleBlock ?? '' : '',
     args.accuracyBlock,
     'Use only facts in the chat. Never invent details.',
@@ -85,5 +97,5 @@ export function parseAssessment(raw: string, rules: AccuracyRules, wantDraft: bo
   if (!score || !reason) return null
   const language = typeof o.language === 'string' && o.language.trim() ? o.language.trim().slice(0, 40) : 'English'
   const draft = wantDraft && typeof o.draft === 'string' ? checkDraft(o.draft, rules) : null
-  return { score, reason, language, draft }
+  return { score, reason, language, draft, ...(wantDraft && o.wants === 'booking' ? { wants: 'booking' as const } : {}) }
 }

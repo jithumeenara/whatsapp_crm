@@ -20,6 +20,7 @@ import { assignedAlertKey } from '@/lib/notifications/member-alerts'
 import { loadProfile } from '@/lib/ai-agents/profile-store'
 import { profilePromptBlock } from '@/lib/ai-agents/profile'
 import { assessSystemPrompt, assessUserMessage, parseAssessment, type Assessment } from './assess'
+import { pickSpread, zoneName } from './booking'
 import { claimAction, finishAction } from './store'
 import { capabilitiesOf } from './modes'
 import { followUpGuardFacts } from './limits'
@@ -353,14 +354,34 @@ export async function buildDeps(args: {
     }
   }
 
+  // Step 7d-1: read once per run; a failure counts as off.
+  let bookingOnce: Promise<boolean> | undefined
+  const bookingOn = () =>
+    (bookingOnce ??= import('@/lib/google/calendar').then((m) => m.calendarBookingEnabled(accountId)).catch(() => false))
+
   return {
     channel,
     conversationId: chat.conversationId,
     alert: (a) => alertTeam(a),
     claim: (a) => claimAction({ accountId, leadId: lead.id, dayKey: today, ...a }),
+    bookingOn: () => bookingOn(),
+    lastCustomerKey: () => (chat.lastCustomerAt ? String(chat.lastCustomerAt.getTime()) : null),
+    async closeOldBookingReplies() {
+      await prisma.leadAgentAction.updateMany({
+        where: { account_id: accountId, lead_id: lead.id, action: 'draft_message', status: 'draft', payload: { path: ['booking_reply'], equals: true } },
+        data: { status: 'skipped', reason: 'Replaced by a newer reply with free times.' },
+      })
+    },
+    async bookingSlots() {
+      if (!(await bookingOn())) return []
+      const { freeSlots } = await import('@/lib/google/calendar')
+      // Labels are in the business's zone (the calendar's); the zone is named so a customer abroad is not misled.
+      return pickSpread(await freeSlots(accountId, { days: 7, limit: 200 }), tz)
+        .map((s) => ({ start: s.start, label: `${s.label} (${zoneName(tz, new Date(s.start))})` }))
+    },
     finish: (id, status, reason, payload) => finishAction(accountId, id, status, reason, payload),
 
-    async assess(wantDraft): Promise<Assessment | 'budget' | null> {
+    async assess(wantDraft, askBooking): Promise<Assessment | 'budget' | null> {
       const budget = await aiBudgetState(accountId, now)
       if (budget.over) return 'budget'
       const aiConfig = await prisma.aiConfig.findUnique({ where: { account_id: accountId } })
@@ -375,11 +396,13 @@ export async function buildDeps(args: {
       })
       const businessBlock = profilePromptBlock(profile)
       const style = wantDraft ? await bestStyle() : null
+      // Step 7d-1: only a business that books through its calendar is asked whether the customer wants to book.
+      const booking = wantDraft && askBooking === true ? await bookingOn() : false
       const started = Date.now()
       try {
         const res = await generateAiReplyWithFallback(
           { ...aiConfig, temperature: Math.min(aiConfig.temperature, 0.3), max_tokens: Math.min(aiConfig.max_tokens || 500, 500) },
-          assessSystemPrompt({ wantDraft, accuracyBlock: accuracyPromptBlock(rules), firstName: await firstName(), ...(businessBlock ? { businessBlock } : {}), ...(style ? { styleBlock: styleBlock(style) } : {}) }),
+          assessSystemPrompt({ wantDraft, accuracyBlock: accuracyPromptBlock(rules), firstName: await firstName(), booking, ...(businessBlock ? { businessBlock } : {}), ...(style ? { styleBlock: styleBlock(style) } : {}) }),
           assessUserMessage({
             title: lead.title,
             fields: [`Source: ${lead.source}`, `Status: ${lead.status}`, `Current rating: ${lead.score}`, lead.notes ? `Notes: ${lead.notes.slice(0, 300)}` : ''].filter(Boolean),
