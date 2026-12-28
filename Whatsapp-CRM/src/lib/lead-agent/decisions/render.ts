@@ -68,6 +68,21 @@ function itemName(ask: DecisionAsk): string {
   return full.split(' ')[0] || 'Chat'
 }
 
+/** "Anu: On a call · until 6:00 PM" for each person offered that has a line. */
+export function peopleLines(options: DecisionOption[]): Array<{ label: string; value: string }> {
+  const lines = options
+    .filter((o) => o.key.startsWith('agent:') && typeof o.person === 'string' && typeof o.detail === 'string')
+    .map((o) => ({ label: cut(tidy(o.person as string), 16), value: cut(tidy(o.detail as string), LIMITS.waRowDesc) }))
+    .filter((f) => f.label && f.value)
+  // Two people with one first name are told apart (and a screen keying on label + value never sees a twin).
+  const seen = new Map<string, number>()
+  return lines.map((l) => {
+    const n = (seen.get(l.label) ?? 0) + 1
+    seen.set(l.label, n)
+    return n === 1 ? l : { ...l, label: `${l.label} (${n})` }
+  })
+}
+
 function alertInput(asks: DecisionAsk[], links: Links, extra?: { actions?: string[] }): AlertInput {
   const first = asks[0]
   const link = asks.length === 1 ? linkOf(links) : null
@@ -83,6 +98,9 @@ function alertInput(asks: DecisionAsk[], links: Links, extra?: { actions?: strin
   if (first.customerQuestion) fields.push({ label: 'Customer asked', value: tidy(first.customerQuestion) })
   const suggested = first.options.find((o) => o.recommended)
   if (suggested) fields.push({ label: 'Suggested', value: tidy(`${suggested.label}${suggested.why ? ` — ${suggested.why}` : ''}`) })
+  // One line about each person offered (after the suggestion, so a long list never pushes it out of the message).
+  // Not in the out-of-window text: it offers no choices, and the step to take must fit.
+  if (!extra?.actions) fields.push(...peopleLines(first.options))
   return {
     tone: first.urgent ? 'warn' : 'info',
     title: first.level === 'supervisor' ? 'Lead AI — decision needed (escalated)' : 'Lead AI — decision needed',
@@ -218,9 +236,12 @@ export function renderWhatsApp(asks: DecisionAsk[], recipientKey: string, links:
   }
 
   const ask = batch[0]
-  const usable = waOptions(ask.options).map((o) => ({ o, id: callback(ask, o, recipientKey) })).filter((x): x is { o: DecisionOption; id: string } => Boolean(x.id))
+  const shown = waOptions(ask.options)
+  // The message lists only the people WhatsApp offers.
+  const formattedOne = shown.length === ask.options.length ? formatted : formatAlert(alertInput([{ ...ask, options: shown }], links))
+  const usable = shown.map((o) => ({ o, id: callback(ask, o, recipientKey) })).filter((x): x is { o: DecisionOption; id: string } => Boolean(x.id))
   if (usable.length === 0) return null
-  const body = waBody(formatted.whatsapp.body, linkOf(links), previewOf(batch, opts.showTypedReply))
+  const body = waBody(formattedOne.whatsapp.body, linkOf(links), previewOf(batch, opts.showTypedReply))
   if (usable.length <= 3) {
     return { kind: 'buttons', header, body, buttons: usable.map((x) => ({ id: x.id, title: label(x.o, LIMITS.waButton) })) }
   }
@@ -232,7 +253,9 @@ export function renderWhatsApp(asks: DecisionAsk[], recipientKey: string, links:
     rows: usable.slice(0, LIMITS.waRows).map((x) => ({
       id: x.id,
       title: label(x.o, LIMITS.waRowTitle),
-      ...(x.o.recommended && x.o.why ? { description: cut(tidy(x.o.why), LIMITS.waRowDesc) } : {}),
+      ...(x.o.key.startsWith('agent:') && x.o.detail
+        ? { description: cut(tidy(x.o.detail), LIMITS.waRowDesc) }
+        : x.o.recommended && x.o.why ? { description: cut(tidy(x.o.why), LIMITS.waRowDesc) } : {}),
     })),
   }
 }

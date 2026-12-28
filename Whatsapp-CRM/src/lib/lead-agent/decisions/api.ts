@@ -6,6 +6,7 @@
 import type { AnswerResult, DecisionOption, OptionKey } from './contract'
 import { roleMayAnswer } from './ask'
 import { answerOf, questionOf, type DecisionRow } from './store'
+import { peopleLines } from './render'
 
 const FIXED = new Set<string>([
   'make_lead', 'not_lead', 'write_reply', 'pool', 'reply_now', 'assign_someone', 'not_now', 'snooze_30', 'snooze_60', 'send_reply', 'edit_reply', 'send_reply_save',
@@ -46,6 +47,12 @@ export interface DecisionView {
   can_answer: boolean
 }
 
+/** The line about each person offered shows under the question, as on Telegram and WhatsApp, marked as a snapshot. */
+function withPeople(fields: Array<{ label: string; value: string }>, options: DecisionOption[]): Array<{ label: string; value: string }> {
+  const people = peopleLines(options)
+  return people.length ? [...fields, { label: 'Team', value: 'as it was when this was asked' }, ...people] : fields
+}
+
 export function decisionView(row: DecisionRow, role: string): DecisionView {
   const q = questionOf(row)
   return {
@@ -55,7 +62,7 @@ export function decisionView(row: DecisionRow, role: string): DecisionView {
     level: row.level,
     urgent: row.urgent,
     headline: q.headline,
-    fields: q.fields,
+    fields: withPeople(q.fields, q.options),
     options: q.options,
     customer_question: q.customer_question ?? null,
     pending_v: typeof answerOf(row).pending_v === 'number' ? (answerOf(row).pending_v as number) : null,

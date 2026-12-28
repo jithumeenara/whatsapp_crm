@@ -27,6 +27,10 @@ export interface DecisionOption {
   online?: boolean
   /** One short reason shown with the recommended option. */
   why?: string
+  /** An agent pick: their first name, for the line about them. */
+  person?: string
+  /** An agent pick: one short line about them when asked (on a call, usual reply time, shift end); at most 72 characters. */
+  detail?: string
 }
 
 /** What an adapter needs to render one ask. No phone numbers, first names only. */
