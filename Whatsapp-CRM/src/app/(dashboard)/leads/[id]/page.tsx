@@ -43,6 +43,7 @@ import dynamic from "next/dynamic"
 import Link from "next/link"
 import { SamePersonHint } from "@/components/contacts/same-person-hint"
 import { LeadAiReadingCard } from "@/components/leads/lead-ai-reading-card"
+import { LeadAiTabs } from "@/components/leads/lead-ai-tabs"
 import { LeadScoreCard } from "@/components/leads/lead-score-card"
 
 // Admins only (the component checks, the API enforces); loaded on demand.
@@ -995,14 +996,17 @@ export default function LeadDetailPage() {
             onSave={(notes) => patchLead({ notes })}
           />
 
-          {/* What the Lead AI agent recommends or did, and drafts to approve. */}
-          <LeadAgentCard leadId={id} />
-
-          {/* The Lead AI 0-100 score and why (step 2); nothing while the agent is off. */}
-          <LeadScoreCard key={id} leadId={id} refreshKey={`${lead.score}|${lead.status}|${lead.lead_quality ?? ""}|${lead.call_outcome ?? ""}|${lead.updated_at}`} />
-
-          {/* How far along the customer is, and why (lead temperature, S5). */}
-          <LeadAiReadingCard leadId={id} refreshKey={lead.score} />
+          {/* The Lead AI boxes as one tab menu: what the agent recommends
+              or did (drafts to approve), the 0-100 score and why (step 2),
+              and how far along the customer is (lead temperature, S5).
+              Hidden when all three are empty (agent off). */}
+          <LeadAiTabs
+            sections={[
+              { value: "agent", label: "Lead AI agent", empty: "Nothing from the Lead AI agent for this lead yet.", body: <LeadAgentCard leadId={id} /> },
+              { value: "score", label: "Lead AI score", empty: "No Lead AI score for this lead yet.", body: <LeadScoreCard key={id} leadId={id} refreshKey={`${lead.score}|${lead.status}|${lead.lead_quality ?? ""}|${lead.call_outcome ?? ""}|${lead.updated_at}`} /> },
+              { value: "reading", label: "AI reading of the chat", empty: "No AI reading of the chat yet.", body: <LeadAiReadingCard leadId={id} refreshKey={lead.score} /> },
+            ]}
+          />
 
           {/* Scheduled calls, and Done / Reschedule / Couldn't reach on each. */}
           {/* A typed number that is another contact's number (1b item 2). */}
