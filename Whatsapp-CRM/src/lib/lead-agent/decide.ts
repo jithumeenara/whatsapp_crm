@@ -254,6 +254,9 @@ export async function approvePayment(
       where: { id: action.id, account_id: accountId },
       data: { status: 'sent', payload: { ...(payload as object), amount, edited_amount: edited, reference_id: sent.referenceId, payment_id: sent.paymentId, gateway: sent.gateway, by_human: true } },
     })
+    // Step 7d-3: paid in the moment before this card was marked sent: the payment's own report found no card, so it is checked here (once per payment either way).
+    const now = await prisma.whatsAppPayment.findFirst({ where: { id: sent.paymentId, account_id: accountId }, select: { status: true } })
+    if (now?.status === 'completed') void import('./paid').then((m) => m.onPaymentCompleted(sent.paymentId)).catch(() => {})
     await deps.timeline(`Payment link sent: ₹${amount.toFixed(2)}`, `For ${description}. Approved by a team member${edited ? ', who changed the amount' : ''}.`)
   } catch (err) {
     console.error('[lead-agent] payment link sent, but the record could not be updated:', err instanceof Error ? err.message : err)
@@ -297,6 +300,12 @@ export async function applySuggestion(accountId: string, actionId: string, who: 
       await deps.setScore(score)
       await deps.timeline(`Rated ${score} (agent suggestion applied)`, `Why: ${action.reason}`)
       done = `Rated ${score}.`
+    } else if (action.action === 'mark_won') {
+      // Step 7d-3: the lead is won through the lead page's own route (the close dialog's path); this only closes the
+      // suggestion, and only once the lead really is won. The agent never marks a lead won.
+      // 412, not 409: the card wins the lead only for this answer, never for 'already handled' or 'agent off'.
+      if (!lead.converted_at) throw new DecideError('The lead is not marked won yet. Mark it won first, then try again.', 412)
+      done = 'Marked won.'
     } else if (action.action === 'next_action' && payload.step === 'assign') {
       const who2 = await deps.assign()
       if (!who2) throw new DecideError('Nobody is available to take it right now.', 409)

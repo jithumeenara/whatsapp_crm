@@ -15,7 +15,7 @@ import { agentLeadScope } from '@/lib/lead-agent/scope'
  * supervisors and above see all. Returns nothing while the agent is off.
  */
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-const VISIBLE_ACTIONS = ['qualify', 'assign', 'follow_up', 'nudge', 'draft_message', 'send_message', 'next_action', 'payment_link']
+const VISIBLE_ACTIONS = ['qualify', 'assign', 'follow_up', 'nudge', 'draft_message', 'send_message', 'next_action', 'payment_link', 'mark_won']
 
 function paymentView(p: Record<string, unknown>) {
   const src = (p.source ?? {}) as { type?: unknown; label?: unknown; line?: unknown }
@@ -25,6 +25,8 @@ function paymentView(p: Record<string, unknown>) {
     source: src.type === 'catalog' || src.type === 'knowledge' ? src.type : null,
     source_label: typeof src.label === 'string' ? src.label.slice(0, 120) : '',
     source_line: typeof src.line === 'string' ? src.line.slice(0, 160) : '',
+    // Step 7d-3: the customer paid this link.
+    ...(p.paid === true ? { paid: true } : {}),
   }
 }
 
@@ -57,11 +59,13 @@ export async function GET(req: NextRequest) {
     }
     const visible = await prisma.lead.findMany({
       where: { account_id: ctx.accountId, ...(leadId ? { id: leadId } : {}), ...leadScope },
-      select: { id: true, title: true },
+      select: { id: true, title: true, converted_at: true },
       take: leadId ? 1 : 500,
       orderBy: { updated_at: 'desc' },
     })
     const titles = new Map([...winBackTitles, ...visible.map((l) => [l.id, l.title] as [string, string])])
+    // Step 7d-3: a lead already won another way needs no "Mark won".
+    const wonLeads = new Set(visible.filter((l) => l.converted_at).map((l) => l.id))
     if (titles.size === 0) return NextResponse.json({ mode: settings.mode, items: [] })
 
     const rows = await prisma.leadAgentAction.findMany({
@@ -95,7 +99,7 @@ export async function GET(req: NextRequest) {
           lead_id: r.lead_id,
           lead_title: r.lead_id ? titles.get(r.lead_id) ?? null : null,
           action: r.action,
-          status: r.status,
+          status: r.action === 'mark_won' && r.status === 'suggested' && r.lead_id && wonLeads.has(r.lead_id) ? 'done' : r.status,
           reason: r.reason,
           // Only the fields the screen shows.
           text: typeof p.text === 'string' ? p.text : null,

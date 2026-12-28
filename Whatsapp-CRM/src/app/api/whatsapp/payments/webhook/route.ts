@@ -93,6 +93,8 @@ export async function POST(request: Request) {
       void paymentPaid('razorpay', payment.account_id, { type: 'whatsapp_payment', id: payment.id }, {
         reference: payment.reference_id, amount: Number(payment.amount), status: newStatus,
       })
+      // Step 7d-3: paid through a Lead AI card -> note, owner told, Mark won offered. Never throws.
+      void import('@/lib/lead-agent/paid').then((m) => m.onPaymentCompleted(payment.id)).catch(() => {})
     }
 
     // Best-effort — let the customer know via an order_status follow-up.

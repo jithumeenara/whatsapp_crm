@@ -1002,7 +1002,7 @@ export default function LeadDetailPage() {
               Hidden when all three are empty (agent off). */}
           <LeadAiTabs
             sections={[
-              { value: "agent", label: "Lead AI agent", empty: "Nothing from the Lead AI agent for this lead yet.", body: <LeadAgentCard leadId={id} /> },
+              { value: "agent", label: "Lead AI agent", empty: "Nothing from the Lead AI agent for this lead yet.", body: <LeadAgentCard leadId={id} onLeadChanged={loadLead} /> },
               { value: "score", label: "Lead AI score", empty: "No Lead AI score for this lead yet.", body: <LeadScoreCard key={id} leadId={id} refreshKey={`${lead.score}|${lead.status}|${lead.lead_quality ?? ""}|${lead.call_outcome ?? ""}|${lead.updated_at}`} /> },
               { value: "reading", label: "AI reading of the chat", empty: "No AI reading of the chat yet.", body: <LeadAiReadingCard leadId={id} refreshKey={lead.score} /> },
             ]}

@@ -7,7 +7,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { Bot, Check, IndianRupee, Loader2, X } from 'lucide-react'
-import { apiFetch, errorText } from '@/lib/api-fetch'
+import { apiFetch, ApiError, errorText } from '@/lib/api-fetch'
 import { everyWhileVisible } from '@/lib/visible-interval'
 import { OpenDecisions } from './open-decisions'
 
@@ -34,7 +34,7 @@ export interface AgentItem {
   /** Step 7d-1: a reply to a customer waiting to book (always needs a person's approval). */
   booking_reply?: boolean
   /** Step 7d-2: a payment link to check and send; the amount came from the catalog or the knowledge base. */
-  payment?: { amount: number | null; description: string; source: 'catalog' | 'knowledge' | null; source_label: string; source_line?: string }
+  payment?: { amount: number | null; description: string; source: 'catalog' | 'knowledge' | null; source_label: string; source_line?: string; paid?: boolean }
   created_at: string
 }
 
@@ -51,7 +51,8 @@ const ACTION_TEXT: Record<string, string> = {
 
 /** A past item's label. Step 7a: a win-back says what became of it, not "Message drafted". */
 function doneLabel(i: AgentItem): string {
-  if (i.action === 'payment_link') return i.status === 'sent' ? 'Payment link sent' : i.status === 'approved' ? 'Payment link: sending was not confirmed, check the chat before sending another' : i.status === 'rejected' ? 'Payment link rejected' : 'Payment link not sent'
+  if (i.action === 'mark_won') return i.status === 'rejected' ? 'Payment received (not marked won)' : i.status === 'done' ? 'Payment received (lead won)' : 'Payment received'
+  if (i.action === 'payment_link') return i.status === 'sent' ? (i.payment?.paid ? 'Payment link paid' : 'Payment link sent') : i.status === 'approved' ? 'Payment link: sending was not confirmed, check the chat before sending another' : i.status === 'rejected' ? 'Payment link rejected' : 'Payment link not sent'
   if (typeof i.win_back === 'string') return i.status === 'sent' ? 'Win-back sent' : i.status === 'rejected' ? 'Win-back rejected' : 'Win-back not sent'
   return ACTION_TEXT[i.action] ?? i.action
 }
@@ -136,7 +137,78 @@ function PaymentItemRow({ item, onChanged, showLead }: { item: AgentItem; onChan
   )
 }
 
-export function AgentItemRow({ item, onChanged, showLead }: { item: AgentItem; onChanged: () => void; showLead?: boolean }) {
+/**
+ * Step 7d-3: the customer paid a link from this card. "Mark won" wins the lead through the lead page's own
+ * route (as the close dialog does), then closes the suggestion. Never done automatically.
+ */
+function MarkWonRow({ item, onChanged, onLeadChanged }: { item: AgentItem; onChanged: () => void; onLeadChanged?: () => void }) {
+  const [busy, setBusy] = useState(false)
+  async function markWon() {
+    if (busy || !item.lead_id) return
+    setBusy(true)
+    const apply = () => apiFetch(`/api/lead-agent/actions/${item.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ decision: 'apply' }) })
+    let leadWon = false
+    try {
+      // Already won another way: only the suggestion is closed, and the win keeps its own date.
+      try {
+        await apply()
+        toast.success('This lead was already won.')
+        return
+      } catch (err) {
+        // Only 'not won yet' (412) leads on to winning it; 'already handled' or 'agent off' (409) is shown as it is.
+        if (!(err instanceof ApiError && err.status === 412)) throw err
+      }
+      await apiFetch(`/api/leads/${encodeURIComponent(item.lead_id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: 'closed', converted_at: new Date().toISOString() }),
+      })
+      leadWon = true
+      onLeadChanged?.()
+      await apply()
+      toast.success('Lead marked won.')
+    } catch (err) {
+      console.error('[lead-agent] mark won failed', err)
+      toast.error(leadWon
+        ? 'The lead is marked won, but this suggestion could not be closed. It will clear on the next refresh.'
+        : errorText(err, 'Could not mark the lead won. Refresh and check the lead before trying again.'))
+    } finally {
+      setBusy(false)
+      onChanged()
+    }
+  }
+  async function notNow() {
+    if (busy) return
+    setBusy(true)
+    try {
+      await apiFetch(`/api/lead-agent/actions/${item.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ decision: 'reject' }) })
+      toast.success('Dismissed.')
+    } catch (err) {
+      console.error('[lead-agent] dismiss failed', err)
+      toast.error(errorText(err, 'That did not work. Nothing was changed.'))
+    } finally {
+      setBusy(false)
+      onChanged()
+    }
+  }
+  return (
+    <li className="rounded-xl border border-emerald-200 bg-emerald-50/40 p-3">
+      <p className="text-[12px] font-semibold text-slate-800">Payment received: mark this lead won?</p>
+      <p className="mt-0.5 break-words text-[12px] leading-relaxed text-slate-600">{item.reason}</p>
+      <div className="mt-2 flex flex-wrap gap-2">
+        <button type="button" disabled={busy} onClick={() => void markWon()} className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-primary px-3 text-[12px] font-semibold text-white hover:bg-primary/90 disabled:opacity-60">
+          {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <Check className="h-3.5 w-3.5" aria-hidden="true" />} Mark won
+        </button>
+        <button type="button" disabled={busy} onClick={() => void notNow()} className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 px-3 text-[12px] font-semibold text-slate-600 hover:bg-slate-50">
+          <X className="h-3.5 w-3.5" aria-hidden="true" /> Not now
+        </button>
+      </div>
+    </li>
+  )
+}
+
+export function AgentItemRow({ item, onChanged, showLead, onLeadChanged }: { item: AgentItem; onChanged: () => void; showLead?: boolean; onLeadChanged?: () => void }) {
+  if (item.action === 'mark_won') return item.status === 'suggested' ? <MarkWonRow item={item} onChanged={onChanged} onLeadChanged={onLeadChanged} /> : null
   if (item.action === 'payment_link') return <PaymentItemRow item={item} onChanged={onChanged} showLead={showLead} />
   return <MessageItemRow item={item} onChanged={onChanged} showLead={showLead} />
 }
@@ -222,7 +294,7 @@ function MessageItemRow({ item, onChanged, showLead }: { item: AgentItem; onChan
   )
 }
 
-export function LeadAgentCard({ leadId }: { leadId: string }) {
+export function LeadAgentCard({ leadId, onLeadChanged }: { leadId: string; /** Step 7d-3: the lead itself changed (marked won); the page reloads it. */ onLeadChanged?: () => void }) {
   const [mode, setMode] = useState<string>('off')
   const [items, setItems] = useState<AgentItem[]>([])
   const [error, setError] = useState<string | null>(null)
@@ -288,7 +360,7 @@ export function LeadAgentCard({ leadId }: { leadId: string }) {
         </div>
       )}
       {open.length === 0 && !error && <p className="mt-1 text-[12px] text-slate-500">Nothing needs doing on this lead right now.</p>}
-      {open.length > 0 && <ul className="mt-2 space-y-2">{open.map((i) => <AgentItemRow key={i.id} item={i} onChanged={() => void load()} />)}</ul>}
+      {open.length > 0 && <ul className="mt-2 space-y-2">{open.map((i) => <AgentItemRow key={i.id} item={i} onChanged={() => void load()} onLeadChanged={onLeadChanged} />)}</ul>}
       <div className="mt-2 empty:hidden"><OpenDecisions leadId={leadId} wrap={false} /></div>
       {done.length > 0 && (
         <ul className="mt-2 space-y-1 text-[11.5px] text-slate-500">
