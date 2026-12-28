@@ -16,7 +16,7 @@
 
 import { replyChecksFor, type ReplyChecks } from './reply-checks'
 import { personaForConversation } from '@/lib/whatsapp/number-settings'
-import { teamHoursNow, teamHoursPromptBlock } from './team-hours'
+import { teamHoursNow, promptTeamHours, teamHoursPromptBlock } from './team-hours'
 import { loadCompanyProfile, formatCompanyBlock } from './company-profile'
 import { ANSWER_FIRST_RULE, AWAITING_HUMAN_RULES, UNASKED_PROMISE_RULE, UPCOMING_RULES, businessNowBlock } from './reply-rules'
 import { greetingBlock, partOfDay, styleCorrection, styleIssues, type StyleMode } from './reply-style'
@@ -237,7 +237,7 @@ export async function loadPromptSources(args: {
   // server in Frankfurt, and being wrong means ringing somebody at six.
   const timezone = companyProfile?.timezone?.trim() || 'Asia/Kolkata'
   const nowBlock = businessNowBlock(timezone)
-  const teamBlock = team ? teamHoursPromptBlock(team) : ''
+  const teamBlock = team ? teamHoursPromptBlock(promptTeamHours(team, customerHours)) : ''
   const hoursState = customerHoursState(customerHours)
   const hoursBlock = hoursState ? customerHoursBlock(hoursState) : ''
 

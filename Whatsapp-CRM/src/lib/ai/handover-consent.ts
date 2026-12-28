@@ -32,7 +32,7 @@
 
 import { prisma } from '@/lib/db'
 import { engineSendInteractiveButtons, engineSendText } from '@/lib/flows/meta-send'
-import { teamHoursNow } from './team-hours'
+import { effectiveTeamHours } from './team-hours'
 import { sendHandoffAlert } from './handoff-alert'
 
 export const ASK_MARKER = 'Offered to connect the customer to a person'
@@ -125,7 +125,7 @@ export function consentFromText(text: string | null | undefined): 'yes' | 'no' |
 
 /** The team's hours now — team-hours.ts, shared with every other handover. */
 export async function officeHours(accountId: string, now = new Date()): Promise<{ open: boolean; hours: string | null }> {
-  const team = await teamHoursNow(accountId, now)
+  const team = await effectiveTeamHours(accountId, now)
   return { open: team.open, hours: team.hours }
 }
 

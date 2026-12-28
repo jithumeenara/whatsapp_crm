@@ -17,6 +17,7 @@
 import { prisma } from '@/lib/db'
 import { isOnShift, nextOpening, parseWorkingHours, summariseWeek } from '@/lib/agents/working-hours'
 import { engineSendText } from '@/lib/flows/meta-send'
+import { customerHoursFor } from '@/lib/ai/customer-hours-store'
 
 export const REPLY_CAPABLE = ['owner', 'supervisor', 'admin', 'agent']
 
@@ -46,6 +47,31 @@ export async function teamHoursNow(accountId: string, now: Date = new Date()): P
 
 // Call-back times outside these hours: src/lib/agents/callback-hours.ts.
 export { outsideTeamHours } from '@/lib/agents/callback-hours'
+
+/**
+ * The hours the assistant is told about: the team's, or — when no member
+ * has saved any — the business's own (owner, 2026-12-28). Pure.
+ */
+export function promptTeamHours(team: TeamHours, business: unknown, now: Date = new Date()): TeamHours {
+  // A team whose rotas have no working day (everyone on leave) never
+  // opens: its "No working days" is no answer either (review).
+  const neverOpens = !team.open && !team.back
+  if ((team.hours && !neverOpens) || !business) return team
+  const fromBusiness = teamHoursFrom([business], now)
+  return fromBusiness.hours ? fromBusiness : team
+}
+
+/**
+ * The hours every handover path uses — the same ones the assistant is
+ * told (promptTeamHours), so nobody hears "nobody is in" and then
+ * "connecting you with a team member" (review, 2026-12-28).
+ */
+export async function effectiveTeamHours(accountId: string, now: Date = new Date()): Promise<TeamHours> {
+  const team = await teamHoursNow(accountId, now)
+  if (team.hours && (team.open || team.back)) return team
+  const business = await customerHoursFor(accountId).catch(() => null)
+  return promptTeamHours(team, business, now)
+}
 
 /** What the assistant is told about the team's hours, for its prompt. */
 export function teamHoursPromptBlock(team: TeamHours): string {
@@ -120,7 +146,7 @@ export async function tellHandover(args: {
   try {
     // Hours that cannot be read must not cost the customer their answer:
     // treated as "none set", so they hear the usual line.
-    const team = await teamHoursNow(args.accountId, now).catch((err) => {
+    const team = await effectiveTeamHours(args.accountId, now).catch((err) => {
       console.error('[team-hours] could not read working hours:', err instanceof Error ? err.message : err)
       return { open: true, hours: null, back: null } satisfies TeamHours
     })

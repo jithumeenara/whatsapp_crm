@@ -29,7 +29,8 @@
 
 import { prisma } from '@/lib/db'
 import { callbackSlots, type CallbackSlot } from './callback-slots'
-import { parseWorkingHours } from './working-hours'
+import { customerHoursFor } from '@/lib/ai/customer-hours-store'
+import { usableRotas } from './callback-hours'
 
 /** How long to wait for a tap before scheduling one anyway. Long enough
  *  that somebody who stepped away still gets to choose; short enough
@@ -179,11 +180,11 @@ export async function loadAccountHours(accountId: string) {
     where: { account_id: accountId },
     select: { working_hours: true },
   })
-  for (const p of profiles) {
-    const parsed = parseWorkingHours(p.working_hours)
-    if (parsed) return parsed
-  }
-  return null
+  // A rota with no working day (someone on leave) offers no slot; nobody
+  // with hours, the business's own hours (owner, 2026-12-28).
+  const [first] = usableRotas(profiles.map((p) => p.working_hours))
+  if (first) return first
+  return customerHoursFor(accountId).catch(() => null)
 }
 
 /** Somebody to own the row. FollowUp.user_id is required, and the
