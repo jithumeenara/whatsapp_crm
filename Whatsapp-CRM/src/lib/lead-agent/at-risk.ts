@@ -75,7 +75,7 @@ const HOUR = 3_600_000
 const NAME_WORD = /^[\p{L}\p{M}][\p{L}\p{M}'’-]*$/u
 
 /** The first word of a name, never a phone number, e-mail or link (profile names come from the customer). */
-function firstName(contact: string | null, title: string): string {
+export function firstNameOf(contact: string | null, title: string): string {
   for (const raw of [contact, title]) {
     const word = cleanLine(maskPhones(String(raw ?? '')), 60).split(/\s+/)[0] ?? ''
     if (word && NAME_WORD.test(word)) return word
@@ -123,7 +123,7 @@ export function pickAtRisk(rows: AtRiskRow[], now: Date, warnHours: number, fall
     }
     if (value.length === 0) withoutValue++
     leads.push({
-      id: r.id, name: firstName(r.contact_name, r.title), points, scoreText, reasons, waitingHours, assignedTo: r.assigned_to,
+      id: r.id, name: firstNameOf(r.contact_name, r.title), points, scoreText, reasons, waitingHours, assignedTo: r.assigned_to,
       contactId: r.contact_id, conversationId: r.conversation_id, source: r.source, value,
     })
   }

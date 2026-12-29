@@ -188,6 +188,7 @@ export function LeadDecisionsTab({ canEdit, agentOn }: { canEdit: boolean; agent
         ))}
 
         <p className="text-[12px] leading-relaxed text-slate-500">Also: when one customer shows up as two contacts with the same number (for example on WhatsApp and Instagram), you are asked whether to merge them, at most 5 a day. Nothing is merged unless you press Merge them, and merging never deletes anything.</p>
+        <p className="text-[12px] leading-relaxed text-slate-500">And when one of your biggest leads is writing right now and nobody has called them today, you are asked who should call, at most 3 a day in team hours. Nothing is sent to the customer.</p>
 
         <div className="grid gap-4 sm:grid-cols-3">
           <label className="block">

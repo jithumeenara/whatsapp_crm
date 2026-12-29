@@ -187,6 +187,10 @@ export async function sweepAccount(accountId: string, now: Date, started = Date.
   if (capabilitiesOf(mode).writesInternally && teamOpen && settings.decisions?.enabled && settings.decisions.askAssignWhenUnsure && Date.now() - started <= RUN_BUDGET_MS) {
     actions += await askAboutStuckLeads(accountId, now, tz, settings.decisions)
   }
+  // 1b extra (3/4): a big lead writing right now that nobody called today: ask "call now?" (at most 3 a day, team hours).
+  if (capabilitiesOf(mode).writesInternally && teamOpen && settings.decisions?.enabled && Date.now() - started <= RUN_BUDGET_MS) {
+    actions += await askAboutBigLeads(accountId, now, tz, settings.decisions)
+  }
   return { leads: processed, actions }
 }
 
@@ -233,6 +237,45 @@ const STUCK_SCAN_MS = 30 * 60_000
 /** Stuck leads looked at per check (the best first): enough to step past ones already decided this week. */
 const STUCK_LOOK_AT = 20
 const lastStuckScan = new Map<string, number>()
+// The big-lead scan reads the same at-risk rows: every 10 minutes is enough inside a 60-minute "writing now" window.
+const BIG_SCAN_MS = 10 * 60_000
+const lastBigScan = new Map<string, number>()
+
+/** Big leads looked at per run (the best first). */
+const BIG_LOOK_AT = 10
+/** Read before skipping the ones already called or flagged, so those do not take the places. */
+const BIG_READ_AT = 40
+
+async function askAboutBigLeads(accountId: string, now: Date, tz: string, decisions: DecisionSettings): Promise<number> {
+  const last = lastBigScan.get(accountId)
+  if (last !== undefined && now.getTime() - last < BIG_SCAN_MS) return 0
+  lastBigScan.set(accountId, now.getTime())
+  try {
+    const { loadAtRiskRows } = await import('./at-risk')
+    const { calledSince, loadDealLines, pickBigLeads, raiseBigLead } = await import('./decisions/big-call')
+    const currency = await accountCurrency(accountId)
+    const leads = pickBigLeads(await loadAtRiskRows(accountId, now), await loadDealLines(accountId, now, currency), now, currency).slice(0, BIG_READ_AT)
+    if (leads.length === 0) return 0
+    const { localDate, zonedInstant } = await import('@/lib/agents/zoned-time')
+    const today = localDate(tz, now)
+    // Start of the business day; an unknown zone falls back to the last 24 hours.
+    const dayStart = (today && zonedInstant(tz, today, '00:00')) || new Date(now.getTime() - 24 * 3_600_000)
+    const [fake, called] = await Promise.all([flaggedAmong(accountId, leads.map((l) => l.id)), calledSince(accountId, leads, dayStart)])
+    const owners = [...new Set(leads.map((l) => l.assignedTo).filter((x): x is string => !!x))]
+    const profiles = owners.length ? await prisma.profile.findMany({ where: { account_id: accountId, user_id: { in: owners } }, select: { user_id: true, full_name: true } }) : []
+    const nameOf = new Map(profiles.map((p) => [p.user_id, p.full_name ?? '']))
+    let asked = 0
+    for (const l of leads.filter((x) => !fake.has(x.id) && !called.has(x.id)).slice(0, BIG_LOOK_AT)) {
+      const r = await raiseBigLead({ accountId, lead: l, ownerName: l.assignedTo ? nameOf.get(l.assignedTo) ?? null : null, dayKey: dayKey(now, tz), dayStart, settings: decisions, now })
+      if (r === 'asked' || r === 'queued') asked++
+      if (r === 'capped') break
+    }
+    return asked
+  } catch (err) {
+    console.error('[lead-agent] big-lead check failed:', err instanceof Error ? err.message : err)
+    return 0
+  }
+}
 
 async function askAboutStuckLeads(accountId: string, now: Date, tz: string, decisions: DecisionSettings): Promise<number> {
   const last = lastStuckScan.get(accountId)

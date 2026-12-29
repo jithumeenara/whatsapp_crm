@@ -11,6 +11,7 @@ import { peopleLines } from './render'
 const FIXED = new Set<string>([
   'make_lead', 'not_lead', 'write_reply', 'pool', 'reply_now', 'assign_someone', 'not_now', 'snooze_30', 'snooze_60', 'send_reply', 'edit_reply', 'send_reply_save',
   'merge_contacts', 'not_same',
+  'call_owner', 'call_me',
 ])
 import { isUuid } from '@/lib/uuid'
 

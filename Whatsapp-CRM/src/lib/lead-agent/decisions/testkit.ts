@@ -118,6 +118,7 @@ export const db = {
   conversation: new Table('conversation'),
   message: new Table('message'),
   contact: new Table('contact'),
+  call: new Table('call'),
 }
 
 export function resetDb() {

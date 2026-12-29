@@ -24,9 +24,10 @@ import { teamHoursNow } from '@/lib/ai/team-hours'
 import { normalizeMode } from '../modes'
 import { getAgentSettings } from '../store'
 import { buildAsk, MAX_BATCH, peopleFor } from './ask'
+import { ACTIVE_MINUTES, calledSince } from './big-call'
 import { alertsEnabledFor } from './alerts-gate'
 import { deliverAsks, markDecided } from './delivery'
-import { createOwnerFollowUp, leadNote } from './followup'
+import { callFollowUp, createOwnerFollowUp, leadNote } from './followup'
 import { clocks } from './raise'
 import { readDecisionSettings, type DecisionSettings } from './settings'
 import { cancelDecision, claimDefaulted, OPEN_STATUSES, reopenDefaulted, type DecisionRow } from './store'
@@ -98,6 +99,10 @@ export async function staleReason(accountId: string, rows: DecisionRow[]): Promi
       })
       if (answered) { out.set(r.id, 'The team already replied in that chat.'); continue }
     }
+    if (r.kind === 'big_lead' && r.lead_id) {
+      const called = await calledSince(accountId, [{ id: r.lead_id, contactId: r.contact_id }], r.created_at)
+      if (called.size > 0) { out.set(r.id, 'Someone already called this customer.'); continue }
+    }
     const l = r.lead_id ? byId.get(r.lead_id) : undefined
     if (!l) out.set(r.id, 'The lead is gone.')
     else if (l.converted_at || l.lost_at || l.status === 'closed') out.set(r.id, 'The lead is already won or lost.')
@@ -105,6 +110,9 @@ export async function staleReason(accountId: string, rows: DecisionRow[]): Promi
     else if (r.kind === 'stuck_lead') {
       const was = (r.recommendation as { owner_id?: unknown } | null)?.owner_id
       if (typeof was === 'string' && l.assigned_to !== was) out.set(r.id, 'The lead changed hands.')
+    } else if (r.kind === 'big_lead') {
+      const was = (r.recommendation as { owner_id?: unknown } | null)?.owner_id
+      if (typeof was === 'string' ? l.assigned_to !== was : !!l.assigned_to) out.set(r.id, 'The lead changed hands.')
     }
   }
   return out
@@ -116,15 +124,24 @@ const DEFAULT_TEXT: Record<string, string> = {
   unknown_answer: 'No answer — I set a follow-up for the lead owner',
   stuck_lead: 'No answer — I left it with its owner',
   merge_contact: 'No answer — nothing was merged',
+  big_lead: 'No answer — I set a call follow-up for the lead owner (a note if nobody owns it)',
 }
 
-async function applyDefault(accountId: string, row: DecisionRow, now: Date): Promise<boolean> {
+/** Nobody answered "call now?": the lead's owner gets the call follow-up; a lead nobody owns gets a note. */
+async function bigLeadDefault(accountId: string, row: DecisionRow, now: Date): Promise<void> {
+  const lead = row.lead_id ? await prisma.lead.findFirst({ where: { id: row.lead_id, account_id: accountId }, select: { assigned_to: true } }) : null
+  if (lead?.assigned_to) await callFollowUp(accountId, row, lead.assigned_to, now, 'This customer was writing to you as one of your biggest leads, and nobody answered when the Lead AI agent asked who should call.')
+  else await leadNote(accountId, row, 'Big lead: nobody called', 'The Lead AI agent asked who should call this big lead while they were writing, and nobody answered.')
+}
+
+export async function applyDefault(accountId: string, row: DecisionRow, now: Date): Promise<boolean> {
   const line = row.dedupe_key.startsWith('sample:') ? 'Sample question closed' : (DEFAULT_TEXT[row.kind] ?? 'No answer — the safe default was applied')
   if (!(await claimDefaulted(accountId, row.id, line, now))) return false
   try {
     if (row.kind === 'unknown_answer') await createOwnerFollowUp(accountId, row, now)
     else if (row.kind === 'assign') await leadNote(accountId, row, 'Left in the pool', 'Nobody answered when the Lead AI agent asked who should take this lead, so it stays in the pool.')
     else if (row.kind === 'stuck_lead') await leadNote(accountId, row, 'Left with its owner', 'Nobody answered when the Lead AI agent asked whether to move this waiting lead, so it stays with its owner.')
+    else if (row.kind === 'big_lead') await bigLeadDefault(accountId, row, now)
   } catch (err) {
     console.error('[lead-decisions] default follow-up failed, will try again:', err instanceof Error ? err.message : err)
     // The default is not done until its follow-up exists: back to open, tried again next minute.
@@ -236,9 +253,11 @@ async function sendUnsent(accountId: string, open: DecisionRow[], settings: Deci
 
   // Questions that could never be sent (alerts off, nobody in hours) do not pile up forever.
   for (const r of unsent) {
-    if (now.getTime() - r.created_at.getTime() > UNSENT_EXPIRES_MS && (await cancelDecision(accountId, r.id, 'expired', 'The question could not be sent in time and expired.', now))) n++
+    // "Writing now" is only true for a short while: a big-lead question nobody could be reached for expires with it.
+    const life = r.kind === 'big_lead' ? ACTIVE_MINUTES * 60_000 : UNSENT_EXPIRES_MS
+    if (now.getTime() - r.created_at.getTime() > life && (await cancelDecision(accountId, r.id, 'expired', 'The question could not be sent in time and expired.', now))) n++
   }
-  const live = unsent.filter((r) => now.getTime() - r.created_at.getTime() <= UNSENT_EXPIRES_MS)
+  const live = unsent.filter((r) => now.getTime() - r.created_at.getTime() <= (r.kind === 'big_lead' ? ACTIVE_MINUTES * 60_000 : UNSENT_EXPIRES_MS))
 
   const urgent = live.filter((r) => r.urgent)
   if (urgent.length > 0) {

@@ -9,6 +9,7 @@ import type { DecisionRow } from './store'
 import { questionOf } from './store'
 
 const HOUR = 3_600_000
+const CALL_DUE_MS = 15 * 60_000
 
 export async function createOwnerFollowUp(accountId: string, row: Pick<DecisionRow, 'lead_id' | 'contact_id' | 'question'> & { kind?: DecisionRow['kind'] }, now: Date): Promise<boolean> {
   if (!row.lead_id) return false
@@ -29,6 +30,23 @@ export async function createOwnerFollowUp(accountId: string, row: Pick<DecisionR
         : `The AI had no good answer${asked ? ` to: "${asked}"` : ''} and nobody replied to the question asked of the owner. No message was sent to the customer.`,
       due_at: new Date(now.getTime() + (stuck ? 15 * 60_000 : HOUR)),
       assigned_to: lead.assigned_to,
+    },
+  })
+  return true
+}
+
+/** A "call them now" follow-up for one person (big lead). */
+export async function callFollowUp(accountId: string, row: Pick<DecisionRow, 'lead_id' | 'contact_id'>, userId: string, now: Date, why: string): Promise<boolean> {
+  if (!row.lead_id) return false
+  const lead = await prisma.lead.findFirst({ where: { id: row.lead_id, account_id: accountId }, select: { id: true, contact_id: true } })
+  if (!lead) return false
+  await prisma.followUp.create({
+    data: {
+      account_id: accountId, user_id: userId, assigned_to: userId, contact_id: lead.contact_id, lead_id: lead.id,
+      title: 'Call the customer now: big lead, writing now',
+      note: `${why} No message was sent to the customer.`.slice(0, 1000),
+      // A few minutes ahead, so it is not 'overdue' (and re-alerted) the moment it is made.
+      due_at: new Date(now.getTime() + CALL_DUE_MS),
     },
   })
   return true

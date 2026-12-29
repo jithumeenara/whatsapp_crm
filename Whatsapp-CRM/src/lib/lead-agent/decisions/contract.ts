@@ -5,7 +5,7 @@
  * payload format. Spec: docs/plans/lead-ai-advanced-plan.md §1b.
  */
 
-export type DecisionKind = 'make_lead' | 'assign' | 'unknown_answer' | 'stuck_lead' | 'merge_contact'
+export type DecisionKind = 'make_lead' | 'assign' | 'unknown_answer' | 'stuck_lead' | 'merge_contact' | 'big_lead'
 export type DecisionStatus = 'pending' | 'snoozed' | 'answered' | 'defaulted' | 'expired' | 'cancelled'
 export type DecisionLevel = 'owner' | 'supervisor'
 export type AnswerChannel = 'telegram' | 'whatsapp' | 'app'
@@ -18,6 +18,7 @@ export type OptionKey =
   | 'snooze_30' | 'snooze_60'
   | 'send_reply' | 'send_reply_save' | 'edit_reply'
   | 'merge_contacts' | 'not_same'
+  | 'call_owner' | 'call_me'
 
 export interface DecisionOption {
   key: OptionKey

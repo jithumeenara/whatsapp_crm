@@ -25,7 +25,7 @@ import { personalProblem, maskPersonalData, nameWords } from '@/lib/ai/knowledge
 import type { AnswerResult, DecisionActor, DecisionCore, OptionKey } from './contract'
 import { buildAsk, roleMayAnswer, roleOf, withSnooze } from './ask'
 import { markDecided } from './delivery'
-import { createOwnerFollowUp, leadNote } from './followup'
+import { callFollowUp, createOwnerFollowUp, leadNote } from './followup'
 import { handOverLead } from './handover'
 import { reassignLead } from './reassign'
 import { loadLeadContext } from './lead-context'
@@ -46,7 +46,10 @@ const ok = (message: string, next?: Extract<AnswerResult, { ok: true }>['next'])
 /** The first word of the subject of a question ("Customer" or "Lead" field), for one-line summaries. */
 function subjectOf(q: StoredQuestion): string {
   const f = q.fields.find((x) => /^(customer|lead)$/i.test(x.label))
-  return (f?.value ?? '').split(' ')[0] || 'the chat'
+  const v = f?.value ?? ''
+  // A customer with no usable name is shown as "A customer": that is not a first name.
+  if (/^a customer\b/i.test(v)) return 'the customer'
+  return v.split(' ')[0] || 'the chat'
 }
 
 async function mayUserAnswer(row: DecisionRow, userId: string): Promise<boolean> {
@@ -246,6 +249,45 @@ async function answerInner({ accountId, decisionId, option, actor, pendingVersio
       return finish(row, actor, 'Not the same person', 'answered', 'Okay, they stay two contacts. I will not ask about these two again.', { option })
     }
 
+    case 'call_owner': {
+      if (row.kind !== 'big_lead' || !row.lead_id) return fail('bad_option', 'That choice is not on offer for this question.')
+      const was = (row.recommendation as { owner_id?: unknown } | null)?.owner_id
+      const lead = await prisma.lead.findFirst({ where: { id: row.lead_id, account_id: accountId }, select: { assigned_to: true } })
+      // Only while it is still that person's lead.
+      if (typeof was !== 'string' || lead?.assigned_to !== was) return fail('conflict', 'The lead changed hands since this was asked, so nothing was changed.')
+      if (!(await claimAnswered(accountId, row.id, by, { option }, now))) return lostResult(accountId, row.id)
+      try {
+        await callFollowUp(accountId, row, was, now, `${actor.firstName} asked you to call this customer now: one of your biggest leads, writing now.`)
+      } catch (err) {
+        console.error('[lead-decisions] call follow-up failed:', err instanceof Error ? err.message : err)
+        await revertClaim(accountId, row.id, null)
+        return fail('error', 'The follow-up could not be made. Nothing was changed; try again.')
+      }
+      const { notifyMember } = await import('@/lib/notifications/notify-member')
+      await notifyMember({
+        accountId, userId: was, kind: 'reminder', urgent: true,
+        title: `Call ${subject} now`, body: `${actor.firstName} asked you to call ${subject} now. They are one of your biggest leads and are writing now.`,
+        link: `/leads/${row.lead_id}`, leadId: row.lead_id, dedupeKey: `bigcall:${row.id}`,
+      })
+      return finish(row, actor, `Asked the owner to call ${subject}`, 'answered', 'Okay. The lead owner was told to call now, with a follow-up on their list. Nothing was sent to the customer.', { option })
+    }
+    case 'call_me': {
+      if (row.kind !== 'big_lead' || !row.lead_id) return fail('bad_option', 'That choice is not on offer for this question.')
+      if (!(await claimAnswered(accountId, row.id, by, { option }, now))) return lostResult(accountId, row.id)
+      try {
+        if (!(await callFollowUp(accountId, row, actor.userId, now, 'You said you would call this customer when the Lead AI agent asked.'))) {
+          // The lead is gone: nothing to call about (the sweep closes the question).
+          await revertClaim(accountId, row.id, null)
+          return fail('conflict', 'That lead no longer exists, so nothing was changed.')
+        }
+      } catch (err) {
+        console.error('[lead-decisions] call follow-up failed:', err instanceof Error ? err.message : err)
+        await revertClaim(accountId, row.id, null)
+        return fail('error', 'The follow-up could not be made. Nothing was changed; try again.')
+      }
+      return finish(row, actor, `${actor.firstName} will call ${subject}`, 'answered', 'Okay. A "call now" follow-up is on your list. Nothing was sent to the customer.', { option })
+    }
+
     case 'edit_reply': {
       // Back to the questions it had before the typed answer; the draft is dropped.
       const back: StoredQuestion = { ...q, options: q.base_options ?? q.options }
@@ -291,7 +333,7 @@ async function pickAgent(row: DecisionRow, q: StoredQuestion, userId: string, ac
         : { assigned: false, name: '', customerMessaged: false, note: 'This question no longer knows whose lead it was, so nothing was changed.' })
       : current?.assigned_to
       ? await reassignLead({ accountId, leadId: row.lead_id, fromUserId: current.assigned_to, toUserId: userId, decidedBy: actor.userId })
-      : await handOverLead({ accountId, leadId: row.lead_id, toUserId: userId, decidedBy: actor.userId, tellCustomer: settings.handoverCustomerMessage, conversationId: row.conversation_id, now })
+      : await handOverLead({ accountId, leadId: row.lead_id, toUserId: userId, decidedBy: actor.userId, tellCustomer: row.kind === 'big_lead' ? false : settings.handoverCustomerMessage, conversationId: row.conversation_id, now })
   } catch (err) {
     console.error('[lead-decisions] hand-over failed:', err instanceof Error ? err.message : err)
     await revertClaim(accountId, row.id, null)
@@ -301,6 +343,12 @@ async function pickAgent(row: DecisionRow, q: StoredQuestion, userId: string, ac
   if (!result.assigned && !/^The lead already has an owner/.test(result.note)) {
     await revertClaim(accountId, row.id, null)
     return fail('blocked', `${result.note} The question is still open: choose someone else.`)
+  }
+  // A big lead nobody owned: whoever takes it is the one to call now.
+  if (row.kind === 'big_lead' && result.assigned) {
+    await callFollowUp(accountId, row, userId, now, 'You were given this big lead while they were writing: call them now.').catch((err) => {
+      console.error('[lead-decisions] call follow-up failed:', err instanceof Error ? err.message : err)
+    })
   }
   const summary = result.assigned ? `${subjectOf(q)} goes to ${result.name}` : `${subjectOf(q)} was not changed`
   return finish(row, actor, summary, 'answered', result.note, { option: 'agent', assigned: result.assigned })
