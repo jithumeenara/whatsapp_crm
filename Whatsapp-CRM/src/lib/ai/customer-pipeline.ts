@@ -20,6 +20,7 @@ import { teamHoursNow, promptTeamHours, teamHoursPromptBlock } from './team-hour
 import { loadCompanyProfile, formatCompanyBlock } from './company-profile'
 import { ANSWER_FIRST_RULE, AWAITING_HUMAN_RULES, UNASKED_PROMISE_RULE, UPCOMING_RULES, businessNowBlock } from './reply-rules'
 import { greetingBlock, partOfDay, styleCorrection, styleIssues, type StyleMode } from './reply-style'
+import { dropAsideNotes } from './reply-asides'
 import { askAgainCorrection, asksForKnown, memoryPromptBlock, type ConversationMemory } from './conversation-memory'
 import { playbookPromptBlock, playbookTurnBlock, type Playbook } from './playbook'
 import { festivalBlock } from './greeting-days'
@@ -1220,7 +1221,16 @@ export async function runCustomerTurn(args: {
   // The history's own markers never reach the customer, even if copied.
   const scanned = scanActionTokens(withoutHistoryMarkers(generated.reply))
   // [[records]] becomes the exact rows the search returned.
-  let reply = fillRecordPlaceholders(markdownToWhatsApp(scanned.cleanedText), generated.toolOutputs)
+  // What the business wrote itself — an aside found here is theirs and stays.
+  const asideMaterial = [
+    assembly.systemPrompt,
+    turnInstructions(args.aiConfig.system_prompt, args.stepInstruction),
+    assembly.companyBlock,
+    ...selected.qaPairs.map((p) => `${p.question} ${p.answer}`),
+    ...selected.documentChunks.map((c) => c.text),
+    ...generated.toolOutputs,
+  ].join('\n')
+  let reply = fillRecordPlaceholders(dropAsideNotes(markdownToWhatsApp(scanned.cleanedText), asideMaterial), generated.toolOutputs)
   const modelAskedForHuman = scanned.actions.includes('handoff')
 
   // A list may only name what this turn's material has. Not the
@@ -1245,7 +1255,7 @@ export async function runCustomerTurn(args: {
         totalTokens: (usage?.totalTokens ?? 0) + again.usage.totalTokens,
       }
     }
-    return fillRecordPlaceholders(markdownToWhatsApp(scanActionTokens(withoutHistoryMarkers(again.reply)).cleanedText), generated.toolOutputs)
+    return fillRecordPlaceholders(dropAsideNotes(markdownToWhatsApp(scanActionTokens(withoutHistoryMarkers(again.reply)).cleanedText), asideMaterial), generated.toolOutputs)
   }
   if (!generated.handedToChatbot && reply) {
     const groundingStartedAt = Date.now()
