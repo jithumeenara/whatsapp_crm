@@ -80,6 +80,15 @@ describe('an offer made again, unasked', () => {
     expect(dropSentence(r, 'Anil for Monday?')).toBeNull()
   })
 
+  it('"ഡോ." (Dr. in Malayalam) ends no sentence either — SP Fort live 29 Dec (f95045dc)', () => {
+    // The offer came back: its sentence holds "ഡോ. ഷിബു", read as two sentences, so nothing was cut.
+    const offer = 'വ്യാഴാഴ്ച ഡോ. ഷിബു ജോണിനെ കാണാൻ അപ്പോയിന്റ്മെന്റ് ബുക്ക് ചെയ്യണമെന്നുണ്ടോ?'
+    const answer = 'അതെ, വീൽചെയർ സൗകര്യം ലഭ്യമാണ്. പ്രധാന കവാടത്തിൽ എത്തുമ്പോൾ റിസപ്ഷനിൽ ചോദിച്ചാൽ മതി, അവർ സഹായിക്കും.'
+    expect(dropSentence(`${answer}\n\n${offer}`, offer)).toBe(answer)
+    // Still one sentence only: a piece after "ഡോ." is not cut.
+    expect(dropSentence(`${answer}\n\n${offer}`, 'ഷിബു ജോണിനെ കാണാൻ അപ്പോയിന്റ്മെന്റ് ബുക്ക് ചെയ്യണമെന്നുണ്ടോ?')).toBeNull()
+  })
+
   it('a line taken out of a list leaves no blank line behind', () => {
     const r = 'Our courses:\n- Welding, 3 months\n- Fitter, 6 months\n\nShall I enrol you for the January batch?\n\nClasses run Monday to Friday, 9 am to 4 pm.'
     expect(dropSentence(r, 'Shall I enrol you for the January batch?')).toBe('Our courses:\n- Welding, 3 months\n- Fitter, 6 months\n\nClasses run Monday to Friday, 9 am to 4 pm.')

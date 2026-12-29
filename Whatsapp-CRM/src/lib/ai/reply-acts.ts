@@ -160,8 +160,11 @@ export function recentTurns(history: ReadonlyArray<{ role: 'user' | 'model'; tex
 /** "Dr. X", "Rs. 500", "No. 5": a dot that ends no sentence, masked while
  *  sentences are found ("No." alone is an answer, so only before a number). */
 const ABBREV = /\b(Dr|Mr|Mrs|Ms|Mx|Prof|Rs|St|Sr|Jr|Fr|Smt|Sri|No(?=\.\s*\d))\./g
+/** The same in Indian scripts ("ഡോ. ഷിബു" — SP Fort live 2026-12-29); \b does
+ *  not see their letters, so no letter or vowel sign may come before. */
+const INDIC_ABBREV = /(?<![\p{L}\p{M}])(ഡോ|ശ്രീമതി|ശ്രീ|പ്രൊഫ|डॉ|श्रीमती|श्री|प्रो)\./gu
 const MASK = '\u2024'
-const masked = (t: string) => t.replace(ABBREV, `$1${MASK}`)
+const masked = (t: string) => t.replace(ABBREV, `$1${MASK}`).replace(INDIC_ABBREV, `$1${MASK}`)
 
 /** Added to a later rewrite (claim check) once the repeated offer was taken out. */
 export const REOFFER_CORRECTION = '- You already offered the next step (booking, order, visit, enrolment…) in an earlier reply and they have not asked for it: do not offer it again or ask whether they want it.'
