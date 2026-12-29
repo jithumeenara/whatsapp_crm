@@ -78,8 +78,9 @@ const LABELS: Record<string, string> = {
   assign: 'Who gets this lead?',
   stuck_lead: 'Lead waiting with its owner',
   unknown_answer: 'Question the AI could not answer',
+  merge_contact: 'Same person on two chats?',
 }
-const ORDER = ['make_lead', 'assign', 'stuck_lead', 'unknown_answer']
+const ORDER = ['make_lead', 'assign', 'stuck_lead', 'unknown_answer', 'merge_contact']
 const OPEN = new Set(['pending', 'snoozed'])
 
 function median(xs: number[]): number | null {

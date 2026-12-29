@@ -165,6 +165,13 @@ export async function sweepAccount(accountId: string, now: Date, started = Date.
     }
   }
 
+  // 1b extra (3): one customer on two chats (same number typed on Instagram / website as their WhatsApp): ask "merge?".
+  // At most 5 a day, sent with the quiet batch; nothing merges unless a person presses Merge.
+  if (settings.decisions?.enabled && Date.now() - started <= RUN_BUDGET_MS) {
+    const { scanSamePeople } = await import('./decisions/merge-ask')
+    actions += await scanSamePeople({ accountId, settings: settings.decisions, now })
+  }
+
   // Staff-facing messages wait for the team's working hours.
   if (capabilitiesOf(mode).writesInternally && teamOpen) {
     if (nudges > 0) await tellAdminsOnTelegram(accountId, now, `Lead AI agent: ${nudges} lead${nudges === 1 ? '' : 's'} need${nudges === 1 ? 's' : ''} attention. Open Leads in the CRM.`, 'tg_nudge', `${dayKey(now, tz)}-${Math.floor(minutesNowIn(tz, now) / 180)}`)

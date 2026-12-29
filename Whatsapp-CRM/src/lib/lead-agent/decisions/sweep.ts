@@ -81,6 +81,15 @@ export async function staleReason(accountId: string, rows: DecisionRow[]): Promi
       if (r.contact_id && hasLead.has(r.contact_id)) out.set(r.id, 'This chat already became a lead.')
       continue
     }
+    if (r.kind === 'merge_contact') {
+      const rec = (r.recommendation ?? {}) as { keep_id?: unknown; merge_id?: unknown }
+      const ids = [rec.keep_id, rec.merge_id].filter((x): x is string => typeof x === 'string')
+      const live = ids.length === 2
+        ? await prisma.contact.count({ where: { account_id: accountId, id: { in: ids }, merged_into_contact_id: null, archived_at: null } })
+        : 0
+      if (live < 2) out.set(r.id, 'One of the two contacts was already merged or removed.')
+      continue
+    }
     if ((r.kind === 'unknown_answer' || r.kind === 'stuck_lead') && r.conversation_id) {
       // A person already wrote in that chat after the question was asked: it was answered there.
       const answered = await prisma.message.findFirst({
@@ -106,6 +115,7 @@ const DEFAULT_TEXT: Record<string, string> = {
   assign: 'No answer — I left it in the pool',
   unknown_answer: 'No answer — I set a follow-up for the lead owner',
   stuck_lead: 'No answer — I left it with its owner',
+  merge_contact: 'No answer — nothing was merged',
 }
 
 async function applyDefault(accountId: string, row: DecisionRow, now: Date): Promise<boolean> {

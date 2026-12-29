@@ -31,6 +31,7 @@ import { reassignLead } from './reassign'
 import { loadLeadContext } from './lead-context'
 import { createLeadFromChat } from './make-lead'
 import { recommendAssignees } from './recommend'
+import { mergeContacts, MergeError } from '@/lib/contacts/merge'
 import { readDecisionSettings } from './settings'
 import { textSendBlock } from './send-rules'
 import { ownerReplyProblem } from './text'
@@ -88,6 +89,20 @@ async function auditAnswer(row: DecisionRow, actor: DecisionActor, what: string,
     })
   } catch (err) {
     console.error('[lead-decisions] audit failed:', err instanceof Error ? err.message : err)
+  }
+}
+
+/** A merge is recorded like one made on the contact screen, whichever channel the answer came from. */
+async function auditMerge(row: DecisionRow, actor: DecisionActor, keepId: string, mergeId: string): Promise<void> {
+  try {
+    const role = (await roleOf(row.account_id, actor.userId)) ?? 'admin'
+    await audit(auditCtx(null, { accountId: row.account_id, userId: actor.userId, role }, actor.via === 'app' ? undefined : 'admin_chat'), {
+      action: 'record.merged',
+      target: { type: 'contact', id: keepId, label: null },
+      meta: { merged_id: mergeId, via: actor.via, decision_id: row.id },
+    })
+  } catch (err) {
+    console.error('[lead-decisions] merge audit failed:', err instanceof Error ? err.message : err)
   }
 }
 
@@ -204,6 +219,31 @@ async function answerInner({ accountId, decisionId, option, actor, pendingVersio
       if (!(await claimAnswered(accountId, row.id, by, { option }, now))) return lostResult(accountId, row.id)
       const made = await createOwnerFollowUp(accountId, row, now).catch(() => false)
       return finish(row, actor, made ? 'Follow-up set for the lead owner' : 'Left for later', 'answered', made ? 'Okay. A follow-up was set for the lead owner. Nothing was sent to the customer.' : 'Okay. Nothing was sent to the customer.', { option })
+    }
+
+    case 'merge_contacts': {
+      const rec = (row.recommendation ?? {}) as { keep_id?: unknown; merge_id?: unknown }
+      if (row.kind !== 'merge_contact' || typeof rec.keep_id !== 'string' || typeof rec.merge_id !== 'string') return fail('bad_option', 'That choice is not on offer for this question.')
+      // Both must still be live: one archived or merged since the question was asked is not merged now.
+      const live = await prisma.contact.count({ where: { account_id: accountId, id: { in: [rec.keep_id, rec.merge_id] }, merged_into_contact_id: null, archived_at: null } })
+      if (live < 2) return fail('conflict', 'One of the two contacts was merged or removed since this was asked, so nothing was changed.')
+      if (!(await claimAnswered(accountId, row.id, by, { option }, now))) return lostResult(accountId, row.id)
+      try {
+        // Same rules as Merge contacts on the contact screen: the other contact is marked merged, never deleted.
+        await mergeContacts({ accountId, userId: actor.userId, consentBy: actor.userId, survivorId: rec.keep_id, mergedId: rec.merge_id })
+      } catch (err) {
+        await revertClaim(accountId, row.id, null)
+        if (err instanceof MergeError) return fail('conflict', err.status === 404 ? 'Not merged: one of the two contacts no longer exists.' : `Not merged: ${err.message}`)
+        console.error('[lead-decisions] merge failed:', err instanceof Error ? err.message : err)
+        return fail('error', 'The contacts could not be merged. Nothing was changed; try again.')
+      }
+      await auditMerge(row, actor, rec.keep_id, rec.merge_id)
+      return finish(row, actor, `${subject}: merged into one contact`, 'answered', 'Done: the two contacts are now one. Nothing was deleted.', { option, keep_id: rec.keep_id, merge_id: rec.merge_id })
+    }
+    case 'not_same': {
+      if (row.kind !== 'merge_contact') return fail('bad_option', 'That choice is not on offer for this question.')
+      if (!(await claimAnswered(accountId, row.id, by, { option }, now))) return lostResult(accountId, row.id)
+      return finish(row, actor, 'Not the same person', 'answered', 'Okay, they stay two contacts. I will not ask about these two again.', { option })
     }
 
     case 'edit_reply': {

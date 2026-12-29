@@ -187,6 +187,8 @@ export function LeadDecisionsTab({ canEdit, agentOn }: { canEdit: boolean; agent
           </div>
         ))}
 
+        <p className="text-[12px] leading-relaxed text-slate-500">Also: when one customer shows up as two contacts with the same number (for example on WhatsApp and Instagram), you are asked whether to merge them, at most 5 a day. Nothing is merged unless you press Merge them, and merging never deletes anything.</p>
+
         <div className="grid gap-4 sm:grid-cols-3">
           <label className="block">
             <span className="text-[12px] font-medium text-slate-600">Ask supervisors after (minutes)</span>
