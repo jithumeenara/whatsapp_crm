@@ -27,7 +27,7 @@ vi.mock('@/lib/ai/genai', () => ({
 vi.mock('@/lib/ai/usage', () => ({ recordAiUsage: async () => {}, tokensFromGemini: () => ({}) }))
 vi.mock('@/lib/db', () => ({ prisma: {} }))
 
-import { dropSentence, readUnaskedOffer, recentTurns, REOFFER_ACTIONS, REOFFER_CORRECTION } from './reply-acts'
+import { dropSentence, readUnaskedOffer, recentTurns, REOFFER_ACTIONS, REOFFER_CORRECTION, REOFFER_KEEP_TOOLS } from './reply-acts'
 
 const DRAFT =
   'Dr. SHIBU JOHN ന്റെ ഒ.പി സമയങ്ങൾ: ചൊവ്വ 03:30PM TO 05:30PM. ഞായറാഴ്ച ഒ.പി ലഭ്യമല്ല.\n\nചൊവ്വാഴ്ചയോ വ്യാഴാഴ്ചയോ അമ്മയ്ക്ക് അപ്പോയിന്റ്മെന്റ് ബുക്ക് ചെയ്യണമെന്നുണ്ടോ?'
@@ -128,6 +128,11 @@ describe('an offer made again, unasked', () => {
     expect([...REOFFER_ACTIONS].sort()).toEqual(['answer', 'offer_step'])
   })
 
+  it('after a look at their own booking, order or registration, the next step is kept (review 2026-12-29)', () => {
+    // "Saved, but your age is missing — could you share it?" must never go.
+    expect([...REOFFER_KEEP_TOOLS].sort()).toEqual(['check_availability', 'my_appointments', 'my_orders', 'my_registrations', 'registration_forms'])
+  })
+
   it('the note for a later rewrite names no industry', () => {
     expect(REOFFER_CORRECTION).toMatch(/already offered/)
     expect(REOFFER_CORRECTION).not.toMatch(/doctor|hospital|course|patient/i)
@@ -140,7 +145,11 @@ describe('an offer made again, unasked', () => {
     expect(src).toMatch(/before: recentTurns\(history, args\.customerMessage\)/)
     // The claim rewrite, told not to, may write the offer again: it goes again.
     expect(src).toMatch(/dropSentence\(written, reofferSentence\)/)
-    expect(src).toMatch(/\(generated\.toolsUsed\?\.length \?\? 0\) === 0/)
+    // Owner OK 2026-12-29: a tool that only read (SP Fort live: search_records
+    // for the doctor's details) no longer stops it — one sentence goes, the tool's
+    // answer stays. A tool that booked or saved, or a slot check, still does.
+    expect(src).toMatch(/!changedSomething\(generated\.toolsUsed\) && !generated\.toolsUsed\.some\(\(t\) => REOFFER_KEEP_TOOLS\.has\(t\)\)/)
+    expect(src).not.toMatch(/\(generated\.toolsUsed\?\.length \?\? 0\) === 0/)
     expect(src).toMatch(/!args\.formSubmission && !args\.image/)
     expect(src).toMatch(/const left = sentence \? dropSentence\(draft, sentence\) : null/)
     expect(src).not.toMatch(/regenerateReply\(REOFFER_CORRECTION\)/)

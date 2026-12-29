@@ -149,6 +149,13 @@ export async function storeReplyActs(args: { conversationId: string; providerMes
  *  an emergency, and not answer_and_ask, whose own question is the plan's (review). */
 export const REOFFER_ACTIONS: ReadonlySet<string> = new Set(['answer', 'offer_step'])
 
+/** Read-only tools after which the next step is the point and stays: the
+ *  customer's own booking, order or registration ("saved, but your age is
+ *  missing — could you share it?"), and a slot check (review 2026-12-29). */
+export const REOFFER_KEEP_TOOLS: ReadonlySet<string> = new Set([
+  'check_availability', 'my_appointments', 'my_orders', 'my_registrations', 'registration_forms',
+])
+
 /** The last four turns before this message, both sides (the chatbot path's
  *  history has no current message; auto-reply's ends with it). */
 export function recentTurns(history: ReadonlyArray<{ role: 'user' | 'model'; text: string }>, customerMessage: string): string {

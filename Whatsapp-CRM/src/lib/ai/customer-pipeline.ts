@@ -60,7 +60,7 @@ import { markdownToWhatsApp } from '@/lib/whatsapp/markdown-to-whatsapp'
 import { geminiCredentials, getProviderKeys } from './providers/registry'
 import { PRACTICE_GRACE_MS, practiceWithin, startPractice, type StoredPlan } from './turn-practice'
 import { betterRewrite, changedSomething, noNewBreach, planBreaches, planCorrection, planNeedsPerson, planPromptBlock } from './turn-act'
-import { dropSentence, readUnaskedOffer, recentTurns, REOFFER_ACTIONS, REOFFER_CORRECTION } from './reply-acts'
+import { dropSentence, readUnaskedOffer, recentTurns, REOFFER_ACTIONS, REOFFER_CORRECTION, REOFFER_KEEP_TOOLS } from './reply-acts'
 import { understandSettingsFor } from './turn-plan-store'
 import { checkClaims, claimCorrection, claimsGone, type StoredClaims } from './claim-check'
 import { claimCheckSettingsFor } from './claim-check-store'
@@ -1408,13 +1408,16 @@ export async function runCustomerTurn(args: {
   // still did. Checked before sending, and that one sentence taken out in
   // code (no rewrite: nothing else changes). Not while they are asking for
   // something to be done (the plan read sees the whole chat: a booking under
-  // way keeps its questions), nor after a tool ran, nor on image or form
+  // way keeps its questions), nor after most tools, nor on image or form
   // turns, whose next step is the point; only for plain answers, never an
   // emergency ("come to Emergency now" is no offer to drop) (review 2026-12-28).
   let reofferSentence: string | null = null
   if (
     turnPlan?.offeredBefore && turnPlan.intent !== 'wants_action' && REOFFER_ACTIONS.has(turnPlan.action) && reply &&
-    !generated.handedToChatbot && groundingCaught.length === 0 && (generated.toolsUsed?.length ?? 0) === 0 &&
+    !generated.handedToChatbot && groundingCaught.length === 0 &&
+    // A plain look-up is fine (SP Fort live 2026-12-29: search_records); not
+    // after a tool booked or saved, nor a look at their own booking or order.
+    !changedSomething(generated.toolsUsed) && !generated.toolsUsed.some((t) => REOFFER_KEEP_TOOLS.has(t)) &&
     !args.formSubmission && !args.image && Boolean(args.conversationId) && !args.noSideEffects
   ) {
     const reofferStartedAt = Date.now()
