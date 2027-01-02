@@ -29,6 +29,7 @@ import { alertsEnabledFor } from './alerts-gate'
 import { deliverAsks, markDecided } from './delivery'
 import { callFollowUp, createOwnerFollowUp, leadNote } from './followup'
 import { clocks } from './raise'
+import { isAutoGroup, settleOffer } from './learn'
 import { readDecisionSettings, type DecisionSettings } from './settings'
 import { cancelDecision, claimDefaulted, OPEN_STATUSES, reopenDefaulted, type DecisionRow } from './store'
 
@@ -78,6 +79,8 @@ export async function staleReason(accountId: string, rows: DecisionRow[]): Promi
   const byId = new Map(leads.map((l) => [l.id, l]))
   const hasLead = new Set(contactLeads.map((l) => l.contact_id))
   for (const r of rows) {
+    // "Shall I decide these myself?" is about no lead; "I decided this" without a lead has nothing to go stale.
+    if (r.kind === 'auto_rule' || (r.kind === 'auto_done' && !r.lead_id)) continue
     if (r.kind === 'make_lead') {
       if (r.contact_id && hasLead.has(r.contact_id)) out.set(r.id, 'This chat already became a lead.')
       continue
@@ -125,6 +128,8 @@ const DEFAULT_TEXT: Record<string, string> = {
   stuck_lead: 'No answer — I left it with its owner',
   merge_contact: 'No answer — nothing was merged',
   big_lead: 'No answer — I set a call follow-up for the lead owner (a note if nobody owns it)',
+  auto_rule: 'No answer — I keep asking you',
+  auto_done: 'No answer — it stays as I decided',
 }
 
 /** Nobody answered "call now?": the lead's owner gets the call follow-up; a lead nobody owns gets a note. */
@@ -142,6 +147,10 @@ export async function applyDefault(accountId: string, row: DecisionRow, now: Dat
     else if (row.kind === 'assign') await leadNote(accountId, row, 'Left in the pool', 'Nobody answered when the Lead AI agent asked who should take this lead, so it stays in the pool.')
     else if (row.kind === 'stuck_lead') await leadNote(accountId, row, 'Left with its owner', 'Nobody answered when the Lead AI agent asked whether to move this waiting lead, so it stays with its owner.')
     else if (row.kind === 'big_lead') await bigLeadDefault(accountId, row, now)
+    else if (row.kind === 'auto_rule') {
+      const grp = (row.recommendation as { grp?: unknown } | null)?.grp
+      if (isAutoGroup(grp)) await settleOffer(accountId, grp, false, null, now)
+    }
   } catch (err) {
     console.error('[lead-decisions] default follow-up failed, will try again:', err instanceof Error ? err.message : err)
     // The default is not done until its follow-up exists: back to open, tried again next minute.
@@ -208,6 +217,8 @@ export async function sweepAccountDecisions(accountId: string, now: Date): Promi
   const escalated: DecisionRow[] = []
   for (const r of open) {
     if (r.status !== 'pending' || r.level !== 'owner' || !r.notified_at || !r.escalate_at || r.escalate_at > now) continue
+    // Whether the agent may decide alone is for owners and admins only: never passed to supervisors.
+    if (r.kind === 'auto_rule' || r.kind === 'auto_done') continue
     const res = await prisma.leadAgentDecision.updateMany({
       where: { id: r.id, account_id: accountId, status: 'pending', level: 'owner' },
       data: { level: 'supervisor' },

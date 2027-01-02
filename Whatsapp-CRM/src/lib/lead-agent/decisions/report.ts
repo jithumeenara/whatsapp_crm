@@ -66,6 +66,8 @@ export interface DecisionReport {
   closed: number
   /** make-lead chats the AI decided itself (sure enough to make it, or not worth asking). */
   aiDecided: { madeLead: number; notAsked: number }
+  /** Questions the AI answered itself, with its own suggestion, after it was allowed to (learn.ts). Not in the other counts. */
+  learned: number
   medianMinutes: number | null
   followed: { took: number; of: number }
   byKind: KindLine[]
@@ -122,6 +124,7 @@ export function summariseDecisions(rows: DecisionReportRow[], names: Map<string,
   const aiDecided = { madeLead: 0, notAsked: 0 }
   let took = 0
   let of = 0
+  let learned = 0
 
   for (const r of rows) {
     // Closed by the AI without asking anyone: not a question, counted on its own.
@@ -130,6 +133,10 @@ export function summariseDecisions(rows: DecisionReportRow[], names: Map<string,
       else aiDecided.notAsked++
       continue
     }
+    // "Shall I decide these myself?" and "I decided this" are about the AI, not questions about leads.
+    if (r.kind === 'auto_rule' || r.kind === 'auto_done') continue
+    // Answered by the AI itself: counted apart, never as a person's answer or a taken recommendation.
+    if (r.decided_via === 'auto') { learned++; continue }
     const line = kinds.get(r.kind) ?? { kind: r.kind, label: LABELS[r.kind] ?? 'Other question', asked: 0, answered: 0, defaulted: 0, closed: 0, open: 0 }
     line.asked++
     if (r.status === 'answered') line.answered++
@@ -170,6 +177,7 @@ export function summariseDecisions(rows: DecisionReportRow[], names: Map<string,
     defaulted: sum('defaulted'),
     closed: sum('closed'),
     aiDecided: aiOnly ? { madeLead: Math.max(0, aiOnly.madeLead + aiDecided.madeLead), notAsked: Math.max(0, aiOnly.notAsked + aiDecided.notAsked) } : aiDecided,
+    learned,
     medianMinutes: median(minutes),
     followed: { took, of },
     byKind,

@@ -4828,6 +4828,23 @@ model LeadAgentDecision {
   @@map("lead_agent_decisions")
 }
 
+/// Migration 253: after the owner took the agent's suggestion 10 times in a row for one kind of question, it asks
+/// once whether it may decide those itself. grp: assign | make_lead | big_lead. status: asked | on | declined | stopped.
+model LeadAgentAutoRule {
+  id         String   @id @default(uuid()) @db.Uuid
+  account_id String   @db.Uuid
+  grp        String
+  status     String   @default("asked")
+  /// Who made the last change; while on, the agent acts in this person's name.
+  changed_by String?  @db.Uuid
+  changed_at DateTime @default(now()) @db.Timestamptz(6)
+  note       String?
+  created_at DateTime @default(now()) @db.Timestamptz(6)
+
+  @@unique([account_id, grp], map: "lead_agent_auto_rules_account_grp")
+  @@map("lead_agent_auto_rules")
+}
+
 /// Everything the agent proposed or did. dedupe_key is unique per
 /// workspace: "<lead id or ->:<action>:<business day>".
 model LeadAgentAction {

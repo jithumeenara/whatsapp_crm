@@ -13,6 +13,7 @@ import { toast } from 'sonner'
 import { HelpCircle, Loader2, Send } from 'lucide-react'
 import { apiFetch, errorText } from '@/lib/api-fetch'
 import { Switch } from '@/components/ui/switch'
+import { LeadAutoRules } from './lead-auto-rules'
 
 interface DecisionSettings {
   decisions_enabled: boolean
@@ -208,6 +209,8 @@ export function LeadDecisionsTab({ canEdit, agentOn }: { canEdit: boolean; agent
           </label>
         </div>
       </div>
+
+      {canEdit && <div className="mt-4"><LeadAutoRules /></div>}
 
       <div className="mt-4 rounded-xl bg-slate-50 px-3.5 py-3 text-[12px] leading-relaxed text-slate-600">
         <p className="font-medium text-slate-700">Who will be asked</p>

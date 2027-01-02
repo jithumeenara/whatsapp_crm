@@ -119,6 +119,7 @@ export const db = {
   message: new Table('message'),
   contact: new Table('contact'),
   call: new Table('call'),
+  leadAgentAutoRule: new Table('leadAgentAutoRule', [['account_id', 'grp']], () => ({ status: 'asked', changed_by: null, changed_at: new Date(), note: null })),
 }
 
 export function resetDb() {

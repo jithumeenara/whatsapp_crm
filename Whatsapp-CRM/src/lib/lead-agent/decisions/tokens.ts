@@ -48,6 +48,7 @@ export const FIXED_OPTION_KEYS: readonly OptionKey[] = [
   'send_reply_save',
   'merge_contacts', 'not_same',
   'call_owner', 'call_me',
+  'auto_yes', 'auto_no', 'auto_ok', 'auto_undo',
 ]
 /** Codes below this are an index into the decision's stored options (agent picks); from here on, FIXED_OPTION_KEYS. */
 export const FIXED_BASE = 100

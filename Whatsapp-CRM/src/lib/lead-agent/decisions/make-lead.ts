@@ -15,6 +15,7 @@ import { classifyEnquiry, type EnquiryVerdict } from './ai-calls'
 import { cleanLine } from './text'
 import type { AskNewChat, DecisionSettings } from './settings'
 import { insertDecision } from './store'
+import { decideIfLearned } from './learn'
 import { withSnooze } from './ask'
 import type { DecisionOption } from './contract'
 
@@ -60,7 +61,7 @@ export const makeLeadOptions = (aiSaysYes: boolean): DecisionOption[] => withSno
  * that already has a lead (open or closed: closed ones belong to the "returning enquiry" feature) gets no new one.
  * `approvedBy` is the first name of the person who said yes; without it the AI itself made the lead.
  */
-export async function createLeadFromChat(args: { accountId: string; contactId: string; conversationId: string | null; userId: string; why: string; approvedBy?: string }): Promise<{ id: string; created: boolean }> {
+export async function createLeadFromChat(args: { accountId: string; contactId: string; conversationId: string | null; userId: string; why: string; approvedBy?: string; activityTitle?: string }): Promise<{ id: string; created: boolean }> {
   const [contact, conv] = await Promise.all([
     prisma.contact.findFirst({ where: { id: args.contactId, account_id: args.accountId }, select: { name: true, user_id: true } }),
     args.conversationId ? prisma.conversation.findFirst({ where: { id: args.conversationId, account_id: args.accountId }, select: { channel: true } }) : null,
@@ -70,7 +71,7 @@ export async function createLeadFromChat(args: { accountId: string; contactId: s
   const origin = await leadOrigin({ accountId: args.accountId, contactId: args.contactId, conversationId: args.conversationId })
   const name = firstNameOf(contact.name)
   const title = name ? `${name} — ${channelLabel(channel)} enquiry` : `${channelLabel(channel)} enquiry`
-  const activityTitle = args.approvedBy ? `Created by Lead AI after ${args.approvedBy} approved` : 'Created by Lead AI (it was sure this is an enquiry)'
+  const activityTitle = args.activityTitle ?? (args.approvedBy ? `Created by Lead AI after ${args.approvedBy} approved` : 'Created by Lead AI (it was sure this is an enquiry)')
 
   const made = await prisma.$transaction(async (tx) => {
     // Serialises every create for this contact in this workspace; released when the transaction ends.
@@ -186,7 +187,11 @@ export async function scanNewChats(args: { accountId: string; mode: AgentMode; s
       made++
     } else {
       const row = await insertDecision(base)
-      if (row) made++
+      if (row) {
+        made++
+        // Allowed to decide these itself (learn.ts): answered at once with its own suggestion, the owners told.
+        await decideIfLearned(row, now)
+      }
     }
     } catch (err) {
       console.error('[lead-decisions] could not look at a new chat:', err instanceof Error ? err.message : err)

@@ -96,7 +96,7 @@ export function LeadDecisionsReport() {
       {open && !data && !error && <div className="mt-3 h-20 animate-pulse rounded-xl bg-slate-50" aria-hidden="true" />}
 
       {data && (
-        data.asked === 0 && aiTotal === 0 ? (
+        data.asked === 0 && aiTotal === 0 && !(data.learned > 0) ? (
           <p className="mt-3 rounded-xl border border-dashed border-slate-200 p-3 text-[12px] text-slate-500">No questions in the last {data.days} days.</p>
         ) : (
           <div className="mt-3 space-y-3">
@@ -153,6 +153,7 @@ export function LeadDecisionsReport() {
             <p className="text-[12px] leading-relaxed text-slate-500">
               Answered on Telegram {via.telegram}, WhatsApp {via.whatsapp}, in the app {via.app}.
               {aiTotal > 0 && <> The AI also decided {aiTotal} new chats itself ({ai.madeLead} made into leads, {ai.notAsked} not worth asking about).</>}
+              {(data?.learned ?? 0) > 0 && <> It answered {data?.learned} questions itself, as it was allowed to after you took its suggestion 10 times in a row.</>}
               {' '}Sample questions are not counted.
               {data.capped && <> The question figures cover only the newest {data.asked} questions.</>}
             </p>

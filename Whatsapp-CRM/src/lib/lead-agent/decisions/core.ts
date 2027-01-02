@@ -33,6 +33,7 @@ import { createLeadFromChat } from './make-lead'
 import { recommendAssignees } from './recommend'
 import { mergeContacts, MergeError } from '@/lib/contacts/merge'
 import { readDecisionSettings } from './settings'
+import { isAutoGroup, offerIfLearned, settleOffer, stopRule, STREAK, undoAutoDecision } from './learn'
 import { textSendBlock } from './send-rules'
 import { ownerReplyProblem } from './text'
 import {
@@ -52,14 +53,18 @@ function subjectOf(q: StoredQuestion): string {
   return v.split(' ')[0] || 'the chat'
 }
 
+/** Whether the agent may decide alone, and undoing that, are for owners and admins only, whatever the level. */
+const OWNER_ONLY_KINDS = ['auto_rule', 'auto_done']
+
 async function mayUserAnswer(row: DecisionRow, userId: string): Promise<boolean> {
-  return roleMayAnswer(await roleOf(row.account_id, userId), row.level)
+  return roleMayAnswer(await roleOf(row.account_id, userId), OWNER_ONLY_KINDS.includes(row.kind) ? 'owner' : row.level)
 }
 
 /** The message for somebody who pressed after the question was closed. */
 async function closedResult(row: DecisionRow): Promise<AnswerResult | null> {
   if (isOpen(row)) return null
   if (row.status === 'answered') {
+    if (row.decided_via === 'auto') return fail('already_decided', 'Already decided by Lead AI.')
     const names = row.decided_by ? await firstNames(row.account_id, [row.decided_by]) : new Map<string, string>()
     const who = (row.decided_by && names.get(row.decided_by)) || 'someone else'
     return fail('already_decided', `Already decided by ${who}.`)
@@ -88,7 +93,7 @@ async function auditAnswer(row: DecisionRow, actor: DecisionActor, what: string,
     await audit(auditCtx(null, { accountId: row.account_id, userId: actor.userId, role }, 'admin_chat'), {
       action: 'record.updated',
       target: { type: 'lead_agent_decision', id: row.id },
-      meta: { op: `lead_agent_decision_${what}`, kind: row.kind, via: actor.via, ...extra },
+      meta: { op: actor.via === 'auto' ? `lead_agent_decision_auto_${what}` : `lead_agent_decision_${what}`, kind: row.kind, via: actor.via, ...extra },
     })
   } catch (err) {
     console.error('[lead-decisions] audit failed:', err instanceof Error ? err.message : err)
@@ -112,6 +117,8 @@ async function auditMerge(row: DecisionRow, actor: DecisionActor, keepId: string
 async function finish(row: DecisionRow, actor: DecisionActor, summary: string, what: string, message: string, extra?: Record<string, unknown>): Promise<AnswerResult> {
   await markDecided(row.account_id, row.id, `${summary} — decided by ${actor.firstName}`)
   await auditAnswer(row, actor, what, extra)
+  // A person's answer may complete a run of answers that took the agent's suggestion (learn.ts). Never throws.
+  if (actor.via !== 'auto' && what === 'answered' && !row.dedupe_key.startsWith('sample:')) await offerIfLearned(row.account_id, row.kind, new Date())
   return ok(message)
 }
 
@@ -165,7 +172,9 @@ async function answerInner({ accountId, decisionId, option, actor, pendingVersio
       if (!row.contact_id) return fail('error', 'This chat has no contact, so it cannot become a lead.')
       if (!(await claimAnswered(accountId, row.id, by, { option }, now))) return lostResult(accountId, row.id)
       try {
-        const made = await createLeadFromChat({ accountId, contactId: row.contact_id, conversationId: row.conversation_id, userId: actor.userId, why: `${actor.firstName} said yes when the Lead AI agent asked.`, approvedBy: actor.firstName })
+        const made = await createLeadFromChat(actor.via === 'auto'
+          ? { accountId, contactId: row.contact_id, conversationId: row.conversation_id, userId: actor.userId, why: `The Lead AI agent decided itself: a person took its suggestion the last ${STREAK} times and allowed it to decide these.`, activityTitle: 'Created by Lead AI (it decides these itself, as it was allowed to)' }
+          : { accountId, contactId: row.contact_id, conversationId: row.conversation_id, userId: actor.userId, why: `${actor.firstName} said yes when the Lead AI agent asked.`, approvedBy: actor.firstName })
         // Remember which lead this answer made (or found), so the question and the lead point at each other.
         await prisma.leadAgentDecision.updateMany({ where: { id: row.id, account_id: accountId }, data: { lead_id: made.id, answer: { option, lead_id: made.id, lead_created: made.created } } })
       } catch (err) {
@@ -288,6 +297,39 @@ async function answerInner({ accountId, decisionId, option, actor, pendingVersio
       return finish(row, actor, `${actor.firstName} will call ${subject}`, 'answered', 'Okay. A "call now" follow-up is on your list. Nothing was sent to the customer.', { option })
     }
 
+    case 'auto_yes':
+    case 'auto_no': {
+      const grp = (row.recommendation as { grp?: unknown } | null)?.grp
+      if (row.kind !== 'auto_rule' || !isAutoGroup(grp)) return fail('bad_option', 'That choice is not on offer for this question.')
+      if (!(await claimAnswered(accountId, row.id, by, { option }, now))) return lostResult(accountId, row.id)
+      const yes = option === 'auto_yes'
+      const changed = await settleOffer(accountId, grp, yes, actor.userId, now)
+      if (!changed) return finish(row, actor, 'Nothing changed', 'settled', 'This was already settled in Settings, so nothing changed.', { option })
+      return yes
+        ? finish(row, actor, 'Lead AI decides these itself', 'settled', 'Okay. From now on I take my own suggestion for these and tell you each time, with Undo. One Undo, or Stop in Settings, turns it off.', { option, grp })
+        : finish(row, actor, 'Keeps asking', 'settled', 'Okay, I will keep asking you.', { option, grp })
+    }
+    case 'auto_ok': {
+      if (row.kind !== 'auto_done') return fail('bad_option', 'That choice is not on offer for this question.')
+      if (!(await claimAnswered(accountId, row.id, by, { option }, now))) return lostResult(accountId, row.id)
+      return finish(row, actor, 'OK', 'settled', 'Okay, it stays as it is.', { option })
+    }
+    case 'auto_undo': {
+      const grp = (row.recommendation as { grp?: unknown } | null)?.grp
+      if (row.kind !== 'auto_done' || !isAutoGroup(grp)) return fail('bad_option', 'That choice is not on offer for this question.')
+      if (!(await claimAnswered(accountId, row.id, by, { option }, now))) return lostResult(accountId, row.id)
+      // It stops first: whatever the undo finds, the agent asks again from now on.
+      await stopRule(accountId, grp, actor.userId, `Undone by ${actor.firstName}`, now)
+      let what: string
+      try {
+        what = await undoAutoDecision(accountId, row, { userId: actor.userId, firstName: actor.firstName }, now)
+      } catch (err) {
+        console.error('[lead-decisions] undo failed:', err instanceof Error ? err.message : err)
+        what = 'The change could not be undone, so please check the lead yourself.'
+      }
+      return finish(row, actor, 'Undone — asking again from now on', 'settled', `${what} I will ask you again about these from now on.`, { option, grp })
+    }
+
     case 'edit_reply': {
       // Back to the questions it had before the typed answer; the draft is dropped.
       const back: StoredQuestion = { ...q, options: q.base_options ?? q.options }
@@ -333,7 +375,7 @@ async function pickAgent(row: DecisionRow, q: StoredQuestion, userId: string, ac
         : { assigned: false, name: '', customerMessaged: false, note: 'This question no longer knows whose lead it was, so nothing was changed.' })
       : current?.assigned_to
       ? await reassignLead({ accountId, leadId: row.lead_id, fromUserId: current.assigned_to, toUserId: userId, decidedBy: actor.userId })
-      : await handOverLead({ accountId, leadId: row.lead_id, toUserId: userId, decidedBy: actor.userId, tellCustomer: row.kind === 'big_lead' ? false : settings.handoverCustomerMessage, conversationId: row.conversation_id, now })
+      : await handOverLead({ accountId, leadId: row.lead_id, toUserId: userId, decidedBy: actor.userId, tellCustomer: row.kind === 'big_lead' || actor.via === 'auto' ? false : settings.handoverCustomerMessage, conversationId: row.conversation_id, now })
   } catch (err) {
     console.error('[lead-decisions] hand-over failed:', err instanceof Error ? err.message : err)
     await revertClaim(accountId, row.id, null)
@@ -349,6 +391,10 @@ async function pickAgent(row: DecisionRow, q: StoredQuestion, userId: string, ac
     await callFollowUp(accountId, row, userId, now, 'You were given this big lead while they were writing: call them now.').catch((err) => {
       console.error('[lead-decisions] call follow-up failed:', err instanceof Error ? err.message : err)
     })
+  }
+  // Remember whether this answer moved the lead (it may already have had an owner), so nobody is told it did when it did not.
+  if (!result.assigned) {
+    await prisma.leadAgentDecision.updateMany({ where: { id: row.id, account_id: accountId }, data: { answer: { option: `agent:${userId}`, user_id: userId, assigned: false } } }).catch(() => {})
   }
   const summary = result.assigned ? `${subjectOf(q)} goes to ${result.name}` : `${subjectOf(q)} was not changed`
   return finish(row, actor, summary, 'answered', result.note, { option: 'agent', assigned: result.assigned })

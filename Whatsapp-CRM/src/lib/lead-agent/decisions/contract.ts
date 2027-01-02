@@ -5,7 +5,7 @@
  * payload format. Spec: docs/plans/lead-ai-advanced-plan.md §1b.
  */
 
-export type DecisionKind = 'make_lead' | 'assign' | 'unknown_answer' | 'stuck_lead' | 'merge_contact' | 'big_lead'
+export type DecisionKind = 'make_lead' | 'assign' | 'unknown_answer' | 'stuck_lead' | 'merge_contact' | 'big_lead' | 'auto_rule' | 'auto_done'
 export type DecisionStatus = 'pending' | 'snoozed' | 'answered' | 'defaulted' | 'expired' | 'cancelled'
 export type DecisionLevel = 'owner' | 'supervisor'
 export type AnswerChannel = 'telegram' | 'whatsapp' | 'app'
@@ -19,6 +19,7 @@ export type OptionKey =
   | 'send_reply' | 'send_reply_save' | 'edit_reply'
   | 'merge_contacts' | 'not_same'
   | 'call_owner' | 'call_me'
+  | 'auto_yes' | 'auto_no' | 'auto_ok' | 'auto_undo'
 
 export interface DecisionOption {
   key: OptionKey
@@ -59,7 +60,8 @@ export interface DecisionAsk {
 export interface DecisionActor {
   userId: string
   firstName: string
-  via: AnswerChannel
+  /** 'auto': the agent itself, answering with its own suggestion in the name of the person who allowed it (learn.ts). */
+  via: AnswerChannel | 'auto'
 }
 
 export type AnswerResult =

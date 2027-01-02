@@ -10,6 +10,8 @@ import { questionOf } from './store'
 
 const HOUR = 3_600_000
 const CALL_DUE_MS = 15 * 60_000
+/** The title of a big-lead "call now" follow-up (learn.ts finds these again to undo one). */
+export const CALL_FOLLOW_UP_TITLE = 'Call the customer now: big lead, writing now'
 
 export async function createOwnerFollowUp(accountId: string, row: Pick<DecisionRow, 'lead_id' | 'contact_id' | 'question'> & { kind?: DecisionRow['kind'] }, now: Date): Promise<boolean> {
   if (!row.lead_id) return false
@@ -43,7 +45,7 @@ export async function callFollowUp(accountId: string, row: Pick<DecisionRow, 'le
   await prisma.followUp.create({
     data: {
       account_id: accountId, user_id: userId, assigned_to: userId, contact_id: lead.contact_id, lead_id: lead.id,
-      title: 'Call the customer now: big lead, writing now',
+      title: CALL_FOLLOW_UP_TITLE,
       note: `${why} No message was sent to the customer.`.slice(0, 1000),
       // A few minutes ahead, so it is not 'overdue' (and re-alerted) the moment it is made.
       due_at: new Date(now.getTime() + CALL_DUE_MS),

@@ -12,8 +12,9 @@ import type { DecisionKind, DecisionOption } from './contract'
 import type { DecisionSettings } from './settings'
 import { buildAsk, withSnooze } from './ask'
 import { deliverAsks } from './delivery'
-import { findOpenFor, insertDecision, wasAnsweredByPerson, type DecisionRow, type StoredQuestion } from './store'
+import { findOpenFor, getDecision, insertDecision, wasAnsweredByPerson, type DecisionRow, type StoredQuestion } from './store'
 import { recommendAssignees } from './recommend'
+import { decideIfLearned } from './learn'
 
 export const MAX_AGENT_OPTIONS = 6
 
@@ -43,13 +44,18 @@ export interface RaiseArgs {
  * sent at once; their clocks (escalate, default) start only when somebody was actually reached. A question nobody could
  * be reached about stays open and unstamped, so the sweep tries again every minute and the screens still show it.
  */
-export async function raiseDecisionCounted(a: RaiseArgs): Promise<{ row: DecisionRow | null; delivered: number }> {
+export async function raiseDecisionCounted(a: RaiseArgs): Promise<{ row: DecisionRow | null; delivered: number; decided?: boolean }> {
   if (a.leadId && (await findOpenFor(a.accountId, a.leadId, a.kind))) return { row: null, delivered: 0 }
   const row = await insertDecision({
     accountId: a.accountId, kind: a.kind, urgent: a.urgent, leadId: a.leadId, conversationId: a.conversationId, contactId: a.contactId,
     question: a.question, recommendation: a.recommendation ?? null, dedupeKey: a.dedupeKey,
   })
+  // The agent was allowed to decide this kind itself (learn.ts): answered with its own suggestion, the owners told.
+  if (row && (await decideIfLearned(row, a.now))) return { row: (await getDecision(a.accountId, row.id)) ?? row, delivered: 0, decided: true }
   if (!row || !a.urgent) return { row, delivered: 0 }
+  // A person may have answered it in the app in the meantime: only an open question is sent.
+  const live = await getDecision(a.accountId, row.id)
+  if (live && live.status !== 'pending') return { row: live, delivered: 0 }
   const delivered = await deliverAsks(a.accountId, [buildAsk(row)], 'owner')
   if (delivered > 0) {
     const t = clocks(a.settings, a.now)
@@ -69,7 +75,7 @@ export async function raiseDecision(a: RaiseArgs): Promise<DecisionRow | null> {
 /** More urgent "who should take it" questions than this in an hour are sent together, in the next group message. */
 export const MAX_URGENT_ASSIGN_PER_HOUR = 5
 
-export type AssignAskResult = 'asked' | 'open' | 'owner_pool' | 'skipped'
+export type AssignAskResult = 'asked' | 'open' | 'owner_pool' | 'skipped' | 'decided'
 
 /** The router is unsure who should take this lead: ask the owner, once per lead (and once per day while unanswered). */
 export async function raiseAssign(args: {
@@ -103,11 +109,12 @@ export async function raiseAssign(args: {
   const recent = await prisma.leadAgentDecision.count({
     where: { account_id: accountId, kind: 'assign', urgent: true, created_at: { gte: new Date(args.now.getTime() - 3_600_000) } },
   })
-  const row = await raiseDecision({
+  const { row, decided } = await raiseDecisionCounted({
     accountId, kind: 'assign', urgent: recent < MAX_URGENT_ASSIGN_PER_HOUR, leadId: lead.id, conversationId: args.conversationId, contactId: lead.contact_id,
     question, recommendation: top.available ? { user_id: top.userId, why: top.why ?? null } : null,
     dedupeKey: `assign:${lead.id}:${args.dayKey}`, settings: args.settings, now: args.now,
   })
+  if (row && decided) return 'decided'
   return row ? 'asked' : 'open'
 }
 
@@ -138,9 +145,9 @@ export async function raiseStuckLead(args: {
 }): Promise<StuckAskResult> {
   const { accountId, lead } = args
   if (await findOpenFor(accountId, lead.id, 'stuck_lead')) return 'open'
-  // A person already said what to do with this lead this week: that stands (the no-answer default does not count).
+  // A person already said what to do with this lead this week: that stands (the no-answer default does not count; the AI deciding it, when allowed, does).
   const decided = await prisma.leadAgentDecision.count({
-    where: { account_id: accountId, lead_id: lead.id, kind: 'stuck_lead', status: 'answered', decided_via: { in: ['telegram', 'whatsapp', 'app'] }, decided_at: { gte: new Date(args.now.getTime() - STUCK_ANSWER_HOLDS_MS) } },
+    where: { account_id: accountId, lead_id: lead.id, kind: 'stuck_lead', status: 'answered', decided_via: { in: ['telegram', 'whatsapp', 'app', 'auto'] }, decided_at: { gte: new Date(args.now.getTime() - STUCK_ANSWER_HOLDS_MS) } },
   })
   if (decided > 0) return 'open'
   const recent = await prisma.leadAgentDecision.count({
@@ -170,14 +177,14 @@ export async function raiseStuckLead(args: {
       { key: 'not_now', label: `Leave with ${owner}`.length <= 20 ? `Leave with ${owner}` : 'Leave as it is' },
     ]),
   }
-  const { row, delivered } = await raiseDecisionCounted({
+  const { row, delivered, decided: autoDecided } = await raiseDecisionCounted({
     accountId, kind: 'stuck_lead', urgent: true, leadId: lead.id, conversationId: args.conversationId, contactId: lead.contact_id,
     // owner_id: whose lead it was when asked, so the question closes itself if the lead changes hands.
     question, recommendation: { ...(top ? { user_id: top.userId, why: top.why ?? null } : {}), owner_id: args.ownerId },
     dedupeKey: `stuck:${lead.id}:${args.dayKey}`, settings: args.settings, now: args.now,
   })
   if (!row) return 'open'
-  return delivered > 0 ? 'asked' : 'queued'
+  return delivered > 0 || autoDecided ? 'asked' : 'queued'
 }
 
 /** A customer is waiting with a question the knowledge base cannot answer: ask the owner what to do. */

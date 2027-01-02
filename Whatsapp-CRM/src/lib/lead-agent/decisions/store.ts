@@ -131,7 +131,7 @@ export async function wasAnsweredByPerson(accountId: string, leadId: string, kin
  * Takes the decision: pending/snoozed -> answered, only if it is still open.
  * true = this call won; false = somebody else already did.
  */
-export async function claimAnswered(accountId: string, id: string, by: { userId: string; via: 'telegram' | 'whatsapp' | 'app' }, answer: StoredAnswer, now: Date, onlyIfPendingReply?: string): Promise<boolean> {
+export async function claimAnswered(accountId: string, id: string, by: { userId: string; via: 'telegram' | 'whatsapp' | 'app' | 'auto' }, answer: StoredAnswer, now: Date, onlyIfPendingReply?: string): Promise<boolean> {
   const r = await prisma.leadAgentDecision.updateMany({
     where: {
       id, account_id: accountId, status: { in: [...OPEN_STATUSES] },

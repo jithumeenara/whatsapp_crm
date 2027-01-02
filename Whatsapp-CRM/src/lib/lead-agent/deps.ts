@@ -345,6 +345,7 @@ export async function buildDeps(args: {
         accountId, lead: { id: lead.id, title: lead.title, source: lead.source, contact_id: lead.contact_id },
         customerName: await firstName(), conversationId: chat.conversationId, why: DOUBT_TEXT[doubt], dayKey: today, settings: decisionSettings, now,
       })
+      if (res === 'decided') return { userId: null, reason: 'Not sure who should take it, so the Lead AI chose itself, as it was allowed to after the owner took its suggestion 10 times.' }
       if (res === 'asked') return { userId: null, reason: `Not sure who should take it (${DOUBT_TEXT[doubt]}), so the owner was asked.` }
       if (res === 'open') return { userId: null, reason: 'The owner was already asked who should take it and has not answered yet.' }
       if (res === 'owner_pool') return { userId: null, reason: 'The owner chose to leave this lead in the pool.' }

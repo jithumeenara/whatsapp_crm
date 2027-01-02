@@ -145,7 +145,7 @@ export async function raiseBigLead(args: {
     { label: 'With', value: owner ?? 'Nobody yet' },
     { label: 'Why asking', value: lead.deal ? 'One of your biggest deals, and they are writing now' : 'A very high score, and they are writing now' },
   ]
-  const { row, delivered } = await raiseDecisionCounted({
+  const { row, delivered, decided } = await raiseDecisionCounted({
     accountId, kind: 'big_lead', urgent: true, leadId: lead.id, conversationId: lead.conversationId, contactId: lead.contactId,
     question: {
       headline: `Big lead writing now: call ${lead.name === 'A customer' ? 'the customer' : lead.name}?`,
@@ -156,5 +156,5 @@ export async function raiseBigLead(args: {
     dedupeKey: `bigcall:${lead.id}:${args.dayKey}`, settings: args.settings, now: args.now,
   })
   if (!row) return 'open'
-  return delivered > 0 ? 'asked' : 'queued'
+  return delivered > 0 || decided ? 'asked' : 'queued'
 }
